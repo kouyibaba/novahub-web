@@ -2344,3 +2344,91 @@ body.gate-locked .view {
   border-radius: 8px;
   border: 1px solid var(--line);
 }
+
+/* 极简节点徽标与小说真实 Canvas 仿真翻页、内嵌管理后台、歌单导入样式 */
+.nh-node-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  margin-left: 2px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.nh-node-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4cd98c;
+}
+.nh-node-badge.is-b::before { background: #e7c66b; }
+.nh-node-badge.is-off::before { background: #ff7b8e; }
+.reader-sim-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 6;
+  pointer-events: none;
+}
+.reader-sim-canvas.hidden { display: none; }
+.admin-embed-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9200;
+  background: #0b0c0f;
+  display: flex;
+  flex-direction: column;
+}
+.admin-embed-mask.hidden { display: none; }
+.admin-embed-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
+  background: #12141b;
+  border-bottom: 1px solid var(--line);
+}
+.admin-embed-title {
+  flex: 1;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.admin-embed-frame {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #0b0c0f;
+}
+.pl-import-area {
+  width: 100%;
+  min-height: 98px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.pl-import-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  box-sizing: border-box;
+}

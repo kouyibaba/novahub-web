@@ -1,7 +1,7 @@
 /* ZY Player Web — 核心逻辑（Obsidian Cinema & Warm Amber 矢量设计版） */
 "use strict";
 
-const WEB_VERSION = "v2.5.5";
+const WEB_VERSION = "v2.6.0";
 
 /* ============ 本地存储（复用 APK 存储键，本地解锁 VIP/God） ============ */
 const K = {
@@ -355,6 +355,11 @@ function requestAppBack() {
     const element = $(selector);
     return element && !element.classList.contains("hidden");
   };
+  if (visible("#adminEmbeddedMask")) {
+    if (typeof closeEmbeddedAdmin === "function") closeEmbeddedAdmin();
+    else $("#adminEmbeddedMask").classList.add("hidden");
+    return true;
+  }
   if (visible("#modal")) { $("#modalCancel").click(); return true; }
   if (visible("#fsEpDrawer")) { openFsEpDrawer(false); return true; }
   if (visible("#tocMask")) { $("#tocMask").classList.add("hidden"); return true; }
@@ -363,7 +368,46 @@ function requestAppBack() {
   if ($("#playerLayer")?.classList.contains("is-fs")) { setPlayerFullscreen(false); return true; }
   const reader = visible("#readerLayer");
   const player = visible("#playerLayer");
-  if (!reader && !player && !viewStack.length) return false;
+  if (!reader && !player && !viewStack.length) {
+    if (typeof _searchLoading !== "undefined" && _searchLoading && typeof cancelSearchAndLeave === "function") {
+      cancelSearchAndLeave();
+      return true;
+    }
+    const curMode = typeof appMode !== "undefined" ? appMode : "vod";
+    const defRoute = curMode === "music" ? "m_discover" : curMode === "novel" ? "n_store" : "home";
+    if (curMode === "music" && typeof mIsSearch !== "undefined" && mIsSearch) {
+      mIsSearch = false;
+      if (typeof discoverList !== "undefined") discoverList = [];
+      const inp = $("#searchInput");
+      if (inp) { inp.value = ""; if (typeof syncSearchClear === "function") syncSearchClear(); }
+      if (typeof go === "function") go("m_discover");
+      else if (routes?.m_discover) { currentRoute = "m_discover"; routes.m_discover(); }
+      return true;
+    }
+    if (curMode === "novel" && typeof novelIsSearch !== "undefined" && novelIsSearch) {
+      novelIsSearch = false;
+      const inp = $("#searchInput");
+      if (inp) { inp.value = ""; if (typeof syncSearchClear === "function") syncSearchClear(); }
+      if (typeof loadNovelCategory === "function") loadNovelCategory(typeof curNovelCat !== "undefined" ? curNovelCat : "悬疑脑洞");
+      else if (typeof go === "function") go("n_store");
+      else if (routes?.n_store) { currentRoute = "n_store"; routes.n_store(); }
+      return true;
+    }
+    if (currentRoute && currentRoute !== defRoute) {
+      if (typeof go === "function") go(defRoute);
+      else if (routes?.[defRoute]) { currentRoute = defRoute; routes[defRoute](); }
+      return true;
+    }
+    if (curMode === "novel" && typeof switchMode === "function") {
+      switchMode("music", "m_discover");
+      return true;
+    }
+    if (curMode === "music" && typeof switchMode === "function") {
+      switchMode("vod", "home");
+      return true;
+    }
+    return false;
+  }
   const entry = history.state || {};
   const ownsEntry = reader ? entry.reader : player ? entry.player : entry.depth === viewStack.length;
   if (ownsEntry) {
@@ -438,11 +482,36 @@ function renderTabbar() {
   }));
 }
 
+function getActiveNodeLabel() {
+  const tag = window.__NH_ACTIVE_NODE__ || "";
+  if (tag === "tablet") return { short: "A", cls: "", full: "当前节点：平板 A节点" };
+  if (tag === "server43") return { short: "B", cls: "is-b", full: "当前节点：43云 B节点" };
+  if (typeof location !== "undefined" && !location.hostname.endsWith("github.io")) {
+    return { short: "本地", cls: "", full: "当前节点：本地直连" };
+  }
+  return window.__NH_API_BASE__
+    ? { short: "A", cls: "", full: "当前节点：在线节点" }
+    : { short: "…", cls: "is-off", full: "正在连接服务节点…" };
+}
+function syncNodeBadge() {
+  const b = $("#nhNodeBadge");
+  if (!b) return;
+  const info = getActiveNodeLabel();
+  b.textContent = info.short;
+  b.title = info.full;
+  b.className = `nh-node-badge ${info.cls}`.trim();
+}
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("nh:node-change", syncNodeBadge);
+}
 function updateTopbar() {
   const logo = $("#brandLogo");
   const inp = $("#searchInput");
   if (!logo || !inp) return;
-  logo.innerHTML = `<span class="brand-mark">${ico("brand")}</span><span>Nova<span class="brand-dot">.</span>Hub</span>`;
+  logo.innerHTML = `<span class="brand-mark">${ico("brand")}</span><span>Nova<span class="brand-dot">.</span>Hub</span><span id="nhNodeBadge" class="nh-node-badge" role="button" tabindex="0"></span>`;
+  syncNodeBadge();
+  const badge = $("#nhNodeBadge");
+  if (badge) badge.onclick = () => toast(getActiveNodeLabel().full);
   inp.placeholder = appMode === "music" ? "搜索歌曲、歌手或专辑" : appMode === "novel" ? "搜索书名、作者或书籍 ID" : "搜索影片或演员";
 }
 
@@ -1838,6 +1907,7 @@ function renderMusicFav() {
     <div class="m-chips" id="mFavGroups">
       ${groups.map((g) => `<button class="m-chip ${curMusicFavGroup === g ? "active" : ""}" data-fg="${esc(g)}">${esc(g)}</button>`).join("")}
       <button class="m-chip" id="addFavGroupBtn">+ 新建分组</button>
+      <button class="m-chip" id="importPlaylistBtn">+ 导入歌单</button>
     </div>
     <div class="section-title" style="justify-content:space-between">
       <span>${ico("heartFill")} ${esc(curMusicFavGroup)} (${shown.length})</span>
@@ -1849,6 +1919,7 @@ function renderMusicFav() {
   $("#mFavGroups").querySelectorAll("[data-fg]").forEach((el) => {
     el.onclick = () => { curMusicFavGroup = el.dataset.fg; renderMusicFav(); };
   });
+  $("#importPlaylistBtn")?.addEventListener("click", openPlaylistImportModal);
   $("#addFavGroupBtn").onclick = () => {
     nhPrompt("新建歌单分组", "", (name) => {
       if (name === "全部") return;
@@ -1894,6 +1965,64 @@ function renderMusicFav() {
     });
   }
   paintMusicList($("#mHistList"), hist);
+}
+
+/** 导入 QQ 音乐 / 网易云音乐歌单或纯文本曲单到本地收藏分组 */
+async function openPlaylistImportModal() {
+  const html = `
+    <div style="font-size:12.5px;color:var(--text-2);line-height:1.6;margin-bottom:8px">
+      支持直接粘贴 <strong>QQ 音乐</strong> / <strong>网易云音乐</strong> 的分享文案或链接，也支持每行一首（如 <code>晴天 - 周杰伦</code>）批量匹配入库：
+    </div>
+    <textarea id="plImportText" class="pl-import-area" placeholder="粘贴歌单分享链接/文案，或每行一首：歌名 - 歌手"></textarea>
+    <div style="margin-top:8px">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px">保存到的歌单分组名（留空默认用原歌单名）</div>
+      <input id="plImportGroup" class="pl-import-input" placeholder="例如：开车常听 / 留空自动命名">
+    </div>
+    <div id="plImportStatus" class="hint" style="margin-top:8px"></div>`;
+  const okPromise = modal("从其他音乐软件导入歌单", html);
+  const okBtn = $("#modalOk");
+  if (okBtn) okBtn.textContent = "开始解析导入";
+  setTimeout(() => $("#plImportText")?.focus(), 40);
+  const confirmed = await okPromise;
+  if (!confirmed) return;
+
+  const rawText = ($("#plImportText")?.value || "").trim();
+  const customGroup = ($("#plImportGroup")?.value || "").trim();
+  if (!rawText) { toast("请先粘贴歌单链接或曲目列表"); return; }
+
+  toast("正在解析歌单并匹配曲库，请稍候…", 4500);
+  try {
+    const res = await nhApi("/api/music/import-playlist", "POST", { input: rawText, match_limit: 50 });
+    const tracks = Array.isArray(res?.tracks) ? res.tracks : [];
+    if (!tracks.length) {
+      toast("未能匹配到可播曲目，请检查链接是否公开或尝试纯文本格式");
+      return;
+    }
+    const targetGroup = (customGroup || res.playlist_name || "导入歌单").slice(0, 24);
+    const customGroups = get("music_fav_groups", []);
+    if (targetGroup !== "我喜欢的音乐" && targetGroup !== "全部" && !customGroups.includes(targetGroup)) {
+      customGroups.push(targetGroup);
+      set("music_fav_groups", customGroups);
+    }
+    const existing = getMusicFavs();
+    const seen = new Set(existing.map((x) => songKey(x)));
+    let added = 0;
+    const toPrepend = [];
+    for (const tr of tracks) {
+      const k = songKey(tr);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      toPrepend.push({ ...tr, url: tr.url || "", group: targetGroup });
+      added++;
+    }
+    set("music_favs", [...toPrepend, ...existing]);
+    curMusicFavGroup = targetGroup;
+    if (typeof scheduleCloudPush === "function") scheduleCloudPush();
+    renderMusicFav();
+    toast(`导入成功！共识别 ${res.total || tracks.length} 首，成功入库 ${added} 首到「${targetGroup}」`, 3200);
+  } catch (e) {
+    toast("导入失败：" + (e.message || "网络异常"));
+  }
 }
 
 /* ============ 影视首页（5 分钟本地缓存复用 + 后台静默更新） ============ */
@@ -3843,7 +3972,8 @@ function renderMe() {
           <div style="font-size:15.5px;font-weight:700;display:flex;align-items:center;gap:7px;flex-wrap:wrap">
             <span>${u ? esc(u.username) : "未登录游客"}</span>
             <span class="badge ${badgeCls}">${badgeText}</span>
-            <span class="badge gray" style="font-size:10px;opacity:.85">v2.5.2</span>
+            ${u && u.is_admin ? `<span class="badge">管理员</span>` : ""}
+            <span class="badge gray" style="font-size:10px;opacity:.85">v2.6.0</span>
           </div>
           <div class="hint" style="margin-top:3px">${esc(expText)}</div>
         </div>
@@ -3886,6 +4016,7 @@ function renderMe() {
 
     <div class="section-title">数据维护</div>
     <div class="group">
+      ${u && u.is_admin ? `<div class="row" id="openAdminConsoleBtn"><span class="r-ico">${ico("crown")}</span><div class="r-main"><div class="r-title">星隅管理后台（管理员免登录）</div><div class="r-sub">管理会员卡密、在线设备与查看历史观看记录</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>` : ""}
       ${window.NovaNative && typeof window.NovaNative.checkUpdate === "function" ? `<div class="row" id="checkApkUpdate"><span class="r-ico">${ico("download")}</span><div class="r-main"><div class="r-title">检查客户端 APK 更新</div><div class="r-sub" id="apkVerSub">正在读取原生壳版本…</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>` : ""}
       <div class="row" id="refreshWebHotfix"><span class="r-ico">${ico("wave")}</span><div class="r-main"><div class="r-title">刷新最新网页界面（免装 APK 热更新）</div><div class="r-sub">当前网页热更版本：${WEB_VERSION}</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
       <div class="row" id="goWebdav"><span class="r-ico">${ico("cloud")}</span><div class="r-main"><div class="r-title">WebDAV 与本地文件备份</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
@@ -3895,6 +4026,7 @@ function renderMe() {
     <div class="section-title">版本信息</div>
     <div class="hint">NovaHub · 星隅（网页热更版 ${WEB_VERSION}）— 私人影视放映、黑胶听音与精品小说阅读终端。<br>内置高清影视片库、无损音乐曲库与流式在线小说阅读引擎。</div>`;
 
+  $("#openAdminConsoleBtn")?.addEventListener("click", openEmbeddedAdmin);
   $("#refreshWebHotfix")?.addEventListener("click", () => {
     toast("正在获取最新热更新…");
     location.replace(location.pathname + "?t=" + Date.now());
@@ -3929,17 +4061,20 @@ function renderMe() {
     if (!dot || !lat) return;
     dot.className = "node-dot";
     lat.textContent = "测速中…";
-    const base = window.__NH_API_BASE__ || location.origin;
     if (urlEl) urlEl.textContent = "";
     const t0 = performance.now();
     try {
       const r = await fetch("/api/config?ping=" + Date.now());
       if (!r.ok) throw new Error("HTTP " + r.status);
+      const ms = Math.round(performance.now() - t0);
+      const nLabel = getActiveNodeLabel().full.replace("当前节点：", "");
       dot.className = "node-dot ok";
-      lat.textContent = `节点在线 ${Math.round(performance.now() - t0)}ms`;
+      lat.textContent = `${nLabel} · ${ms}ms`;
+      syncNodeBadge();
     } catch {
       dot.className = "node-dot err";
       lat.textContent = "节点连接异常";
+      syncNodeBadge();
     }
   };
   probeNode();
@@ -3949,7 +4084,7 @@ function renderMe() {
     try {
       if (typeof window.__NH_REFRESH_ENDPOINT__ === "function") await window.__NH_REFRESH_ENDPOINT__();
       await probeNode();
-      toast("已刷新服务节点");
+      toast("已刷新：" + getActiveNodeLabel().full);
     } finally {
       refBtn.disabled = false;
     }
@@ -3966,6 +4101,48 @@ function renderMe() {
       renderMe(); toast("本机数据已重置");
     }
   };
+}
+
+function closeEmbeddedAdmin() {
+  const mask = $("#adminEmbeddedMask");
+  if (mask) mask.classList.add("hidden");
+  const frame = $("#adminEmbedFrame");
+  if (frame) frame.src = "about:blank";
+}
+
+async function openEmbeddedAdmin() {
+  if (!NH.user || !NH.user.is_admin) {
+    toast("当前账号无管理员权限");
+    return;
+  }
+  const mask = $("#adminEmbeddedMask");
+  const frame = $("#adminEmbedFrame");
+  const backBtn = $("#adminEmbedBack");
+  if (!mask || !frame) return;
+  if (backBtn) {
+    backBtn.innerHTML = ico("back");
+    backBtn.onclick = closeEmbeddedAdmin;
+  }
+  toast("正在免密接入星隅管理后台…");
+  try {
+    const sso = await nhApi("/api/auth/admin-sso", "POST", {});
+    if (!sso || !sso.token) throw new Error("未获取到后台凭证");
+    mask.classList.remove("hidden");
+    const sendSso = () => {
+      try {
+        frame.contentWindow?.postMessage({
+          type: "nh-admin-sso",
+          token: sso.token,
+          apiBase: window.__NH_API_BASE__ || "",
+        }, location.origin);
+      } catch {}
+    };
+    frame.onload = sendSso;
+    frame.src = `admin.html?embedded=1&t=${Date.now()}`;
+  } catch (e) {
+    closeEmbeddedAdmin();
+    toast(e.message || "进入管理后台失败");
+  }
 }
 
 /* ============ 番茄小说实时流式直读模块（书城 / 书架 / 详情目录 / 多主题阅读器） ============ */
@@ -4370,35 +4547,289 @@ function layoutReaderPages(targetRatio = null) {
   });
 }
 
+/* 真实 Canvas 2D 贝塞尔曲线单页仿真卷角翻页引擎（微信读书级书角物理翻折 + 纸背透字光影） */
+const SimCurl = {
+  raf: 0,
+  busy: false,
+  mode: 0, // -1 下一页, 1 上一页
+  frontBmp: null,
+  backBmp: null,
+  ax: 0,
+  ay: 0,
+  fx: 0,
+  fy: 0,
+  W: 0,
+  H: 0,
+};
+
+function stopSimCurlAnim() {
+  if (SimCurl.raf) {
+    cancelAnimationFrame(SimCurl.raf);
+    SimCurl.raf = 0;
+  }
+  SimCurl.busy = false;
+  const cv = $("#readerSimCanvas");
+  if (cv) cv.classList.add("hidden");
+}
+
+function captureReaderPageBitmap(targetIdx) {
+  const sc = $("#readerScroll");
+  const art = $("#readerArticle");
+  const layer = $("#readerLayer");
+  if (!sc || !art || !layer) return null;
+  const W = Math.max(260, sc.clientWidth);
+  const H = Math.max(320, sc.clientHeight);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(W * dpr);
+  cv.height = Math.round(H * dpr);
+  const ctx = cv.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  const lStyle = getComputedStyle(layer);
+  const bg = (lStyle.getPropertyValue("--r-bg") || "#121318").trim();
+  const fg = (lStyle.getPropertyValue("--r-text") || "#e4dfd4").trim();
+  const muted = (lStyle.getPropertyValue("--r-muted") || "#8e887a").trim();
+
+  // 纸张底色与微妙纸纹边框
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "rgba(128,128,128,0.10)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+
+  const scRect = sc.getBoundingClientRect();
+  const pageOffsetX = (targetIdx - R.pageIdx) * R.stepW;
+  const pageLeft = scRect.left + pageOffsetX;
+  const pageRight = pageLeft + W;
+
+  const range = document.createRange();
+  const blocks = art.querySelectorAll("h2, p");
+  for (const el of blocks) {
+    const br = el.getBoundingClientRect();
+    if (br.right < pageLeft - 12 || br.left > pageRight + 12) continue;
+    const cs = getComputedStyle(el);
+    ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    ctx.fillStyle = el.tagName === "H2" ? fg : (cs.color || fg);
+    ctx.textBaseline = "top";
+
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const txt = node.nodeValue || "";
+      if (!txt.trim()) continue;
+      let lineStr = "";
+      let lineX = 0;
+      let lineY = -9999;
+      for (let i = 0; i < txt.length; i++) {
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const r = range.getBoundingClientRect();
+        if (!r || (!r.width && !r.height)) continue;
+        if (r.right < pageLeft - 8 || r.left > pageRight + 8) continue;
+        const localX = r.left - pageLeft;
+        const localY = r.top - scRect.top;
+        if (lineY < -900 || Math.abs(localY - lineY) > 4) {
+          if (lineStr) ctx.fillText(lineStr, lineX, lineY);
+          lineStr = txt[i];
+          lineX = localX;
+          lineY = localY;
+        } else {
+          lineStr += txt[i];
+        }
+      }
+      if (lineStr) ctx.fillText(lineStr, lineX, lineY);
+    }
+  }
+
+  ctx.fillStyle = muted;
+  ctx.font = "11px sans-serif";
+  ctx.textBaseline = "bottom";
+  ctx.textAlign = "right";
+  ctx.fillText(`${targetIdx + 1} / ${R.totalPages}`, W - 16, H - 8);
+  return cv;
+}
+
+function drawSimCurlFrame(frontBmp, backBmp, rawAx, rawAy, fx, fy) {
+  const cv = $("#readerSimCanvas");
+  const sc = $("#readerScroll");
+  if (!cv || !sc || !frontBmp || !backBmp) return;
+  const W = Math.max(260, sc.clientWidth);
+  const H = Math.max(320, sc.clientHeight);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cv.classList.remove("hidden");
+
+  // 约束拖拽点避免零除与撕裂左书脊
+  let ax = Math.min(W - 4, Math.max(-W * 0.85, rawAx));
+  let ay = Math.abs(rawAy - fy) < 12 ? (fy >= H / 2 ? fy - 12 : fy + 12) : Math.max(6, Math.min(H - 6, rawAy));
+
+  const gx = (ax + fx) * 0.5;
+  const gy = (ay + fy) * 0.5;
+  const dxFg = fx - gx || 0.001;
+  const dyFg = fy - gy || 0.001;
+  let ex = gx - (dyFg * dyFg) / dxFg;
+  const ey = fy;
+  const hx = fx;
+  let hy = gy - (dxFg * dxFg) / dyFg;
+
+  // 若折脚点跑出左边界过远，温和拉回保证真实装订感
+  if (ex < -W * 0.35) {
+    ex = -W * 0.35;
+  }
+  const cx = ex - (fx - ex) * 0.5;
+  const cy = fy;
+  const jx = fx;
+  const jy = hy - (fy - hy) * 0.5;
+
+  const intersect = (p1x, p1y, p2x, p2y, p3x, p3y, p4x, p4y) => {
+    const d = (p2x - p1x) * (p4y - p3y) - (p2y - p1y) * (p4x - p3x);
+    if (Math.abs(d) < 1e-4) return { x: (p2x + p3x) * 0.5, y: (p2y + p3y) * 0.5 };
+    const t = ((p3x - p1x) * (p4y - p3y) - (p3y - p1y) * (p4x - p3x)) / d;
+    return { x: p1x + t * (p2x - p1x), y: p1y + t * (p2y - p1y) };
+  };
+  const bPt = intersect(ax, ay, ex, ey, cx, cy, jx, jy);
+  const kPt = intersect(ax, ay, hx, hy, cx, cy, jx, jy);
+  const dPt = { x: (cx + 2 * ex + bPt.x) * 0.25, y: (cy + 2 * ey + bPt.y) * 0.25 };
+  const iPt = { x: (jx + 2 * hx + kPt.x) * 0.25, y: (jy + 2 * hy + kPt.y) * 0.25 };
+
+  // 1) 底层铺目标页，并沿着卷边绘制下一页投影暗影
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(backBmp, 0, 0, W, H);
+
+  const traceRevealedPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(jx, jy);
+    ctx.quadraticCurveTo(hx, hy, kPt.x, kPt.y);
+    ctx.lineTo(ax, ay);
+    ctx.lineTo(bPt.x, bPt.y);
+    ctx.quadraticCurveTo(ex, ey, cx, cy);
+    ctx.lineTo(fx, fy);
+    ctx.closePath();
+  };
+
+  // 2) 用 evenodd 镂空裁剪出当前页未翻起部分并绘制
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, W, H);
+  ctx.moveTo(jx, jy);
+  ctx.quadraticCurveTo(hx, hy, kPt.x, kPt.y);
+  ctx.lineTo(ax, ay);
+  ctx.lineTo(bPt.x, bPt.y);
+  ctx.quadraticCurveTo(ex, ey, cx, cy);
+  ctx.lineTo(fx, fy);
+  ctx.closePath();
+  ctx.clip("evenodd");
+  ctx.drawImage(frontBmp, 0, 0, W, H);
+  ctx.restore();
+
+  // 在底层露出区的折叠边界外绘制柔和阴影
+  const distFA = Math.hypot(fx - ax, fy - ay);
+  const shadowW = Math.min(36, Math.max(8, distFA * 0.14));
+  const ang = Math.atan2(ex - fx, hy - fy);
+  ctx.save();
+  traceRevealedPath();
+  ctx.clip();
+  ctx.save();
+  ctx.translate(gx, gy);
+  ctx.rotate(ang);
+  const gradBack = ctx.createLinearGradient(-shadowW, 0, shadowW * 1.4, 0);
+  gradBack.addColorStop(0, "rgba(0,0,0,0)");
+  gradBack.addColorStop(0.5, "rgba(0,0,0,0.34)");
+  gradBack.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = gradBack;
+  ctx.fillRect(-shadowW, -H * 1.6, shadowW * 2.4, H * 3.2);
+  ctx.restore();
+  ctx.restore();
+
+  // 3) 绘制卷起来的纸张背面（折痕镜像 + 微弱透字 + 圆柱面高光与阴翳）
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(iPt.x, iPt.y);
+  ctx.lineTo(kPt.x, kPt.y);
+  ctx.lineTo(ax, ay);
+  ctx.lineTo(bPt.x, bPt.y);
+  ctx.lineTo(dPt.x, dPt.y);
+  ctx.closePath();
+  ctx.clip();
+
+  const lStyle = getComputedStyle($("#readerLayer"));
+  const rTheme = $("#readerLayer")?.dataset.rtheme || "dark";
+  const backPaper = rTheme === "dark" ? "#181a22" : rTheme === "sage" ? "#cfe2ce" : "#e9dec2";
+  ctx.fillStyle = backPaper;
+  ctx.fillRect(0, 0, W, H);
+
+  // 沿着纸角对折向量做二维反射矩阵绘制纸背反面透字
+  const vx = fx - ax;
+  const vy = fy - ay;
+  const vLen2 = vx * vx + vy * vy || 1;
+  const ux = vx / Math.sqrt(vLen2);
+  const uy = vy / Math.sqrt(vLen2);
+  ctx.save();
+  ctx.translate(ax, ay);
+  ctx.transform(1 - 2 * ux * ux, -2 * ux * uy, -2 * ux * uy, 1 - 2 * uy * uy, 0, 0);
+  ctx.translate(-fx, -fy);
+  ctx.globalAlpha = 0.14;
+  ctx.drawImage(frontBmp, 0, 0, W, H);
+  ctx.restore();
+
+  // 纸背折痕圆柱体高光与边缘阴影
+  const normAngle = Math.atan2(vy, vx);
+  ctx.save();
+  ctx.translate(gx, gy);
+  ctx.rotate(normAngle);
+  const cyl = ctx.createLinearGradient(-distFA * 0.52, 0, distFA * 0.08, 0);
+  cyl.addColorStop(0, "rgba(0,0,0,0.06)");
+  cyl.addColorStop(0.55, "rgba(255,255,255,0.20)");
+  cyl.addColorStop(0.88, "rgba(0,0,0,0.16)");
+  cyl.addColorStop(1, "rgba(0,0,0,0.34)");
+  ctx.fillStyle = cyl;
+  ctx.fillRect(-distFA, -H * 1.6, distFA * 1.5, H * 3.2);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function animateSimCurl(startAx, startAy, targetAx, targetAy, onDone) {
+  stopSimCurlAnim();
+  SimCurl.busy = true;
+  const t0 = performance.now();
+  const dur = 290;
+  const step = (now) => {
+    if ($("#readerLayer")?.classList.contains("hidden") || R.cfg.mode !== "sim") {
+      stopSimCurlAnim();
+      return;
+    }
+    const p = Math.min(1, (now - t0) / dur);
+    const ease = 1 - Math.pow(1 - p, 3);
+    const curX = startAx + (targetAx - startAx) * ease;
+    const curY = startAy + (targetAy - startAy) * ease;
+    drawSimCurlFrame(SimCurl.frontBmp, SimCurl.backBmp, curX, curY, SimCurl.fx, SimCurl.fy);
+    if (p < 1) {
+      SimCurl.raf = requestAnimationFrame(step);
+    } else {
+      stopSimCurlAnim();
+      if (typeof onDone === "function") onDone();
+    }
+  };
+  SimCurl.raf = requestAnimationFrame(step);
+}
+
 function applyPageTransform(dragDeltaX = 0, flipDir = 0) {
   const art = $("#readerArticle");
   const hud = $("#readerPageHud");
   const fx = $("#readerCurlFx");
   if (!art || !isPagedMode()) return;
   const baseX = -(R.pageIdx * R.stepW) + dragDeltaX;
-  if (R.cfg.mode === "sim") {
-    const deg = dragDeltaX ? Math.max(-14, Math.min(14, (dragDeltaX / Math.max(240, R.stepW)) * 18)) : (flipDir * 8);
-    art.style.transform = `translate3d(${baseX}px, 0, 0) rotateY(${deg.toFixed(2)}deg)`;
-    if (fx) {
-      const showFx = Math.abs(dragDeltaX) > 6 || flipDir !== 0;
-      fx.classList.toggle("active", showFx);
-      if (showFx) {
-        const w = window.innerWidth || 380;
-        const pos = dragDeltaX < 0 ? w + dragDeltaX - 24 : dragDeltaX > 0 ? dragDeltaX : (flipDir > 0 ? w * 0.25 : w * 0.72);
-        fx.style.transform = `translate3d(${Math.max(0, pos)}px, 0, 0)`;
-      }
-    }
-    if (flipDir !== 0 && !dragDeltaX) {
-      setTimeout(() => {
-        if (R.cfg.mode === "sim") {
-          art.style.transform = `translate3d(-${R.pageIdx * R.stepW}px, 0, 0) rotateY(0deg)`;
-          if (fx) fx.classList.remove("active");
-        }
-      }, 170);
-    }
-  } else {
-    art.style.transform = `translate3d(${baseX}px, 0, 0)`;
-    if (fx) fx.classList.remove("active");
+  art.style.transform = `translate3d(${baseX}px, 0, 0)`;
+  if (fx) fx.classList.remove("active");
+  if (R.cfg.mode !== "sim" && $("#readerSimCanvas")) {
+    stopSimCurlAnim();
   }
   hud.textContent = `${R.pageIdx + 1} / ${R.totalPages}`;
   hud.classList.remove("hidden");
@@ -4616,17 +5047,59 @@ function openReaderToc() {
     };
   });
 
-  const goPrev = () => { if (R.index > 1) loadReaderChapter(R.index - 1, 0); else toast("已是第一章"); };
-  const goNext = () => { if (R.index < R.chapters.length) loadReaderChapter(R.index + 1, 0); else toast("已读至最新章"); };
+  const goPrev = () => { stopSimCurlAnim(); if (R.index > 1) loadReaderChapter(R.index - 1, 0); else toast("已是第一章"); };
+  const goNext = () => { stopSimCurlAnim(); if (R.index < R.chapters.length) loadReaderChapter(R.index + 1, 0); else toast("已读至最新章"); };
+  const startSimTurn = (dir, anchorY) => {
+    const sc = $("#readerScroll");
+    if (!sc || R.cfg.mode !== "sim") return false;
+    const W = Math.max(260, sc.clientWidth);
+    const H = Math.max(320, sc.clientHeight);
+    const nextIdx = R.pageIdx + (dir < 0 ? 1 : -1);
+    if (nextIdx < 0 || nextIdx >= R.totalPages) return false;
+    const curBmp = captureReaderPageBitmap(R.pageIdx);
+    const nxtBmp = captureReaderPageBitmap(nextIdx);
+    if (!curBmp || !nxtBmp) return false;
+    SimCurl.W = W;
+    SimCurl.H = H;
+    SimCurl.fx = W;
+    SimCurl.fy = anchorY < H * 0.35 ? 0 : H;
+    SimCurl.mode = dir;
+    if (dir < 0) {
+      // 翻下一页：当前页掀角露出底层下一页
+      SimCurl.frontBmp = curBmp;
+      SimCurl.backBmp = nxtBmp;
+      const startY = SimCurl.fy === 0 ? 28 : H - 28;
+      const endY = SimCurl.fy === 0 ? H * 0.14 : H * 0.86;
+      R.pageIdx = nextIdx;
+      applyPageTransform();
+      saveCurrentReaderScroll();
+      animateSimCurl(W - 18, startY, -W * 0.8, endY);
+    } else {
+      // 翻上一页：目标上一页从左侧卷覆盖回来
+      SimCurl.frontBmp = nxtBmp;
+      SimCurl.backBmp = curBmp;
+      const startY = SimCurl.fy === 0 ? H * 0.16 : H * 0.84;
+      const endY = SimCurl.fy === 0 ? 14 : H - 14;
+      R.pageIdx = nextIdx;
+      applyPageTransform();
+      saveCurrentReaderScroll();
+      animateSimCurl(-W * 0.45, startY, W - 2, endY);
+    }
+    return true;
+  };
   const pagePrev = () => {
     if (!isPagedMode()) { goPrev(); return; }
-    if (R.pageIdx > 0) { R.pageIdx--; applyPageTransform(0, 1); saveCurrentReaderScroll(); }
-    else goPrev();
+    if (R.pageIdx > 0) {
+      if (R.cfg.mode === "sim" && startSimTurn(1, ($("#readerScroll")?.clientHeight || 600) * 0.8)) return;
+      R.pageIdx--; applyPageTransform(0, 1); saveCurrentReaderScroll();
+    } else goPrev();
   };
   const pageNext = () => {
     if (!isPagedMode()) { goNext(); return; }
-    if (R.pageIdx < R.totalPages - 1) { R.pageIdx++; applyPageTransform(0, -1); saveCurrentReaderScroll(); }
-    else goNext();
+    if (R.pageIdx < R.totalPages - 1) {
+      if (R.cfg.mode === "sim" && startSimTurn(-1, ($("#readerScroll")?.clientHeight || 600) * 0.8)) return;
+      R.pageIdx++; applyPageTransform(0, -1); saveCurrentReaderScroll();
+    } else goNext();
   };
 
   $("#rPrevBtn").onclick = $("#rPrevInline").onclick = goPrev;
@@ -4651,30 +5124,97 @@ function openReaderToc() {
     }
   });
 
-  // 左右滑动手势翻页（支持平滑/仿真跟手预览）
-  let tsx = 0, tsy = 0, dragging = false;
+  // 左右滑动手势翻页（支持平滑移动与真实 Canvas 贝塞尔卷角跟手拖拽）
+  let tsx = 0, tsy = 0, dragging = false, simActive = false, simDir = 0;
   $("#readerScroll").addEventListener("touchstart", (e) => {
     if (e.touches.length === 1) {
       tsx = e.touches[0].clientX;
       tsy = e.touches[0].clientY;
       dragging = false;
+      simActive = false;
+      simDir = 0;
     }
   }, { passive: true });
   $("#readerScroll").addEventListener("touchmove", (e) => {
     if (!isPagedMode() || R.cfg.mode === "none" || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - tsx;
-    const dy = e.touches[0].clientY - tsy;
-    if (!dragging && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    const t = e.touches[0];
+    const dx = t.clientX - tsx;
+    const dy = t.clientY - tsy;
+    if (!dragging && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
       dragging = true;
       $("#readerLayer").classList.add("is-dragging");
+      if (R.cfg.mode === "sim") {
+        const sc = $("#readerScroll");
+        const W = Math.max(260, sc.clientWidth);
+        const H = Math.max(320, sc.clientHeight);
+        const dir = dx < 0 ? -1 : 1;
+        const nextIdx = R.pageIdx + (dir < 0 ? 1 : -1);
+        if (nextIdx >= 0 && nextIdx < R.totalPages) {
+          const curBmp = captureReaderPageBitmap(R.pageIdx);
+          const nxtBmp = captureReaderPageBitmap(nextIdx);
+          if (curBmp && nxtBmp) {
+            stopSimCurlAnim();
+            simActive = true;
+            simDir = dir;
+            SimCurl.W = W;
+            SimCurl.H = H;
+            SimCurl.fx = W;
+            SimCurl.fy = tsy < H * 0.35 ? 0 : H;
+            SimCurl.mode = dir;
+            SimCurl.frontBmp = dir < 0 ? curBmp : nxtBmp;
+            SimCurl.backBmp = dir < 0 ? nxtBmp : curBmp;
+          }
+        }
+      }
     }
-    if (dragging) applyPageTransform(dx, 0);
+    if (!dragging) return;
+    if (simActive) {
+      const sc = $("#readerScroll");
+      const scRect = sc.getBoundingClientRect();
+      const localY = Math.max(8, Math.min(SimCurl.H - 8, t.clientY - scRect.top));
+      const localX = simDir < 0
+        ? Math.min(SimCurl.W - 6, t.clientX - scRect.left)
+        : Math.min(SimCurl.W - 4, Math.max(-SimCurl.W * 0.7, (t.clientX - scRect.left) - SimCurl.W * 0.25));
+      SimCurl.ax = localX;
+      SimCurl.ay = localY;
+      drawSimCurlFrame(SimCurl.frontBmp, SimCurl.backBmp, localX, localY, SimCurl.fx, SimCurl.fy);
+    } else {
+      applyPageTransform(dx, 0);
+    }
   }, { passive: true });
   $("#readerScroll").addEventListener("touchend", (e) => {
     if ($("#readerLayer").classList.contains("is-dragging")) $("#readerLayer").classList.remove("is-dragging");
     if (!isPagedMode() || e.changedTouches.length !== 1) return;
-    const dx = e.changedTouches[0].clientX - tsx;
-    const dy = e.changedTouches[0].clientY - tsy;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - tsx;
+    const dy = t.clientY - tsy;
+    if (simActive) {
+      const confirmFlip = (simDir < 0 && dx < -42) || (simDir > 0 && dx > 42);
+      const targetEndY = SimCurl.fy === 0 ? 14 : SimCurl.H - 14;
+      const targetOutY = SimCurl.fy === 0 ? SimCurl.H * 0.14 : SimCurl.H * 0.86;
+      if (simDir < 0) {
+        if (confirmFlip) {
+          R.pageIdx++;
+          applyPageTransform();
+          saveCurrentReaderScroll();
+          animateSimCurl(SimCurl.ax, SimCurl.ay, -SimCurl.W * 0.82, targetOutY);
+        } else {
+          animateSimCurl(SimCurl.ax, SimCurl.ay, SimCurl.W - 2, targetEndY);
+        }
+      } else {
+        if (confirmFlip) {
+          R.pageIdx--;
+          applyPageTransform();
+          saveCurrentReaderScroll();
+          animateSimCurl(SimCurl.ax, SimCurl.ay, SimCurl.W - 2, targetEndY);
+        } else {
+          animateSimCurl(SimCurl.ax, SimCurl.ay, -SimCurl.W * 0.82, targetOutY);
+        }
+      }
+      simActive = false;
+      dragging = false;
+      return;
+    }
     if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.3) {
       if (dx < 0) pageNext(); else pagePrev();
     } else if (dragging) {
@@ -6010,6 +6550,19 @@ function refreshHomeAdminBanner() {
     bindAdminBanners(slot);
   }
 }
+let _lastNativeNotifKey = "";
+function notifyNativeOnNewDigest(digest) {
+  if (!digest || typeof window === "undefined" || !window.NovaNative || typeof window.NovaNative.showLocalNotification !== "function") return;
+  const unread = Number(digest.unread_count) || 0;
+  if (unread <= 0) return;
+  const latest = digest.latest_popup || (Array.isArray(digest.banners) && digest.banners[0]) || digest.latest_item || null;
+  const key = latest ? `${latest.id || ""}:${unread}` : `unread:${unread}`;
+  if (key === _lastNativeNotifKey) return;
+  _lastNativeNotifKey = key;
+  const title = latest && latest.title ? latest.title : `星隅有 ${unread} 条新提醒`;
+  const msg = latest && latest.message ? latest.message : "点击查看最新通知与更新";
+  try { window.NovaNative.showLocalNotification(title, msg); } catch {}
+}
 function applyNotifDigest(digest) {
   if (!digest || typeof digest !== "object") return;
   _notifDigest = {
@@ -6020,6 +6573,7 @@ function applyNotifDigest(digest) {
   _notifData.unread_count = _notifDigest.unread_count;
   updateNotifBadge(_notifDigest.unread_count);
   refreshHomeAdminBanner();
+  notifyNativeOnNewDigest(digest);
   const gSlot = $("#gateNoticeSlot");
   if (gSlot) {
     gSlot.innerHTML = renderAdminBannerHtml(true);

@@ -42,6 +42,15 @@
     }
   }
 
+  function setActiveNode(item) {
+    if (!item || !item.url) return;
+    window.__NH_API_BASE__ = item.url;
+    window.__NH_ACTIVE_NODE__ = item.tag || '';
+    try {
+      window.dispatchEvent(new CustomEvent('nh:node-change', { detail: window.__NH_ACTIVE_NODE__ }));
+    } catch {}
+  }
+
   window.__NH_REFRESH_ENDPOINT__ = async function() {
     if (!location.hostname.endsWith('github.io')) return '';
     const [tabNode, s43Node] = await Promise.all([
@@ -59,14 +68,12 @@
     window.__NH_API_NODES__ = list;
     for (const item of list) {
       if (await probeNode(item.url)) {
-        window.__NH_API_BASE__ = item.url;
-        window.__NH_ACTIVE_NODE__ = item.tag;
+        setActiveNode(item);
         return item.url;
       }
     }
     if (list.length && !window.__NH_API_BASE__) {
-      window.__NH_API_BASE__ = list[0].url;
-      window.__NH_ACTIVE_NODE__ = list[0].tag;
+      setActiveNode(list[0]);
     }
     return window.__NH_API_BASE__;
   };
@@ -75,8 +82,7 @@
     const nodes = window.__NH_API_NODES__ || [];
     for (const item of nodes) {
       if (item.url !== failedBase && await probeNode(item.url)) {
-        window.__NH_API_BASE__ = item.url;
-        window.__NH_ACTIVE_NODE__ = item.tag;
+        setActiveNode(item);
         return item.url;
       }
     }
@@ -126,7 +132,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=20261130-v256">
+<link rel="stylesheet" href="style.css?v=20261130-v260">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -267,6 +273,7 @@
   <div id="readerScroll" class="reader-scroll">
     <article id="readerArticle" class="reader-article"></article>
     <div id="readerCurlFx" class="reader-curl-fx" aria-hidden="true"></div>
+    <canvas id="readerSimCanvas" class="reader-sim-canvas hidden" aria-hidden="true"></canvas>
     <div class="reader-inline-nav" id="readerInlineNav">
       <button id="rPrevInline" class="btn ghost">上一章</button>
       <button id="rTocInline" class="btn ghost">目录</button>
@@ -332,9 +339,19 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=20261130-v256"></script>
-<script src="vod_client.js?v=20261130-v256"></script>
-<script src="auth_session.js?v=20261130-v256"></script>
-<script src="app.js?v=20261130-v256"></script>
+<!-- 管理员免登录内嵌星隅控制台 -->
+<div id="adminEmbeddedMask" class="admin-embed-mask hidden" role="dialog" aria-modal="true" aria-label="星隅管理后台">
+  <header class="admin-embed-bar">
+    <button id="adminEmbedBack" class="nav-back" type="button" aria-label="关闭管理后台"></button>
+    <span class="admin-embed-title">星隅 · 管理控制台</span>
+    <span class="badge">管理员免登录</span>
+  </header>
+  <iframe id="adminEmbedFrame" class="admin-embed-frame" title="星隅管理后台"></iframe>
+</div>
+
+<script src="history_state.js?v=20261130-v260"></script>
+<script src="vod_client.js?v=20261130-v260"></script>
+<script src="auth_session.js?v=20261130-v260"></script>
+<script src="app.js?v=20261130-v260"></script>
 </body>
 </html>

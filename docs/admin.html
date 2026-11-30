@@ -1008,6 +1008,21 @@
   </form>
 </dialog>
 
+<!-- 原生模态弹窗 4：查看会员历史记录（影视 / 小说 / 音乐） -->
+<dialog id="dlgUserHist" closedby="any" aria-labelledby="dlgHistTitle" style="max-width:680px;width:min(94vw,680px)">
+  <h1 id="dlgHistTitle">会员历史记录</h1>
+  <div id="dlgHistSub" class="dlg-sub"></div>
+  <div class="chips" id="dlgHistTabs" style="margin-bottom:10px">
+    <button type="button" class="chip active" data-htab="vod">影视观看</button>
+    <button type="button" class="chip" data-htab="novel">小说阅读</button>
+    <button type="button" class="chip" data-htab="music">音乐记录</button>
+  </div>
+  <div id="dlgHistBody" style="max-height:52vh;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:rgba(0,0,0,0.2)"></div>
+  <form method="dialog" class="dlg-foot">
+    <button type="submit" value="close" class="btn primary" autofocus>关闭</button>
+  </form>
+</dialog>
+
 <script>
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -1220,8 +1235,9 @@ function renderUsers() {
       ? `<span class="tag ok">在线</span>`
       : (u.logged_in ? `<span class="tag muted">离线</span>` : `<span class="tag muted">未登录</span>`);
     const devLine = [u.last_device, u.last_ip].filter(Boolean).join(" · ");
+    const adminBadge = u.is_admin ? `<span class="tag gold">管理员</span>` : "";
     return `<tr>
-    <th>${esc(u.username)} <span style="font-weight:400;color:var(--muted);font-size:11.5px">#${u.id}</span></th>
+    <th>${esc(u.username)} <span style="font-weight:400;color:var(--muted);font-size:11.5px">#${u.id}</span> ${adminBadge}</th>
     <td data-label="在线与设备">
       ${onlineBadge}
       <div class="mini-sub">${esc(devLine || "暂无设备记录")}</div>
@@ -1235,7 +1251,9 @@ function renderUsers() {
     </td>
     <td data-label="操作">
       <div class="tbl-actions">
+        <button type="button" class="btn ghost sm" data-hist-uid="${u.id}">历史记录</button>
         <button type="button" class="btn ghost sm" data-vip-uid="${u.id}">管理 Pro</button>
+        <button type="button" class="btn ghost sm" data-role-uid="${u.id}">${u.is_admin ? "取消管理员" : "设为管理员"}</button>
         <button type="button" class="btn ghost sm" data-msg-uname="${esc(u.username)}">发消息</button>
         <button type="button" class="btn ghost sm" data-pwd-uid="${u.id}">重置密码</button>
       </div>
@@ -1243,6 +1261,22 @@ function renderUsers() {
   </tr>`;
   }).join("");
 
+  tb.querySelectorAll("[data-hist-uid]").forEach((btn) => {
+    btn.onclick = () => openUserHistDialog(Number(btn.dataset.histUid));
+  });
+  tb.querySelectorAll("[data-role-uid]").forEach((btn) => {
+    btn.onclick = async () => {
+      const uid = Number(btn.dataset.roleUid);
+      const target = allUsers.find((x) => x.id === uid);
+      if (!target) return;
+      const nextFlag = !target.is_admin;
+      try {
+        await api("/api/admin/users/role", "POST", { user_id: uid, is_admin: nextFlag });
+        toast(nextFlag ? `已将 ${target.username} 设为管理员` : `已取消 ${target.username} 的管理员权限`);
+        await loadUsers();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
   tb.querySelectorAll("[data-vip-uid]").forEach((btn) => {
     btn.onclick = () => openVipDialog(Number(btn.dataset.vipUid));
   });
@@ -1253,6 +1287,73 @@ function renderUsers() {
     btn.onclick = () => openPwdDialog(Number(btn.dataset.pwdUid));
   });
 }
+
+let curHistData = null;
+let curHistTab = "vod";
+function fmtDurSec(s) {
+  const n = Math.max(0, Math.floor(Number(s) || 0));
+  if (!n) return "";
+  const m = Math.floor(n / 60), sec = n % 60;
+  return `${m}分${String(sec).padStart(2, "0")}秒`;
+}
+function renderUserHistBody() {
+  const box = $("#dlgHistBody");
+  if (!box || !curHistData) return;
+  const rows = curHistTab === "vod"
+    ? (curHistData.vod_history || []).map((x) => `
+        <div class="mini-row">
+          <div>
+            <div><strong>${esc(x.name)}</strong> ${x.epName || x.ep ? `<span class="tag">${esc(x.epName || ("第" + x.ep + "集"))}</span>` : ""}</div>
+            <div class="mini-sub">${x.pos ? `已看 ${fmtDurSec(x.pos)}${x.duration ? " / " + fmtDurSec(x.duration) : ""}` : "已浏览"}</div>
+          </div>
+          <span class="mini-sub num">${x.at ? fmtTime(Math.floor(x.at > 1e12 ? x.at / 1000 : x.at)) : "-"}</span>
+        </div>`)
+    : curHistTab === "novel"
+    ? (curHistData.novel_progress || []).map((x) => `
+        <div class="mini-row">
+          <div>
+            <div><strong>${esc(x.title)}</strong> <span class="tag">${esc("第" + x.index + "章")}</span></div>
+            <div class="mini-sub">${esc(x.chTitle || "阅读中")} · 进度 ${Math.round((Number(x.ratio) || 0) * 100)}%</div>
+          </div>
+          <span class="mini-sub num">${x.at ? fmtTime(Math.floor(x.at > 1e12 ? x.at / 1000 : x.at)) : "-"}</span>
+        </div>`)
+    : (curHistData.music_history || []).map((x) => `
+        <div class="mini-row">
+          <div>
+            <div><strong>${esc(x.name || "未知歌曲")}</strong></div>
+            <div class="mini-sub">${esc(x.artist || "-")} · ${esc(x.album || "")}</div>
+          </div>
+          <span class="tag muted">${esc(x.source || "music")}</span>
+        </div>`);
+  box.innerHTML = rows.length
+    ? rows.join("")
+    : `<div style="color:var(--muted);padding:22px;text-align:center">该用户暂无${curHistTab === "vod" ? "观影" : curHistTab === "novel" ? "阅读" : "听歌"}同步记录</div>`;
+}
+async function openUserHistDialog(uid) {
+  const u = allUsers.find((x) => x.id === uid);
+  $("#dlgHistTitle").textContent = `历史记录 · ${u ? u.username : ("#" + uid)}`;
+  $("#dlgHistSub").textContent = "正在加载云端同步历史…";
+  $("#dlgHistBody").innerHTML = `<div style="color:var(--muted);padding:20px;text-align:center">加载中…</div>`;
+  curHistTab = "vod";
+  $("#dlgHistTabs")?.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.htab === "vod"));
+  $("#dlgUserHist").showModal();
+  try {
+    curHistData = await api(`/api/admin/user-history?user_id=${uid}`);
+    const syncAt = curHistData.updated_at ? fmtTime(curHistData.updated_at) : "从未同步";
+    $("#dlgHistSub").textContent = `最近云同步：${syncAt} · 影视 ${(curHistData.vod_history || []).length} · 小说 ${(curHistData.novel_progress || []).length} · 音乐 ${(curHistData.music_history || []).length}`;
+    renderUserHistBody();
+  } catch (e) {
+    $("#dlgHistSub").textContent = "加载失败";
+    $("#dlgHistBody").innerHTML = `<div style="color:var(--danger,#ff8b9e);padding:18px;text-align:center">${esc(e.message)}</div>`;
+  }
+}
+$("#dlgHistTabs")?.querySelectorAll(".chip").forEach((c) => {
+  c.onclick = () => {
+    curHistTab = c.dataset.htab || "vod";
+    $("#dlgHistTabs").querySelectorAll(".chip").forEach((x) => x.classList.toggle("active", x.dataset.htab === curHistTab));
+    renderUserHistBody();
+  };
+});
 
 function openVipDialog(uid) {
   editingUser = allUsers.find((u) => u.id === uid);
@@ -1896,7 +1997,23 @@ $("#btnSendAdminMsg")?.addEventListener("click", async () => {
 });
 
 syncMsgFormUi();
-if (token) loadDash(true);
+const _isEmbedded = new URLSearchParams(location.search).get("embedded") === "1";
+if (_isEmbedded) {
+  document.documentElement.classList.add("is-embedded");
+}
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.source !== window.parent) return;
+  const msg = e.data || {};
+  if (msg.type === "nh-admin-sso" && typeof msg.token === "string" && msg.token) {
+    if (typeof msg.apiBase === "string" && msg.apiBase) {
+      window.__NH_API_BASE__ = msg.apiBase;
+    }
+    token = msg.token;
+    localStorage.setItem("nh_admin_token", token);
+    loadDash(true);
+  }
+});
+if (token && !_isEmbedded) loadDash(true);
 </script>
 </body>
 </html>

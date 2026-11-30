@@ -240,7 +240,10 @@ public class MainActivity extends Activity {
         UpdatePollService.schedule(this);
         AppUpdater.cleanupOldApks(this);
         mainHandler.postDelayed(() -> {
-            if (!isFinishing()) AppUpdater.check(MainActivity.this, false);
+            if (!isFinishing()) {
+                AppUpdater.check(MainActivity.this, false);
+                UpdatePollService.pollOnceAsync(MainActivity.this);
+            }
         }, 2500);
     }
 
@@ -369,6 +372,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void clearMediaNotification() {
             MediaNotifyService.clear(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void showLocalNotification(final String title, final String content) {
+            if (!trustedMainPage) return;
+            final String safeTitle = title != null && !title.trim().isEmpty() ? title.trim() : "NovaHub 新消息";
+            final String safeBody = content != null ? content.trim() : "";
+            runOnUiThread(() -> UpdatePollService.showNotificationNow(MainActivity.this, safeTitle, safeBody));
         }
 
         @JavascriptInterface
