@@ -2069,6 +2069,30 @@ function renderPagedEpisodes(container, eps, activeIdx, onSelect, stateObj, show
 }
 
 /* 详情 + 播放 */
+async function fetchDetailWithRetry(v) {
+  const routes = Array.isArray(v.routes) && v.routes.length
+    ? v.routes
+    : [{ srcId: v.srcId, id: v.id }];
+  const tried = new Set();
+  let lastErr = null;
+  for (let rIdx = 0; rIdx < routes.length && rIdx < 3; rIdx++) {
+    const rt = routes[rIdx];
+    const key = `${rt.srcId}:${rt.id}`;
+    if (!rt.srcId || !rt.id || tried.has(key)) continue;
+    tried.add(key);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const d = await nhApi('/api/vod/detail?source=' + encodeURIComponent(rt.srcId) + '&id=' + encodeURIComponent(rt.id));
+        if (d && d.item) return { data: d, route: rt };
+      } catch (e) {
+        lastErr = e;
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  }
+  throw lastErr || new Error('暂无可用剧集详情');
+}
+
 async function openDetail(v, _fromBack) {
   if(!_fromBack)pushView(()=>openDetail(v,true));
   vodClient.cancel();const mine=++viewRequest;
@@ -2079,9 +2103,9 @@ async function openDetail(v, _fromBack) {
       await Promise.race([cloudSyncPull(true), new Promise((r) => setTimeout(r, 1200))]).catch(() => {});
     }
     await migrateLegacySources();
-    const d=await nhApi('/api/vod/detail?source='+encodeURIComponent(v.srcId)+'&id='+encodeURIComponent(v.id));
+    const { data: d, route: usedRoute } = await fetchDetailWithRetry(v);
     if(mine!==viewRequest)return;
-    const item={...v,...d.item};
+    const item={...v,...d.item,srcId:d.item.srcId||usedRoute.srcId,id:d.item.id||usedRoute.id};
     // Keep the legacy key for existing bookmarks/progress even after a private alias resolves.
     const vodKey=NovaHistory.key(v);
     const eps=(d.episodes||[]).map(e=>({name:e.n,url:e.url}));
@@ -2092,8 +2116,8 @@ async function openDetail(v, _fromBack) {
     const start=(idx,time=0)=>{
       if(!eps[idx])return toast('暂无可用播放线路');
       const playback={item,routes:v.routes||[{srcId:item.srcId,id:item.id}],ticket:d.ticket,attempts:0,tried:new Set([item.srcId+':'+item.id]),generation:0};
-      play(item.name+' · '+eps[idx].name,eps[idx].url,eps,idx,vodKey,time);
-      if(NH.user){P.managed=playback;historyBlocked.delete(vodKey);addHistory({...v,name:item.name,pic:item.pic,remark:item.remark});P.historyVersion={deleted_at:get('history_deleted',{})[vodKey]||0,cleared_at:get('history_cleared_at',0)};}
+      play(item.name+' · '+eps[idx].name,eps[idx].url,eps,idx,vodKey,time,false,NH.user?playback:null);
+      if(NH.user){historyBlocked.delete(vodKey);addHistory({...v,name:item.name,pic:item.pic,remark:item.remark});P.historyVersion={deleted_at:get('history_deleted',{})[vodKey]||0,cleared_at:get('history_cleared_at',0)};}
     };
     renderPagedEpisodes($('#eps'),eps,saved?.idx??-1,i=>start(i),{page:null,reversed:false},true);
     $('#btnPlay0').onclick=()=>start(saved&&saved.idx<eps.length?saved.idx:0,saved?.time||0);
@@ -2301,7 +2325,134 @@ function syncVodToolButtons() {
   $("#btnFsEp")?.classList.toggle("hidden", !hasMulti);
 }
 
-function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive = false) {
+/* 剧集下一集静默预缓存池（8MB LRU 上限，默认开启） */
+const _vodPrefetch = {
+  cache: new Map(),
+  totalBytes: 0,
+  maxBytes: 8 * 1024 * 1024,
+  activeCtrl: null,
+  activeUrl: "",
+  doneUrls: new Set(),
+};
+
+function abortVodPrefetch() {
+  if (_vodPrefetch.activeCtrl) {
+    try { _vodPrefetch.activeCtrl.abort(); } catch {}
+    _vodPrefetch.activeCtrl = null;
+  }
+  _vodPrefetch.activeUrl = "";
+}
+
+function putVodPrefetchEntry(url, entry) {
+  if (!url || !entry || !entry.bytes) return;
+  if (_vodPrefetch.cache.has(url)) {
+    _vodPrefetch.totalBytes -= _vodPrefetch.cache.get(url).bytes;
+    _vodPrefetch.cache.delete(url);
+  }
+  while (_vodPrefetch.totalBytes + entry.bytes > _vodPrefetch.maxBytes && _vodPrefetch.cache.size) {
+    const oldestKey = _vodPrefetch.cache.keys().next().value;
+    const oldVal = _vodPrefetch.cache.get(oldestKey);
+    _vodPrefetch.cache.delete(oldestKey);
+    if (oldVal) _vodPrefetch.totalBytes -= oldVal.bytes;
+  }
+  if (entry.bytes <= _vodPrefetch.maxBytes) {
+    _vodPrefetch.cache.set(url, entry);
+    _vodPrefetch.totalBytes += entry.bytes;
+  }
+}
+
+function resolvePlaylistEntries(m3u8Text, baseUrl) {
+  const lines = String(m3u8Text || "").split(/\r?\n/);
+  const streams = [], segs = [];
+  let isMaster = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-STREAM-INF")) { isMaster = true; continue; }
+    if (line.startsWith("#")) continue;
+    try {
+      const abs = new URL(line, baseUrl).href;
+      if (isMaster) streams.push(abs); else segs.push(abs);
+    } catch {}
+  }
+  return { streams, segs };
+}
+
+async function prefetchNextEpisode(nextUrl) {
+  if (!nextUrl || P.isLive || _vodPrefetch.doneUrls.has(nextUrl) || _vodPrefetch.activeUrl === nextUrl) return;
+  if (!/\.m3u8(\?|$)/i.test(nextUrl)) return;
+  abortVodPrefetch();
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  _vodPrefetch.activeCtrl = ctrl;
+  _vodPrefetch.activeUrl = nextUrl;
+  const sig = ctrl ? ctrl.signal : undefined;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 14000) : null;
+  try {
+    const resp = await fetch(nextUrl, { signal: sig });
+    if (!resp.ok) return;
+    const txt = await resp.text();
+    putVodPrefetchEntry(nextUrl, { text: txt, bytes: txt.length * 2 });
+    let mediaUrl = nextUrl, mediaTxt = txt;
+    const parsed = resolvePlaylistEntries(txt, nextUrl);
+    if (parsed.streams.length) {
+      mediaUrl = parsed.streams[0];
+      const r2 = await fetch(mediaUrl, { signal: sig });
+      if (r2.ok) {
+        mediaTxt = await r2.text();
+        putVodPrefetchEntry(mediaUrl, { text: mediaTxt, bytes: mediaTxt.length * 2 });
+      }
+    }
+    const { segs } = resolvePlaylistEntries(mediaTxt, mediaUrl);
+    for (const segUrl of segs.slice(0, 3)) {
+      if (sig && sig.aborted) break;
+      if (_vodPrefetch.cache.has(segUrl)) continue;
+      const sr = await fetch(segUrl, { signal: sig });
+      if (!sr.ok) break;
+      const buf = await sr.arrayBuffer();
+      if (buf.byteLength > 3 * 1024 * 1024) break;
+      putVodPrefetchEntry(segUrl, { buf, bytes: buf.byteLength });
+    }
+    _vodPrefetch.doneUrls.add(nextUrl);
+  } catch {} finally {
+    if (timer) clearTimeout(timer);
+    if (_vodPrefetch.activeCtrl === ctrl) {
+      _vodPrefetch.activeCtrl = null;
+      _vodPrefetch.activeUrl = "";
+    }
+  }
+}
+
+function makePrefetchHlsLoader() {
+  const Base = window.Hls && window.Hls.DefaultConfig && window.Hls.DefaultConfig.loader;
+  if (!Base) return undefined;
+  return class PrefetchAwareLoader extends Base {
+    load(context, config, callbacks) {
+      const cached = context && context.url ? _vodPrefetch.cache.get(context.url) : null;
+      if (cached) {
+        const isBuf = context.responseType === "arraybuffer";
+        const data = isBuf ? cached.buf : cached.text;
+        if (data !== undefined) {
+          const len = isBuf ? cached.buf.byteLength : cached.text.length;
+          const now = performance.now();
+          this.stats = this.stats || {};
+          this.stats.aborted = false;
+          this.stats.loaded = len;
+          this.stats.total = len;
+          this.stats.loading = { start: now, first: now + 1, end: now + 2 };
+          this.stats.parsing = { start: now + 2, end: now + 3 };
+          this.stats.buffering = { start: now, first: now + 1, end: now + 2 };
+          Promise.resolve().then(() => {
+            callbacks.onSuccess({ url: context.url, data }, this.stats, context, null);
+          });
+          return;
+        }
+      }
+      return super.load(context, config, callbacks);
+    }
+  };
+}
+
+function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive = false, managedCtx = null) {
   if (!NH.user) {
     toast("请先登录账号后观看");
     if (typeof syncAccessGate === "function") syncAccessGate();
@@ -2312,7 +2463,7 @@ function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive =
   stopMusicForVideo();
   const layer = $("#playerLayer");
   const wasHidden = layer.classList.contains("hidden");
-  P.managed = null;
+  P.managed = managedCtx || null;
   P.title = title; P.eps = eps; P.idx = idx; P.vodKey = vodKey; P.isLive = !!isLive; P._outroSkippedIdx = -1;
   P._epState = { page: null, reversed: false };
   $("#playerTitle").textContent = title;
@@ -2386,6 +2537,8 @@ async function retryManagedPlayback(mountToken) {
 
 function destroyPlayers() {
   P.mountToken = (P.mountToken || 0) + 1;
+  abortVodPrefetch();
+  if (P._prefetchTimer) { clearTimeout(P._prefetchTimer); P._prefetchTimer = null; }
   if (P.hls) { P.hls.destroy(); P.hls = null; }
   if (P.flv) { P.flv.destroy(); P.flv = null; }
   const v = $("#video"); v.removeAttribute("src"); v.load();
@@ -2453,20 +2606,56 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
   if (isHls) await ensureHlsReady();
   if (mountToken !== P.mountToken) return;
   if (isHls && window.Hls && Hls.isSupported()) {
-    P.hls = new Hls({ maxBufferLength: 30 });
+    const hlsCfg = {
+      maxBufferLength: 30,
+      manifestLoadingTimeOut: 18000,
+      manifestLoadingMaxRetry: 3,
+      manifestLoadingRetryDelay: 800,
+      levelLoadingTimeOut: 15000,
+      levelLoadingMaxRetry: 3,
+      fragLoadingTimeOut: 20000,
+      fragLoadingMaxRetry: 4,
+      startFragPrefetch: true,
+    };
+    const customLoader = makePrefetchHlsLoader();
+    if (customLoader) hlsCfg.loader = customLoader;
+    P.hls = new Hls(hlsCfg);
+    let softMediaRecovered = false;
+    let softNetRetried = false;
     P.hls.loadSource(url); P.hls.attachMedia(v);
     P.hls.on(Hls.Events.MANIFEST_PARSED, () => {
       tip(""); v.play().catch(() => {});
       const lv = P.hls.levels || [];
       $("#qualitySel").innerHTML = "<option value='-1'>自动</option>" + lv.map((l, i) => `<option value="${i}">${Math.round((l.height || l.bitrate / 1000))}P</option>`).join("");
+      if (!P.isLive && P.eps && P.idx + 1 < P.eps.length && P.eps[P.idx + 1]?.url) {
+        const nextUrl = P.eps[P.idx + 1].url;
+        P._prefetchTimer = setTimeout(() => {
+          if (mountToken === P.mountToken && !$("#playerLayer")?.classList.contains("hidden")) {
+            prefetchNextEpisode(nextUrl);
+          }
+        }, 8000);
+      }
     });
     P.hls.on(Hls.Events.ERROR, (_e, d) => {
       if (!d.fatal) return;
-      // 直播或网络跨域错误自动切至平板 /api/live/m3u8 重写代理秒播
+      if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !softMediaRecovered && P.hls) {
+        softMediaRecovered = true;
+        P.hls.recoverMediaError();
+        return;
+      }
+      if (!P.isLive && d.type === Hls.ErrorTypes.NETWORK_ERROR && !softNetRetried && P.hls) {
+        softNetRetried = true;
+        tip("首帧连接较慢，正在重连…");
+        setTimeout(() => {
+          if (mountToken === P.mountToken && P.hls) P.hls.startLoad();
+        }, 450);
+        return;
+      }
+      // 直播或网络跨域错误自动切至节点 /api/live/m3u8 重写代理秒播
       if (!_proxyTried && !url.includes("/api/live/m3u8") && (P.isLive || d.type === Hls.ErrorTypes.NETWORK_ERROR || d.type === Hls.ErrorTypes.MEDIA_ERROR)) {
         const base = window.__NH_API_BASE__ || (location.protocol.startsWith("http") && !location.hostname.endsWith("github.io") ? "" : "");
         if (base || !location.hostname.endsWith("github.io")) {
-          tip("直连受限，正经由节点转发直播流…");
+          tip("直连受限，正经由节点转发视频流…");
           mountSource(`${base}/api/live/m3u8?url=${encodeURIComponent(url)}`, seekTime, true);
           return;
         }
@@ -4142,6 +4331,8 @@ const R = {
   cfg: get("novel_cfg", { fontSize: 18, theme: "dark", mode: "scroll" }),
 };
 
+const isPagedMode = (m = R.cfg.mode) => m === "slide" || m === "sim" || m === "none" || m === "page";
+
 function layoutReaderPages(targetRatio = null) {
   const layer = $("#readerLayer");
   const sc = $("#readerScroll");
@@ -4149,7 +4340,7 @@ function layoutReaderPages(targetRatio = null) {
   const hud = $("#readerPageHud");
   if (!layer || !sc || !art) return;
 
-  const isPage = R.cfg.mode === "page";
+  const isPage = isPagedMode();
   layer.classList.toggle("mode-page", isPage);
   if (!isPage) {
     art.style.columnWidth = "";
@@ -4179,11 +4370,36 @@ function layoutReaderPages(targetRatio = null) {
   });
 }
 
-function applyPageTransform() {
+function applyPageTransform(dragDeltaX = 0, flipDir = 0) {
   const art = $("#readerArticle");
   const hud = $("#readerPageHud");
-  if (!art || R.cfg.mode !== "page") return;
-  art.style.transform = `translate3d(-${R.pageIdx * R.stepW}px, 0, 0)`;
+  const fx = $("#readerCurlFx");
+  if (!art || !isPagedMode()) return;
+  const baseX = -(R.pageIdx * R.stepW) + dragDeltaX;
+  if (R.cfg.mode === "sim") {
+    const deg = dragDeltaX ? Math.max(-14, Math.min(14, (dragDeltaX / Math.max(240, R.stepW)) * 18)) : (flipDir * 8);
+    art.style.transform = `translate3d(${baseX}px, 0, 0) rotateY(${deg.toFixed(2)}deg)`;
+    if (fx) {
+      const showFx = Math.abs(dragDeltaX) > 6 || flipDir !== 0;
+      fx.classList.toggle("active", showFx);
+      if (showFx) {
+        const w = window.innerWidth || 380;
+        const pos = dragDeltaX < 0 ? w + dragDeltaX - 24 : dragDeltaX > 0 ? dragDeltaX : (flipDir > 0 ? w * 0.25 : w * 0.72);
+        fx.style.transform = `translate3d(${Math.max(0, pos)}px, 0, 0)`;
+      }
+    }
+    if (flipDir !== 0 && !dragDeltaX) {
+      setTimeout(() => {
+        if (R.cfg.mode === "sim") {
+          art.style.transform = `translate3d(-${R.pageIdx * R.stepW}px, 0, 0) rotateY(0deg)`;
+          if (fx) fx.classList.remove("active");
+        }
+      }, 170);
+    }
+  } else {
+    art.style.transform = `translate3d(${baseX}px, 0, 0)`;
+    if (fx) fx.classList.remove("active");
+  }
   hud.textContent = `${R.pageIdx + 1} / ${R.totalPages}`;
   hud.classList.remove("hidden");
 }
@@ -4193,7 +4409,9 @@ function applyReaderCfg() {
   const art = $("#readerArticle");
   if (!layer || !art) return;
   if (!R.cfg.mode) R.cfg.mode = "scroll";
+  if (R.cfg.mode === "page") R.cfg.mode = "slide";
   layer.dataset.rtheme = R.cfg.theme || "dark";
+  layer.dataset.pmode = R.cfg.mode;
   art.style.fontSize = (R.cfg.fontSize || 18) + "px";
   $("#rFontVal").textContent = String(R.cfg.fontSize || 18);
   layer.querySelectorAll(".r-swatch").forEach((b) => {
@@ -4209,7 +4427,7 @@ function applyReaderCfg() {
 function saveCurrentReaderScroll() {
   if (!R.book || $("#readerLayer").classList.contains("hidden")) return;
   let ratio = 0;
-  if (R.cfg.mode === "page") {
+  if (isPagedMode()) {
     ratio = R.totalPages > 1 ? R.pageIdx / (R.totalPages - 1) : 0;
   } else {
     const sc = $("#readerScroll");
@@ -4266,7 +4484,7 @@ async function loadReaderChapter(index, restoreRatio = 0, fromTts = false) {
 
     const sc = $("#readerScroll");
     R.pageIdx = 0;
-    if (R.cfg.mode === "page") {
+    if (isPagedMode()) {
       layoutReaderPages(restoreRatio);
     } else if (restoreRatio > 0.01) {
       requestAnimationFrame(() => {
@@ -4401,13 +4619,13 @@ function openReaderToc() {
   const goPrev = () => { if (R.index > 1) loadReaderChapter(R.index - 1, 0); else toast("已是第一章"); };
   const goNext = () => { if (R.index < R.chapters.length) loadReaderChapter(R.index + 1, 0); else toast("已读至最新章"); };
   const pagePrev = () => {
-    if (R.cfg.mode !== "page") { goPrev(); return; }
-    if (R.pageIdx > 0) { R.pageIdx--; applyPageTransform(); saveCurrentReaderScroll(); }
+    if (!isPagedMode()) { goPrev(); return; }
+    if (R.pageIdx > 0) { R.pageIdx--; applyPageTransform(0, 1); saveCurrentReaderScroll(); }
     else goPrev();
   };
   const pageNext = () => {
-    if (R.cfg.mode !== "page") { goNext(); return; }
-    if (R.pageIdx < R.totalPages - 1) { R.pageIdx++; applyPageTransform(); saveCurrentReaderScroll(); }
+    if (!isPagedMode()) { goNext(); return; }
+    if (R.pageIdx < R.totalPages - 1) { R.pageIdx++; applyPageTransform(0, -1); saveCurrentReaderScroll(); }
     else goNext();
   };
 
@@ -4424,7 +4642,7 @@ function openReaderToc() {
     if (sel && String(sel).length > 0) return;
     const x = e.clientX / window.innerWidth;
     const y = e.clientY / window.innerHeight;
-    if (R.cfg.mode === "page") {
+    if (isPagedMode()) {
       if (x < 0.3) pagePrev();
       else if (x > 0.7) pageNext();
       else $("#readerLayer").classList.toggle("bars-hidden");
@@ -4433,24 +4651,42 @@ function openReaderToc() {
     }
   });
 
-  // 左右滑动手势翻页
-  let tsx = 0, tsy = 0;
+  // 左右滑动手势翻页（支持平滑/仿真跟手预览）
+  let tsx = 0, tsy = 0, dragging = false;
   $("#readerScroll").addEventListener("touchstart", (e) => {
-    if (e.touches.length === 1) { tsx = e.touches[0].clientX; tsy = e.touches[0].clientY; }
+    if (e.touches.length === 1) {
+      tsx = e.touches[0].clientX;
+      tsy = e.touches[0].clientY;
+      dragging = false;
+    }
+  }, { passive: true });
+  $("#readerScroll").addEventListener("touchmove", (e) => {
+    if (!isPagedMode() || R.cfg.mode === "none" || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - tsx;
+    const dy = e.touches[0].clientY - tsy;
+    if (!dragging && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      dragging = true;
+      $("#readerLayer").classList.add("is-dragging");
+    }
+    if (dragging) applyPageTransform(dx, 0);
   }, { passive: true });
   $("#readerScroll").addEventListener("touchend", (e) => {
-    if (R.cfg.mode !== "page" || e.changedTouches.length !== 1) return;
+    if ($("#readerLayer").classList.contains("is-dragging")) $("#readerLayer").classList.remove("is-dragging");
+    if (!isPagedMode() || e.changedTouches.length !== 1) return;
     const dx = e.changedTouches[0].clientX - tsx;
     const dy = e.changedTouches[0].clientY - tsy;
-    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.3) {
       if (dx < 0) pageNext(); else pagePrev();
+    } else if (dragging) {
+      applyPageTransform(0, 0);
     }
+    dragging = false;
   }, { passive: true });
 
   // 滚动时防抖自动保存精确阅读位置，向下大幅滚动自动收起工具栏沉浸阅读
   let saveTimer = null, lastSt = 0;
   $("#readerScroll").addEventListener("scroll", () => {
-    if (R.cfg.mode === "page") return;
+    if (isPagedMode()) return;
     const st = $("#readerScroll").scrollTop;
     if (st - lastSt > 45 && st > 120) $("#readerLayer").classList.add("bars-hidden");
     lastSt = st;
@@ -4459,7 +4695,7 @@ function openReaderToc() {
   }, { passive: true });
 
   window.addEventListener("resize", () => {
-    if (!$("#readerLayer").classList.contains("hidden") && R.cfg.mode === "page") layoutReaderPages();
+    if (!$("#readerLayer").classList.contains("hidden") && isPagedMode()) layoutReaderPages();
   });
 
   // 键盘方向键 / 空格快捷翻页
