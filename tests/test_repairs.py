@@ -62,6 +62,15 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.request("/")[0], 200)
         self.assertEqual(self.request("/app.js", method="HEAD")[0], 200)
 
+    def test_routing_bootstrap_is_served_by_both_static_entrypoints(self):
+        (self.root / "api_routing.js").write_text("window.NovaApiRouting={};", encoding="utf-8")
+        (self.root / "docs").mkdir()
+        (self.root / "docs" / "api_routing.js").write_text("window.NovaApiRouting={};", encoding="utf-8")
+        for path in ("/api_routing.js?v=20261201-v261", "/docs/api_routing.js?v=20261201-v261"):
+            for method in ("GET", "HEAD"):
+                with self.subTest(path=path, method=method):
+                    self.assertEqual(self.request(path, method=method)[0], 200)
+
     def test_missing_index_does_not_enable_directory_listing(self):
         (self.root / "index.html").unlink()
         self.assertEqual(self.request("/")[0], 403)

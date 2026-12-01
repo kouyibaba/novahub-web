@@ -47,6 +47,7 @@ public class AppUpdater {
     private static final String ADB_VERSION_URL = "http://127.0.0.1:18766/apk-version.json";
     private static final String PREF_NAME = "novahub_updater";
     private static volatile boolean checking = false;
+    private static final long CHECK_COOLDOWN_MS = 30 * 60_000L;
 
     /** 获取当前客户端整数版本号 */
     public static int getCurrentVersionCode(Activity act) {
@@ -86,6 +87,11 @@ public class AppUpdater {
     /** 检查版本更新（manual=false 时遵循 12 小时跳过冷却，manual=true 必弹窗） */
     public static void check(Activity act, boolean manual) {
         if (checking || isActivityDead(act)) return;
+        SharedPreferences checkPrefs = act.getSharedPreferences(PREF_NAME, Activity.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        long lastCheck = checkPrefs.getLong("last_check_at", 0);
+        if (!manual && now >= lastCheck && now - lastCheck < CHECK_COOLDOWN_MS) return;
+        checkPrefs.edit().putLong("last_check_at", now).apply();
         checking = true;
         Handler ui = new Handler(Looper.getMainLooper());
         new Thread(() -> {
@@ -300,9 +306,14 @@ public class AppUpdater {
             goBtn.setOnClickListener(v -> {
                 dlg.dismiss();
                 try {
+                    act.getSharedPreferences(PREF_NAME, Activity.MODE_PRIVATE).edit()
+                            .putInt("pending_code", remoteCode).putString("pending_sha256", sha256)
+                            .putString("pending_url", url).putString("pending_fallback", fallbackUrl)
+                            .putLong("pending_at", System.currentTimeMillis()).commit();
                     Intent it = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + act.getPackageName()));
                     act.startActivity(it);
                 } catch (Exception e) {
+                    clearPendingInstall(act);
                     toast(act, "无法打开权限设置页");
                 }
             });
@@ -315,6 +326,27 @@ public class AppUpdater {
             return;
         }
         startDownload(act, remoteCode, sha256, url, fallbackUrl);
+    }
+
+    /** Continue the already-approved update once the user returns from install permission settings. */
+    public static void resumePendingInstall(Activity act) {
+        if (isActivityDead(act)) return;
+        SharedPreferences prefs = act.getSharedPreferences(PREF_NAME, Activity.MODE_PRIVATE);
+        int code = prefs.getInt("pending_code", 0);
+        if (code <= 0) return;
+        if (System.currentTimeMillis() - prefs.getLong("pending_at", 0) > 24 * 3600_000L
+                || code <= getCurrentVersionCode(act)) { clearPendingInstall(act); return; }
+        if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) return;
+        String url = prefs.getString("pending_url", ""), fallback = prefs.getString("pending_fallback", "");
+        String sha256 = prefs.getString("pending_sha256", "");
+        clearPendingInstall(act);
+        if (!url.isEmpty()) startDownload(act, code, sha256, url, fallback);
+    }
+
+    private static void clearPendingInstall(Activity act) {
+        act.getSharedPreferences(PREF_NAME, Activity.MODE_PRIVATE).edit()
+                .remove("pending_code").remove("pending_sha256").remove("pending_url")
+                .remove("pending_fallback").remove("pending_at").commit();
     }
 
     private static void startDownload(Activity act, int remoteCode, String expectedSha256, String primaryUrl, String fallbackUrl) {

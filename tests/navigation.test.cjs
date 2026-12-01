@@ -85,3 +85,33 @@ test('missing detail history entry cannot navigate out of the application', () =
   const s = setup(); s.run('pushView(() => {})'); s.history.state = null;
   s.context.requestAppBack(); assert.equal(s.calls.back, 0); assert.equal(s.calls.root, 1);
 });
+test('back returns from search to module home, then from sub-tab to home, then left across modules before exit', () => {
+  const s = setup();
+  let switchedTo = null;
+  let wentTo = null;
+  s.context.appMode = 'novel';
+  s.context.mIsSearch = false;
+  s.context.novelIsSearch = true;
+  s.context.curNovelCat = '悬疑脑洞';
+  s.context.go = (r) => { wentTo = r; s.run(`currentRoute = ${JSON.stringify(r)}`); };
+  s.context.switchMode = (m, r) => { switchedTo = [m, r]; s.context.appMode = m; s.run(`currentRoute = ${JSON.stringify(r)}`); };
+  s.context.loadNovelCategory = () => { s.context.novelIsSearch = false; s.run('currentRoute = "n_store"'); };
+  s.run('currentRoute = "n_store"');
+  assert.equal(s.context.requestAppBack(), true);
+  assert.equal(s.context.novelIsSearch, false);
+
+  // 小说二级页面先回小说书城首屏
+  s.run('currentRoute = "n_shelf"');
+  assert.equal(s.context.requestAppBack(), true);
+  assert.equal(wentTo, 'n_store');
+
+  // 小说首屏 -> 向左回音乐首屏 -> 搜歌退回音乐首屏 -> 再回影视首屏 -> 最后返回 false 退出 App
+  assert.equal(s.context.requestAppBack(), true);
+  assert.deepEqual(switchedTo, ['music', 'm_discover']);
+  s.context.mIsSearch = true;
+  assert.equal(s.context.requestAppBack(), true);
+  assert.equal(s.context.mIsSearch, false);
+  assert.equal(s.context.requestAppBack(), true);
+  assert.deepEqual(switchedTo, ['vod', 'home']);
+  assert.equal(s.context.requestAppBack(), false);
+});

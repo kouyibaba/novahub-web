@@ -5,124 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0B0C0F">
 <title>NovaHub · 星隅控制台</title>
-<script>
-(function(){
-  const origFetch = window.fetch.bind(window);
-  window.__NH_API_BASE__ = '';
-  window.__NH_API_NODES__ = [];
-  window.__NH_ACTIVE_NODE__ = '';
-  window.__NH_LAST_LATENCY__ = null;
-
-  async function fetchEp(file, tag) {
-    try {
-      const r = await origFetch('./' + file + '?t=' + Date.now(), { cache: 'no-store' });
-      const d = await r.json();
-      const u = ((d && d.url) || '').replace(/\/+$/, '');
-      return u ? { url: u, tag: tag } : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async function probeNode(url) {
-    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
-    try {
-      const t0 = performance.now();
-      const r = await origFetch(url + '/api/config?_p=' + Date.now(), {
-        cache: 'no-store',
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (r.status === 200) {
-        window.__NH_LAST_LATENCY__ = Math.round(performance.now() - t0);
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  window.__NH_REFRESH_ENDPOINT__ = async function() {
-    if (!location.hostname.endsWith('github.io')) return '';
-    const [tabNode, s43Node] = await Promise.all([
-      fetchEp('endpoint.json', 'tablet'),
-      fetchEp('endpoint-43.json', 'server43'),
-    ]);
-    const list = [];
-    const seen = new Set();
-    for (const item of [tabNode, s43Node]) {
-      if (item && !seen.has(item.url)) {
-        seen.add(item.url);
-        list.push(item);
-      }
-    }
-    window.__NH_API_NODES__ = list;
-    for (const item of list) {
-      if (await probeNode(item.url)) {
-        window.__NH_API_BASE__ = item.url;
-        window.__NH_ACTIVE_NODE__ = item.tag;
-        return item.url;
-      }
-    }
-    if (list.length && !window.__NH_API_BASE__) {
-      window.__NH_API_BASE__ = list[0].url;
-      window.__NH_ACTIVE_NODE__ = list[0].tag;
-    }
-    return window.__NH_API_BASE__;
-  };
-
-  async function switchAltNode(failedBase) {
-    const nodes = window.__NH_API_NODES__ || [];
-    for (const item of nodes) {
-      if (item.url !== failedBase && await probeNode(item.url)) {
-        window.__NH_API_BASE__ = item.url;
-        window.__NH_ACTIVE_NODE__ = item.tag;
-        return item.url;
-      }
-    }
-    const refreshed = await window.__NH_REFRESH_ENDPOINT__();
-    return refreshed && refreshed !== failedBase ? refreshed : '';
-  }
-
-  if (!location.hostname.endsWith('github.io')) return;
-  let ready = window.__NH_REFRESH_ENDPOINT__();
-  window.fetch = async function(input, init) {
-    await ready;
-    const isRel = typeof input === 'string' && /^\/(api|kw|proxy)(\/|\?|$)/.test(input);
-    const buildUrl = (base) => isRel && base ? base + input : input;
-    const usedBase = window.__NH_API_BASE__;
-    const t0 = performance.now();
-    try {
-      const resp = await origFetch(buildUrl(usedBase), init);
-      if (isRel && (resp.status === 502 || resp.status === 503 || resp.status === 530)) {
-        const nextBase = await switchAltNode(usedBase);
-        if (nextBase) {
-          const t1 = performance.now();
-          const retryResp = await origFetch(buildUrl(nextBase), init);
-          window.__NH_LAST_LATENCY__ = Math.round(performance.now() - t1);
-          return retryResp;
-        }
-      }
-      if (isRel) window.__NH_LAST_LATENCY__ = Math.round(performance.now() - t0);
-      return resp;
-    } catch (err) {
-      if (isRel) {
-        const nextBase = await switchAltNode(usedBase);
-        if (nextBase) {
-          const t1 = performance.now();
-          const retryResp = await origFetch(buildUrl(nextBase), init);
-          window.__NH_LAST_LATENCY__ = Math.round(performance.now() - t1);
-          return retryResp;
-        }
-      }
-      throw err;
-    }
-  };
-})();
-</script>
+<script src="api_routing.js?v=20261201-v261"></script>
+<script>NovaApiRouting.install(window);</script>
 <style>
   :root {
     --bg: #0B0C0F;
@@ -1067,15 +951,29 @@ function toast(msg, isErr = false) {
 
 async function api(path, method = "GET", body = null) {
   const headers = { "Content-Type": "application/json" };
-  if (token) headers["Authorization"] = "Bearer " + token;
-  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-  const d = await r.json().catch(() => ({}));
-  if (r.status === 401 && path !== "/api/admin/login") {
-    logout();
-    throw new Error("登录已过期，请重新登录");
+  const requestToken = token;
+  if (requestToken) headers["Authorization"] = "Bearer " + requestToken;
+  const controller = new AbortController();
+  let timer;
+  const timeoutError = new Error("请求超时，请检查网络后重试");
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(timeoutError); }, 15000);
+  });
+  try {
+    return await Promise.race([deadline, (async () => {
+      const r = await fetch(path, { method, headers, signal: controller.signal, body: body ? JSON.stringify(body) : undefined });
+      const d = await r.json().catch(() => ({}));
+      if (controller.signal.aborted) throw timeoutError;
+      if (r.status === 401 && path !== "/api/admin/login") {
+        if (token === requestToken) logout();
+        throw new Error("登录已过期，请重新登录");
+      }
+      if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+      return d;
+    })()]);
+  } finally {
+    clearTimeout(timer);
   }
-  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
-  return d;
 }
 
 function logout() {
@@ -1783,7 +1681,7 @@ const MSG_TPLS = {
 function resolveImgUrl(u) {
   const s = String(u || "").trim();
   if (!s) return "";
-  if (s.startsWith("/api/")) return (window.__NH_API_BASE__ || "") + s;
+  if (s.startsWith("/api/")) return (window.__NH_STATE_BASE__ || window.__NH_API_BASE__ || "") + s;
   return s;
 }
 
@@ -1983,7 +1881,7 @@ $("#btnSendAdminMsg")?.addEventListener("click", async () => {
   try {
     const res = await api("/api/admin/messages", "POST", payload);
     const sent = res.message?.sent_count ?? 0;
-    toast(`推送成功！已立即送达 ${sent} 位用户`);
+    toast(`已为 ${sent} 位用户写入消息，设备接收状态待确认`);
     if ($("#msgTitle")) $("#msgTitle").value = "";
     if ($("#msgContent")) $("#msgContent").value = "";
     if ($("#msgImageUrl")) $("#msgImageUrl").value = "";
@@ -2006,7 +1904,7 @@ window.addEventListener("message", (e) => {
   const msg = e.data || {};
   if (msg.type === "nh-admin-sso" && typeof msg.token === "string" && msg.token) {
     if (typeof msg.apiBase === "string" && msg.apiBase) {
-      window.__NH_API_BASE__ = msg.apiBase;
+      if (!location.hostname.endsWith("github.io")) window.__NH_API_BASE__ = msg.apiBase;
     }
     token = msg.token;
     localStorage.setItem("nh_admin_token", token);

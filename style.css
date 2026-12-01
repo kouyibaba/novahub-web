@@ -386,6 +386,15 @@ input[type="range"]:active::-webkit-slider-thumb {
 .notif-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text); }
 .notif-item-msg { font-size: 12px; color: var(--accent); margin-top: 4px; }
 .notif-item-sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.notif-toolbar, .notif-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.notif-toolbar > :first-child { flex: 1; }
+.notif-toolbar .btn, .notif-detail-actions .btn { padding: 8px 12px; font-size: 12.5px; }
+.notif-status { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 20px 8px; color: var(--muted); font-size: 13px; }
+.notif-permission { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.notif-permission.warning { color: var(--accent); }
+.notif-permission .btn { flex-shrink: 0; padding: 6px 9px; font-size: 12px; }
+.notif-detail-title { margin: 16px 0 10px; overflow-wrap: anywhere; }
+.notif-item-msg { white-space: pre-line; overflow-wrap: anywhere; }
 .player-ctrl button {
   background: none; border: none; color: var(--text); font-size: 19px;
   cursor: pointer; padding: 4px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
@@ -449,6 +458,10 @@ input[type="range"]:active::-webkit-slider-thumb {
   flex: 1 1 auto; min-height: 0;
   overflow-y: auto; -webkit-overflow-scrolling: touch;
 }
+#modalBody.notification-list-view { display: flex; flex-direction: column; overflow: hidden; }
+#modalBody.notification-list-view > * { flex-shrink: 0; }
+#modalBody.notification-list-view > .notif-list { flex: 0 1 auto; min-height: 0; overscroll-behavior: contain; }
+.notif-list > * { flex-shrink: 0; }
 .modal-btns {
   display: flex; gap: 10px; justify-content: flex-end;
   margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line);

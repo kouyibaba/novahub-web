@@ -1,7 +1,7 @@
 /* ZY Player Web — 核心逻辑（Obsidian Cinema & Warm Amber 矢量设计版） */
 "use strict";
 
-const WEB_VERSION = "v2.6.0";
+const WEB_VERSION = "v2.6.1";
 
 /* ============ 本地存储（复用 APK 存储键，本地解锁 VIP/God） ============ */
 const K = {
@@ -180,7 +180,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 function resolveApiMediaUrl(url) {
   const s = String(url || "").trim();
   if (!s) return "";
-  if (s.startsWith("/api/")) return ((typeof window !== "undefined" && window.__NH_API_BASE__) || "") + s;
+  if (s.startsWith("/api/")) {
+    const stateImage = /^\/api\/(?:admin\/)?messages\/image\//.test(s);
+    return ((typeof window !== "undefined" && (stateImage ? (window.__NH_STATE_BASE__ || window.__NH_API_BASE__) : window.__NH_API_BASE__)) || "") + s;
+  }
   try {
     const u = new URL(s);
     return u.protocol === "https:" ? s : "";
@@ -215,6 +218,7 @@ function modal(title, bodyHtml) {
       cancelBtn.style.display = "";
     }
     $("#modalTitle").textContent = title;
+    $("#modalBody").classList.remove("notification-list-view");
     $("#modalBody").innerHTML = bodyHtml;
     m.classList.remove("hidden");
     const resetBtns = () => {
@@ -4133,7 +4137,7 @@ async function openEmbeddedAdmin() {
         frame.contentWindow?.postMessage({
           type: "nh-admin-sso",
           token: sso.token,
-          apiBase: window.__NH_API_BASE__ || "",
+          apiBase: window.__NH_STATE_BASE__ || window.__NH_API_BASE__ || "",
         }, location.origin);
       } catch {}
     };
@@ -5311,7 +5315,7 @@ function syncModeFab() {
 })();
 
 /* ============ 商业化会员鉴权 / 卡密兑换 / 云端同步 / 动态赞助位 ============ */
-async function nhApi(path, method = "GET", body = null) {
+async function nhApi(path, method = "GET", body = null, timeoutMs = 15000) {
   const headers = { "Content-Type": "application/json" };
   if (NH.token) headers["Authorization"] = "Bearer " + NH.token;
   if (typeof getDeviceId === "function") {
@@ -5319,8 +5323,19 @@ async function nhApi(path, method = "GET", body = null) {
     headers["X-Client-Type"] = isAppClient() ? "app" : "web";
     headers["X-Device-Info"] = encodeURIComponent(String(getDeviceInfo() || ""));
   }
-  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-  const d = await r.json().catch(() => ({}));
+  const ctl = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => { ctl.abort(); reject(new Error("请求超时，请重试")); }, timeoutMs);
+  });
+  let r, d;
+  try {
+    await Promise.race([(async () => {
+      r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal });
+      try { d = await r.json(); } catch { throw new Error("服务器返回的数据不是有效 JSON，请重试"); }
+      if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("服务器返回的数据无效，请重试");
+    })(), deadline]);
+  } finally { clearTimeout(timer); }
   if (!r.ok) {
     if (r.status === 403 && d.code === "ACCESS_EXPIRED" && NH.user) {
       NH.user = { ...NH.user, has_access: false, access_status: "expired", is_pro: false };
@@ -5337,18 +5352,26 @@ async function nhApi(path, method = "GET", body = null) {
 
 /* ============ 在线状态心跳与音乐/影视媒体下载 ============ */
 let _lastCloudPullAt = 0;
+let _presenceHeartbeatFlight = null;
+let _presenceHeartbeatToken = "";
 async function sendPresenceHeartbeat() {
   if (!NH.user || !NH.token) return;
-  try {
+  if (_presenceHeartbeatFlight && _presenceHeartbeatToken === NH.token) return _presenceHeartbeatFlight;
+  const token = NH.token;
+  const sourceAtStart = _notifSourceId;
+  _presenceHeartbeatToken = token;
+  const flight = (async () => { try {
     const d = await nhApi("/api/auth/heartbeat", "POST", {
       device_id: getDeviceId(),
       client_type: isAppClient() ? "app" : "web",
       device_info: getDeviceInfo(),
     });
-    if (d && d.notif_digest && typeof applyNotifDigest === "function") {
+    if (d && d.notif_digest && typeof applyNotifDigest === "function" && notificationResponseIsCurrent(token, sourceAtStart, d.notif_digest)) {
       applyNotifDigest(d.notif_digest);
     }
-  } catch {}
+  } catch {} })();
+  _presenceHeartbeatFlight = flight;
+  try { await flight; } finally { if (_presenceHeartbeatFlight === flight) _presenceHeartbeatFlight = null; }
 }
 function sendPresenceLogout() {
   if (!NH.token) return;
@@ -5369,7 +5392,7 @@ setInterval(() => {
   if (typeof document !== "undefined" && document.visibilityState === "visible" && NH.user && NH.token) {
     sendPresenceHeartbeat();
   }
-}, 45000);
+}, 15000);
 
 function sanitizeDownloadName(name, fallback = "novahub-media") {
   const cleaned = String(name || "").replace(/[\\/:*?"<>|\r\n\x00-\x1f]+/g, "_").trim();
@@ -5749,10 +5772,11 @@ function renderAccessGate(layer) {
           device_info: getDeviceInfo(),
         });
         authSession.apply(d.token, d.user);
+        sendPresenceHeartbeat();
+        refreshNotifications(true);
         _authVerifiedOnce = true;
         if (isReg) await cloudSyncPush(true).catch(() => {});
         else await cloudSyncPull(true).catch(() => {});
-        if (typeof refreshNotifications === "function") refreshNotifications(true);
         syncAccessGate(true);
         if (isReg && d.user?.trial_notice) toast(d.user.trial_notice, 2800);
         else toast(isReg ? "注册并登录成功" : "登录成功");
@@ -5855,6 +5879,7 @@ function renderAccessGate(layer) {
   $("#gateLogoutBtn").onclick = () => {
     if (typeof sendPresenceLogout === "function") sendPresenceLogout();
     authSession.clear();
+    refreshNotifications(true);
     syncAccessGate();
   };
 }
@@ -5907,9 +5932,10 @@ async function openAuthModal() {
       device_info: getDeviceInfo(),
     });
     authSession.apply(d.token, d.user);
+    sendPresenceHeartbeat();
+    refreshNotifications(true);
     if (isReg) await cloudSyncPush(true);
     else await cloudSyncPull(true);
-    if (typeof refreshNotifications === "function") refreshNotifications(true);
     if (typeof syncAccessGate === "function") syncAccessGate();
     if (isReg && d.user?.trial_notice) toast(d.user.trial_notice, 2800);
     else toast(isReg ? "注册并登录成功" : "登录成功");
@@ -6022,6 +6048,12 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   if (_syncDirty && NH.user) cloudSyncPush(true, true);
+});
+window.addEventListener("online", () => {
+  if (NH.user && NH.token) {
+    sendPresenceHeartbeat();
+    refreshNotifications(true);
+  }
 });
 
 /* ============ 音乐睡眠定时关闭 & 画中画悬浮歌词窗 ============ */
@@ -6318,6 +6350,70 @@ async function dismissSplash(bootAt) {
 /* ============ 站内更新消息中心 & 单作品提醒开关 ============ */
 const _watchPrefs = new Map();
 let _notifData = { unread_count: 0, items: [] };
+let _notifSessionToken = "";
+let _notifSourceId = "";
+let _notifRefreshFlight = null;
+let _pendingNotificationId = 0;
+const _legacyNotifEvents = new Set();
+const _notifReadFlights = new Map();
+const _notifCenter = { open: false, filter: "all", items: [], cursor: null, hasMore: false, loading: false, error: "", scrollTop: 0, detail: null, request: 0, instance: 0, listLoaded: false };
+function clearNativeNotifications(payload) {
+  try { window.NovaNative?.clearNotifications?.(JSON.stringify(payload)); } catch {}
+}
+function clearNativeReadItems(items) {
+  const revisions = {}, ids = [];
+  for (const item of items) {
+    if (!Number.isInteger(item?.id) || item.id <= 0 || ids.includes(item.id)) continue;
+    ids.push(item.id);
+    if (Number.isInteger(item.revision) && item.revision > 0) revisions[item.id] = item.revision;
+  }
+  if (ids.length) clearNativeNotifications({ ids, revisions });
+}
+function ensureNotificationSession(sourceId = "") {
+  const token = NH.user && NH.token ? NH.token : "";
+  if (token !== _notifSessionToken || (sourceId && _notifSourceId && sourceId !== _notifSourceId)) {
+    const previousSession = !!_notifSessionToken;
+    if (previousSession) clearNativeNotifications({ all: true });
+    if (previousSession && token !== _notifSessionToken && _notifCenter.open) {
+      $("#modalOk")?.click();
+      _notifCenter.open = false;
+      _notifCenter.request++;
+    }
+    _notifSessionToken = token;
+    _notifSourceId = "";
+    _notifData = { unread_count: 0, items: [] };
+    _notifDigest = { unread_count: 0, latest_popup: null, banners: [] };
+    _watchPrefs.clear();
+    _legacyNotifEvents.clear();
+    _shownAdminPopupIds.clear();
+    _pendingAdminPopup = null;
+    _notifReadFlights.clear();
+    _notifRefreshFlight = null;
+    Object.assign(_notifCenter, { items: [], cursor: null, hasMore: false, detail: null, scrollTop: 0, error: "", loading: false, listLoaded: false });
+  }
+  if (sourceId) _notifSourceId = String(sourceId);
+  return !!token;
+}
+function notificationEventKey(item) {
+  if (!item) return "";
+  if (item.event_key) return String(item.event_key);
+  // Older backends have no revision; content is a safer fallback than an unread count.
+  return `${_notifSourceId}:${item.id}:${item.revision || ""}:${item.created_at || ""}:${item.title || ""}:${item.message || ""}`;
+}
+function knownNotificationItems() {
+  return [..._notifData.items, ..._notifCenter.items, ...(_notifDigest.recent_items || []),
+    _notifDigest.latest_item, _notifDigest.latest_popup, ...(_notifDigest.banners || [])].filter(Boolean);
+}
+function notificationReadCoversItem(item, confirmed) {
+  if (!item || !confirmed || item.id !== confirmed.id) return false;
+  if (Number.isInteger(item.revision) && item.revision > 0 && Number.isInteger(confirmed.revision) && confirmed.revision > 0) {
+    return item.revision <= confirmed.revision;
+  }
+  return notificationEventKey(item) === notificationEventKey(confirmed);
+}
+function notificationResponseIsCurrent(token, sourceAtStart, response = null) {
+  return NH.token === token && (sourceAtStart === _notifSourceId || response?.source_id === _notifSourceId);
+}
 function getWatchNotifyEnabled(itemType, itemKey) {
   const k = `${itemType}:${itemKey}`;
   return _watchPrefs.has(k) ? _watchPrefs.get(k) : true;
@@ -6357,21 +6453,46 @@ function dismissPubAnnouncement(id) {
   const list = [sid, ...getAdminMsgDismissedPub().filter((x) => x !== sid)].slice(0, 30);
   set("nh_dismissed_pub_msgs", list);
 }
-function markSingleNotifRead(item) {
-  if (!item || !item.id || item.read || !NH.user || !NH.token) return;
-  item.read = true;
-  if (_notifDigest && Array.isArray(_notifDigest.banners)) {
-    _notifDigest.banners = _notifDigest.banners.filter((b) => b.id !== item.id);
-  }
-  refreshHomeAdminBanner();
-  nhApi("/api/notifications/read", "POST", { id: item.id }).then((r) => {
-    const cnt = Number(r?.unread_count);
-    if (Number.isFinite(cnt)) {
-      _notifData.unread_count = cnt;
-      _notifDigest.unread_count = cnt;
-      updateNotifBadge(cnt);
+async function markSingleNotifRead(item) {
+  if (!item || !Number.isInteger(item.id) || item.id <= 0 || !NH.user || !NH.token) return false;
+  if (item.read) return true;
+  ensureNotificationSession();
+  const key = notificationEventKey(item);
+  if (_notifReadFlights.has(key)) return _notifReadFlights.get(key);
+  const token = NH.token;
+  const sourceAtStart = _notifSourceId;
+  const flight = (async () => {
+    try {
+      const body = { id: item.id };
+      if (Number.isInteger(item.revision) && item.revision > 0) body.revision = item.revision;
+      const r = await nhApi("/api/notifications/read", "POST", body);
+      if (!notificationResponseIsCurrent(token, sourceAtStart)) return false;
+      if (!r || r.ok !== true || !Number.isInteger(r.unread_count) || r.unread_count < 0) throw new Error("已读状态未确认，请重试");
+      if (r.applied === false) {
+        item._readStale = true;
+        toast("这条消息有新更新，已保留未读，请刷新查看");
+        return false;
+      }
+      const current = [item, ...knownNotificationItems()];
+      const matches = (entry) => notificationReadCoversItem(entry, item);
+      for (const entry of current) {
+        if (matches(entry)) entry.read = true;
+      }
+      _notifDigest.banners = (_notifDigest.banners || []).filter((entry) => !matches(entry));
+      if (matches(_notifDigest.latest_popup)) _notifDigest.latest_popup = null;
+      const knownUnread = new Set(current.filter((entry) => !entry.read).map((entry) => entry.id)).size;
+      _notifData.unread_count = _notifDigest.unread_count = Math.max(r.unread_count, knownUnread);
+      clearNativeReadItems([item]);
+      updateNotifBadge(_notifData.unread_count);
+      refreshHomeAdminBanner();
+      return true;
+    } catch (e) {
+      if (NH.token === token) toast("标记已读失败，可再次点击重试：" + (e.message || "网络异常"), 3000);
+      return false;
     }
-  }).catch(() => {});
+  })();
+  _notifReadFlights.set(key, flight);
+  try { return await flight; } finally { if (_notifReadFlights.get(key) === flight) _notifReadFlights.delete(key); }
 }
 function runAdminMessageAction(meta) {
   if (!meta || !meta.action_type || meta.action_type === "none") return;
@@ -6436,13 +6557,13 @@ function isBlockingOverlayOpen() {
   return vis("#playerLayer") || vis("#readerLayer") || vis("#accessGateLayer") || vis("#modal");
 }
 function maybeShowAdminPopup(item) {
-  if (!item || !item.id || _shownAdminPopupIds.has(item.id)) return;
+  if (!item || !item.id || _shownAdminPopupIds.has(notificationEventKey(item))) return;
   if (isBlockingOverlayOpen()) {
     _pendingAdminPopup = item;
     return;
   }
   _pendingAdminPopup = null;
-  _shownAdminPopupIds.add(item.id);
+  _shownAdminPopupIds.add(notificationEventKey(item));
   openAdminMessageDetail(item, { markRead: true });
 }
 function flushPendingAdminPopup() {
@@ -6524,9 +6645,9 @@ function bindAdminBanners(root) {
     const list = getActiveBanners(forGuest);
     const item = list[Number(el.dataset.abIdx)];
     if (!item) return;
-    const dismissOnly = () => {
+    const dismissOnly = async () => {
       if (item._isPublicGuest) dismissPubAnnouncement(item.id);
-      else markSingleNotifRead(item);
+      else if (!await markSingleNotifRead(item)) return;
       el.remove();
     };
     el.querySelector("[data-ab-close]")?.addEventListener("click", (e) => {
@@ -6550,22 +6671,37 @@ function refreshHomeAdminBanner() {
     bindAdminBanners(slot);
   }
 }
-let _lastNativeNotifKey = "";
 function notifyNativeOnNewDigest(digest) {
-  if (!digest || typeof window === "undefined" || !window.NovaNative || typeof window.NovaNative.showLocalNotification !== "function") return;
-  const unread = Number(digest.unread_count) || 0;
-  if (unread <= 0) return;
-  const latest = digest.latest_popup || (Array.isArray(digest.banners) && digest.banners[0]) || digest.latest_item || null;
-  const key = latest ? `${latest.id || ""}:${unread}` : `unread:${unread}`;
-  if (key === _lastNativeNotifKey) return;
-  _lastNativeNotifKey = key;
-  const title = latest && latest.title ? latest.title : `星隅有 ${unread} 条新提醒`;
-  const msg = latest && latest.message ? latest.message : "点击查看最新通知与更新";
-  try { window.NovaNative.showLocalNotification(title, msg); } catch {}
+  const native = window.NovaNative;
+  if (!digest || !native || !NH.user || !NH.token) return;
+  if (typeof native.publishNotifications === "function") {
+    // Native foreground/background delivery shares the durable event ledger.
+    // Do not fall back after an ambiguous exception and create duplicate alerts.
+    try { native.publishNotifications(JSON.stringify(digest)); } catch {}
+    return;
+  }
+  if (typeof native.showLocalNotification !== "function" || Number(digest.unread_count) <= 0) return;
+  const events = Array.isArray(digest.recent_items) ? digest.recent_items :
+    [digest.latest_item, digest.latest_popup, ...(digest.banners || [])].filter(Boolean);
+  for (const item of events) {
+    if (item.read) continue;
+    const key = notificationEventKey(item);
+    if (_legacyNotifEvents.has(key)) continue;
+    try {
+      native.showLocalNotification(item.title || "星隅新提醒", item.message || "点击查看最新通知与更新");
+      _legacyNotifEvents.add(key);
+      if (_legacyNotifEvents.size > 500) _legacyNotifEvents.delete(_legacyNotifEvents.values().next().value);
+    } catch {}
+  }
 }
-function applyNotifDigest(digest) {
-  if (!digest || typeof digest !== "object") return;
+function applyNotifDigest(digest, pageItems = null) {
+  if (!digest || typeof digest !== "object" || !NH.user || !NH.token) return;
+  if (digest.user_id != null && NH.user.id != null && String(digest.user_id) !== String(NH.user.id)) return;
+  ensureNotificationSession(digest.source_id);
   _notifDigest = {
+    ...digest,
+    user_id: digest.user_id ?? NH.user.id,
+    source_id: digest.source_id || _notifSourceId || "legacy-primary",
     unread_count: Math.max(0, Number(digest.unread_count) || 0),
     latest_popup: digest.latest_popup || null,
     banners: Array.isArray(digest.banners) ? digest.banners : [],
@@ -6573,15 +6709,14 @@ function applyNotifDigest(digest) {
   _notifData.unread_count = _notifDigest.unread_count;
   updateNotifBadge(_notifDigest.unread_count);
   refreshHomeAdminBanner();
-  notifyNativeOnNewDigest(digest);
+  notifyNativeOnNewDigest(Array.isArray(pageItems) ? { ..._notifDigest, items: pageItems.filter((item) => !item.read) } : _notifDigest);
   const gSlot = $("#gateNoticeSlot");
   if (gSlot) {
     gSlot.innerHTML = renderAdminBannerHtml(true);
     bindAdminBanners(gSlot);
   }
-  if (_notifDigest.latest_popup) {
-    maybeShowAdminPopup(_notifDigest.latest_popup);
-  }
+  if (_notifDigest.latest_popup && !_notifCenter.open) maybeShowAdminPopup(_notifDigest.latest_popup);
+  if (_notifCenter.open && !_notifCenter.detail) renderNotificationCenter();
 }
 function updateNotifBadge(unreadCount) {
   const btn = $("#btnNotif"), badge = $("#notifBadge");
@@ -6592,149 +6727,276 @@ function updateNotifBadge(unreadCount) {
   badge.textContent = n > 99 ? "99+" : String(n);
   badge.classList.toggle("hidden", !NH.user || n <= 0);
 }
+function acceptNotificationResponse(result) {
+  if (!result || !Array.isArray(result.items)) throw new Error("消息数据无效，请重试");
+  if (result.user_id != null && NH.user?.id != null && String(result.user_id) !== String(NH.user.id)) throw new Error("账号已切换，请重新加载消息");
+  ensureNotificationSession(result.source_id);
+  _notifData = { ...result, unread_count: Math.max(0, Number(result.unread_count) || 0), items: result.items };
+  applyNotifDigest(result.digest || { ...result, latest_item: result.items.find((n) => !n.read), recent_items: result.items.filter((n) => !n.read) }, result.items);
+  return result;
+}
 async function refreshNotifications(silent = true) {
-  updateNotifBadge(_notifData.unread_count);
-  if (!NH.user || !NH.token) {
-    _notifData = { unread_count: 0, items: [] };
-    _notifDigest = { unread_count: 0, latest_popup: null, banners: [] };
+  if (!ensureNotificationSession()) {
     updateNotifBadge(0);
     refreshHomeAdminBanner();
     return _notifData;
   }
-  try {
-    const [notifRes, prefsRes] = await Promise.all([
-      nhApi("/api/notifications?limit=50"),
-      nhApi("/api/notifications/prefs").catch(() => null),
-    ]);
-    _notifData = {
-      unread_count: Number(notifRes?.unread_count) || 0,
-      items: Array.isArray(notifRes?.items) ? notifRes.items : [],
-    };
-    if (prefsRes && Array.isArray(prefsRes.items)) {
-      _watchPrefs.clear();
-      prefsRes.items.forEach((x) => _watchPrefs.set(`${x.item_type}:${x.item_key}`, !!x.notify_enabled));
-    }
-    if (notifRes && notifRes.digest) {
-      applyNotifDigest(notifRes.digest);
-    } else {
-      updateNotifBadge(_notifData.unread_count);
-    }
-  } catch (e) {
-    if (!silent) toast("获取通知失败：" + (e.message || "网络异常"));
+  if (_pendingNotificationId && !_notifCenter.open) {
+    openNotificationCenter(_pendingNotificationId);
+    return _notifData;
   }
-  return _notifData;
+  if (_notifCenter.open) renderNotificationCenter();
+  if (_notifRefreshFlight) return _notifRefreshFlight;
+  const token = NH.token;
+  const sourceAtStart = _notifSourceId;
+  const flight = (async () => {
+    try {
+      const result = await nhApi("/api/notifications?limit=50");
+      if (!notificationResponseIsCurrent(token, sourceAtStart, result)) return _notifData;
+      acceptNotificationResponse(result);
+      // Preferences must not hold the message list hostage on a slow request.
+      nhApi("/api/notifications/prefs").then((prefs) => {
+        if (!notificationResponseIsCurrent(token, result.source_id || sourceAtStart) || !Array.isArray(prefs?.items)) return;
+        _watchPrefs.clear();
+        prefs.items.forEach((x) => _watchPrefs.set(`${x.item_type}:${x.item_key}`, !!x.notify_enabled));
+      }).catch(() => {});
+    } catch (e) {
+      if (!silent && NH.token === token) toast("获取通知失败：" + (e.message || "网络异常"));
+    }
+    return _notifData;
+  })();
+  _notifRefreshFlight = flight;
+  try { return await flight; } finally { if (_notifRefreshFlight === flight) _notifRefreshFlight = null; }
 }
-async function openNotificationCenter() {
-  if (!NH.user) {
+function notificationPermissionHtml() {
+  const native = window.NovaNative;
+  if (!native) return '<div class="notif-permission">网页版可查看站内消息；系统后台提醒需 Android 客户端。</div>';
+  if (typeof native.getNotificationStatus !== "function") return '<div class="notif-permission">当前客户端不支持检测通知权限，可在手机系统设置中检查，或升级客户端。</div>';
+  let status;
+  try { status = JSON.parse(native.getNotificationStatus()); } catch { return '<div class="notif-permission">暂时无法读取系统通知状态。</div>'; }
+  if (!status || typeof status !== "object" || Array.isArray(status)) return '<div class="notif-permission">暂时无法读取系统通知状态。</div>';
+  const disabled = status.enabled === false || status.app_enabled === false || status.notifications_enabled === false || status.permission_granted === false || status.channel_enabled === false || status.channels_enabled === false || status.permissionGranted === false || status.channelEnabled === false || status.notificationsEnabled === false;
+  const label = disabled ? "系统通知未开启或提醒渠道已关闭" : "系统通知已开启；后台到达时间受系统调度影响";
+  return `<div class="notif-permission ${disabled ? "warning" : ""}"><span>${label}</span>${typeof native.openNotificationSettings === "function" ? '<button id="notifSettingsBtn" class="btn ghost" type="button">通知设置</button>' : ''}</div>`;
+}
+function renderNotificationCenter() {
+  const state = _notifCenter;
+  if (!state.open) return;
+  const body = $("#modalBody");
+  if (!body) return;
+  body.classList.toggle("notification-list-view", !state.detail);
+  if (state.detail) {
+    const item = state.detail, meta = item.meta || {};
+    const image = resolveApiMediaUrl(meta.image_url || "");
+    const canOpen = item.item_type !== "admin" || (meta.action_type && meta.action_type !== "none");
+    body.innerHTML = `<button id="notifBackBtn" class="btn ghost" type="button">返回消息列表</button>
+      <h4 class="notif-detail-title">${esc(item.title || "消息详情")}</h4>
+      <div class="admin-popup-body">${esc(item.message || "")}</div>
+      ${image ? `<img class="admin-msg-img" referrerpolicy="no-referrer" src="${esc(image)}" alt="消息配图">` : ""}
+      <div class="notif-detail-actions">${!item.read ? `<button id="notifRetryReadBtn" class="btn ghost" type="button">${item._readStale ? "加载最新消息" : "重试标记已读"}</button>` : '<span class="hint">已读</span>'}
+      ${canOpen ? `<button id="notifOpenTargetBtn" class="btn primary" type="button">${esc(meta.action_label || (item.item_type === "admin" ? ADMIN_ACT_DEFAULTS[meta.action_type] || "查看详情" : "打开作品"))}</button>` : ""}</div>`;
+    $("#notifBackBtn")?.addEventListener("click", returnToNotificationList);
+    $("#notifRetryReadBtn")?.addEventListener("click", async () => {
+      if (item._readStale) { await loadNotificationTarget(item.id); return; }
+      await markSingleNotifRead(item);
+      if (state.detail === item) renderNotificationCenter();
+    });
+    $("#notifOpenTargetBtn")?.addEventListener("click", () => openNotificationTarget(item));
+    return;
+  }
+  const items = state.items.filter((n) => state.filter !== "unread" || !n.read);
+  const list = items.map((item) => `<button type="button" class="notif-item ${item.read ? "" : "unread"}" data-notification-id="${Number(item.id)}">
+    <div class="notif-item-head"><span>${esc(item.title || "通知消息")}</span><span class="badge">${item.item_type === "admin" ? esc(ADMIN_MSG_LABELS[item.meta?.msg_type] || "官方消息") : item.item_type === "vod" ? "影视" : "小说"}</span></div>
+    <div class="notif-item-msg">${esc(item.message || "有新内容更新")}</div>
+    <div class="notif-item-sub">${item.created_at ? new Date(item.created_at * 1000).toLocaleString() : ""} · ${item.read ? "已读" : "未读"}</div></button>`).join("");
+  body.innerHTML = `${notificationPermissionHtml()}
+    <div class="notif-toolbar"><button id="notifCheckNowBtn" class="btn primary" type="button">检查追剧更新</button><button id="notifRefreshBtn" class="btn ghost" type="button">刷新</button><button id="notifReadAllBtn" class="btn ghost" type="button">全部已读</button></div>
+    <div class="notif-tabs"><button class="notif-tab ${state.filter === "all" ? "active" : ""}" data-nfilter="all" type="button">全部</button><button class="notif-tab ${state.filter === "unread" ? "active" : ""}" data-nfilter="unread" type="button">未读 (${_notifData.unread_count})</button></div>
+    <div id="notifModalList" class="notif-list">${list || (!state.loading && !state.error ? '<div class="empty">暂无相关消息</div>' : "")}
+    ${state.loading ? '<div class="notif-status" role="status">正在加载消息…</div>' : ""}
+    ${state.error ? `<div class="notif-status" role="alert">${esc(state.error)}<button id="notifRetryBtn" class="btn ghost" type="button">重试</button></div>` : ""}
+    ${state.hasMore && !state.loading && !state.error ? '<button id="notifMoreBtn" class="btn ghost" type="button">加载更多</button>' : ""}</div>`;
+  const listEl = $("#notifModalList");
+  if (listEl) {
+    listEl.scrollTop = state.scrollTop;
+    listEl.onscroll = () => { state.scrollTop = listEl.scrollTop; };
+    listEl.querySelectorAll("[data-notification-id]").forEach((button) => {
+      button.onclick = () => showNotificationDetail(state.items.find((x) => x.id === Number(button.dataset.notificationId)));
+    });
+  }
+  body.querySelectorAll?.("[data-nfilter]").forEach((button) => {
+    button.onclick = () => {
+      if (state.filter === button.dataset.nfilter) return;
+      state.filter = button.dataset.nfilter;
+      state.items = []; state.cursor = null; state.hasMore = false; state.scrollTop = 0;
+      loadNotificationPage(false);
+    };
+  });
+  $("#notifMoreBtn")?.addEventListener("click", () => loadNotificationPage(true));
+  $("#notifRefreshBtn")?.addEventListener("click", () => loadNotificationPage(false));
+  $("#notifRetryBtn")?.addEventListener("click", () => _pendingNotificationId ? loadNotificationTarget(_pendingNotificationId) : loadNotificationPage(!!state.cursor));
+  $("#notifReadAllBtn")?.addEventListener("click", markAllNotificationsRead);
+  $("#notifSettingsBtn")?.addEventListener("click", () => {
+    try { window.NovaNative.openNotificationSettings(); } catch { toast("无法打开系统通知设置，请在手机设置中操作"); }
+  });
+  $("#notifCheckNowBtn")?.addEventListener("click", async () => {
+    const button = $("#notifCheckNowBtn");
+    if (button) { button.disabled = true; button.textContent = "检查中…"; }
+    try {
+      const result = await nhApi("/api/notifications/check", "POST", {});
+      toast(`已检查 ${result.checked || 0} 部作品，发现 ${result.updated || 0} 项更新`);
+      await loadNotificationPage(false);
+    } catch (e) { toast(e.message || "检查失败"); }
+    finally { if (button) { button.disabled = false; button.textContent = "检查追剧更新"; } }
+  });
+}
+async function loadNotificationPage(append = false) {
+  const state = _notifCenter;
+  if (!state.open || !NH.user || !NH.token) return false;
+  const request = ++state.request, token = NH.token;
+  const sourceAtStart = _notifSourceId;
+  const cursor = append ? state.cursor : null;
+  state.loading = true; state.error = "";
+  renderNotificationCenter();
+  try {
+    const result = await nhApi(`/api/notifications?limit=50${state.filter === "unread" ? "&unread=1" : ""}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`);
+    if (!notificationResponseIsCurrent(token, sourceAtStart, result) || request !== state.request || !state.open) return false;
+    acceptNotificationResponse(result);
+    const previous = append ? state.items : [];
+    const combined = new Map(previous.map((x) => [x.id, x]));
+    for (const entry of result.items) combined.set(entry.id, entry);
+    state.items = [...combined.values()];
+    state.listLoaded = true;
+    state.cursor = result.next_cursor || null;
+    state.hasMore = !!(result.has_more && state.cursor && state.cursor !== cursor);
+    return true;
+  } catch (e) {
+    if (NH.token === token && request === state.request) state.error = "获取消息失败：" + (e.message || "网络异常");
+    return false;
+  } finally {
+    if (NH.token === token && request === state.request) { state.loading = false; renderNotificationCenter(); }
+  }
+}
+async function markAllNotificationsRead() {
+  const token = NH.token;
+  const sourceAtStart = _notifSourceId;
+  const attempted = knownNotificationItems().filter((item) => !item.read).map((item) => ({ id: item.id, revision: item.revision, event_key: notificationEventKey(item) }));
+  try {
+    const result = await nhApi("/api/notifications/read", "POST", { action: "all" });
+    if (!notificationResponseIsCurrent(token, sourceAtStart)) return false;
+    if (result?.ok !== true || !Number.isInteger(result.unread_count) || result.unread_count < 0) throw new Error("已读状态未确认，请重试");
+    const affected = Array.isArray(result.read_items) ? result.read_items : attempted;
+    const matches = (item) => affected.some((entry) => notificationReadCoversItem(item, entry));
+    const current = knownNotificationItems();
+    for (const entry of current) if (matches(entry)) entry.read = true;
+    const knownUnread = new Set(current.filter((entry) => !entry.read).map((entry) => entry.id)).size;
+    _notifData.unread_count = _notifDigest.unread_count = Math.max(result.unread_count, knownUnread);
+    if (_notifCenter.filter === "unread" && _notifData.unread_count === 0) {
+      _notifCenter.cursor = null;
+      _notifCenter.hasMore = false;
+    }
+    _notifDigest.banners = (_notifDigest.banners || []).filter((entry) => !matches(entry));
+    if (matches(_notifDigest.latest_popup)) _notifDigest.latest_popup = null;
+    clearNativeReadItems(affected);
+    updateNotifBadge(_notifData.unread_count); refreshHomeAdminBanner(); renderNotificationCenter();
+    toast("已全部标记为已读");
+    return true;
+  } catch (e) { toast(e.message || "操作失败"); return false; }
+}
+function showNotificationDetail(item) {
+  if (!item || !_notifCenter.open) return;
+  _notifCenter.scrollTop = $("#notifModalList")?.scrollTop || _notifCenter.scrollTop;
+  _notifCenter.detail = item;
+  renderNotificationCenter();
+  markSingleNotifRead(item).then(() => { if (_notifCenter.detail === item) renderNotificationCenter(); });
+}
+function returnToNotificationList() {
+  _notifCenter.detail = null;
+  if (!_notifCenter.listLoaded) { loadNotificationPage(false); return; }
+  renderNotificationCenter();
+}
+function openNotificationTarget(item) {
+  const meta = item.meta || {};
+  if (item.item_type === "admin") {
+    $("#modalOk")?.click();
+    runAdminMessageAction(meta);
+    return;
+  }
+  if (!hasActiveAccess()) return toast("请先兑换卡密解锁后再打开作品", 2400);
+  if (item.item_type === "vod" && meta.srcId && meta.id) {
+    $("#modalOk")?.click();
+    if (appMode !== "vod") switchMode("vod", "home");
+    openDetail({ srcId: meta.srcId, id: meta.id, name: meta.name || item.title, pic: meta.pic || "" });
+  } else if (item.item_type === "novel" && (meta.book_id || item.item_key)) {
+    $("#modalOk")?.click();
+    if (appMode !== "novel") switchMode("novel", "n_shelf");
+    openNovelDetail({ book_id: String(meta.book_id || item.item_key), title: meta.title || item.title, author: meta.author || "", cover: meta.cover || "" });
+  } else toast("该消息的作品信息不完整，暂时无法打开", 2800);
+}
+async function loadNotificationTarget(id) {
+  const token = NH.token, state = _notifCenter, request = ++state.request;
+  const sourceAtStart = _notifSourceId;
+  state.loading = true; state.error = ""; state.detail = null;
+  renderNotificationCenter();
+  try {
+    let result = await nhApi("/api/notifications?id=" + id + "&limit=50");
+    if (!notificationResponseIsCurrent(token, sourceAtStart, result) || request !== state.request || !state.open) return;
+    acceptNotificationResponse(result);
+    let target = result.items.find((n) => n.id === id);
+    const cursors = new Set();
+    while (!target && result.has_more && result.next_cursor && !cursors.has(result.next_cursor)) {
+      cursors.add(result.next_cursor);
+      result = await nhApi("/api/notifications?limit=50&cursor=" + encodeURIComponent(result.next_cursor));
+      if (!notificationResponseIsCurrent(token, sourceAtStart, result) || request !== state.request || !state.open) return;
+      target = (result.items || []).find((n) => n.id === id);
+    }
+    if (!target) throw new Error("该消息不存在、已撤回或当前账号不可见");
+    state.items = state.items.length ? state.items : [target];
+    _pendingNotificationId = 0;
+    showNotificationDetail(target);
+  } catch (e) {
+    if (NH.token === token && request === state.request) state.error = "无法打开指定消息：" + (e.message || "网络异常");
+  } finally {
+    if (NH.token === token && request === state.request) { state.loading = false; renderNotificationCenter(); }
+  }
+}
+function openNotificationCenter(notificationId = 0) {
+  const id = typeof notificationId === "number" || typeof notificationId === "string" ? Number(notificationId) : 0;
+  if (Number.isInteger(id) && id > 0) _pendingNotificationId = id;
+  if (!NH.user || !NH.token) {
     toast("请先登录账号查看消息通知");
     if (typeof openAuthModal === "function") openAuthModal("login");
     return;
   }
-  await refreshNotifications(true);
-  let curFilter = "all"; // all | admin | watch
-  const renderModalHtml = () => {
-    const rawItems = _notifData.items || [];
-    const items = rawItems.filter((n) => curFilter === "all" ? true : (curFilter === "admin" ? n.item_type === "admin" : n.item_type !== "admin"));
-    const listHtml = items.length
-      ? items.map((n) => {
-          const origIdx = rawItems.indexOf(n);
-          const m = n.meta || {};
-          const isAdmin = n.item_type === "admin";
-          const tagCls = isAdmin ? `admin-msg-tag type-${esc(m.msg_type || "notice")}` : `badge ${n.item_type === "vod" ? "" : "gray"}`;
-          const tagText = isAdmin ? (ADMIN_MSG_LABELS[m.msg_type] || "官方消息") : (n.item_type === "vod" ? "影视" : "小说");
-          const imgSrc = isAdmin ? resolveApiMediaUrl(m.image_url || "") : "";
-          return `<button type="button" class="notif-item ${n.read ? "" : "unread"}" data-nidx="${origIdx}">
-            <div class="notif-item-head">
-              <span>${esc(n.title || "通知消息")}</span>
-              <span class="${tagCls}">${esc(tagText)}</span>
-            </div>
-            <div class="notif-item-msg" style="${isAdmin ? "color:var(--text-2);white-space:pre-line" : ""}">${esc(n.message || "有新内容更新")}</div>
-            ${imgSrc ? `<img class="notif-item-thumb" referrerpolicy="no-referrer" src="${esc(imgSrc)}" alt="配图" onerror="this.style.display='none'">` : ""}
-            <div class="notif-item-sub">${n.created_at ? new Date(n.created_at * 1000).toLocaleString() : ""}${n.read ? " · 已读" : " · 未读"}</div>
-          </button>`;
-        }).join("")
-      : `<div class="empty" style="padding:26px 10px">暂无相关消息<br>站内公告、专属通知与追更提醒都会显示在这里</div>`;
-    return `
-      <div style="display:flex;gap:8px;justify-content:space-between;margin-bottom:8px">
-        <button id="notifCheckNowBtn" class="btn primary" type="button" style="flex:1;padding:7px 10px;font-size:12.5px">检查追剧更新</button>
-        <button id="notifReadAllBtn" class="btn ghost" type="button" style="padding:7px 10px;font-size:12.5px">全部已读</button>
-      </div>
-      <div class="notif-tabs">
-        <button type="button" class="notif-tab ${curFilter === "all" ? "active" : ""}" data-nfilter="all">全部 (${rawItems.length})</button>
-        <button type="button" class="notif-tab ${curFilter === "admin" ? "active" : ""}" data-nfilter="admin">官方消息 (${rawItems.filter((x) => x.item_type === "admin").length})</button>
-        <button type="button" class="notif-tab ${curFilter === "watch" ? "active" : ""}" data-nfilter="watch">追更提醒 (${rawItems.filter((x) => x.item_type !== "admin").length})</button>
-      </div>
-      <div id="notifModalList" class="notif-list">${listHtml}</div>`;
-  };
-
-  const p = modal("消息与更新中心", renderModalHtml());
-  const bindEvents = () => {
-    document.querySelectorAll("[data-nfilter]").forEach((btn) => {
-      btn.onclick = () => {
-        curFilter = btn.dataset.nfilter || "all";
-        $("#modalBody").innerHTML = renderModalHtml();
-        bindEvents();
-      };
-    });
-    $("#notifReadAllBtn")?.addEventListener("click", async () => {
-      try {
-        const res = await nhApi("/api/notifications/read", "POST", { id: 0 });
-        _notifData.unread_count = Number(res.unread_count) || 0;
-        _notifData.items = (_notifData.items || []).map((x) => ({ ...x, read: true }));
-        _notifDigest.unread_count = _notifData.unread_count;
-        _notifDigest.banners = [];
-        updateNotifBadge(_notifData.unread_count);
-        refreshHomeAdminBanner();
-        $("#modalBody").innerHTML = renderModalHtml();
-        bindEvents();
-        toast("已全部标记为已读");
-      } catch (e) { toast(e.message || "操作失败"); }
-    });
-    $("#notifCheckNowBtn")?.addEventListener("click", async () => {
-      const btn = $("#notifCheckNowBtn");
-      if (btn) { btn.disabled = true; btn.textContent = "检查中…"; }
-      try {
-        const res = await nhApi("/api/notifications/check", "POST", {});
-        _notifData = { unread_count: Number(res.unread_count) || 0, items: Array.isArray(res.items) ? res.items : [] };
-        updateNotifBadge(_notifData.unread_count);
-        $("#modalBody").innerHTML = renderModalHtml();
-        bindEvents();
-        toast(`已检查 ${res.checked || 0} 部作品，发现 ${res.updated || 0} 项更新`);
-      } catch (e) {
-        toast(e.message || "检查失败");
-        if (btn) { btn.disabled = false; btn.textContent = "检查追剧更新"; }
-      }
-    });
-    $("#notifModalList")?.querySelectorAll("[data-nidx]").forEach((el) => {
-      el.onclick = () => {
-        const item = _notifData.items[+el.dataset.nidx];
-        if (!item) return;
-        markSingleNotifRead(item);
-        $("#modalOk")?.click();
-        const meta = item.meta || {};
-        if (item.item_type === "admin") {
-          setTimeout(() => openAdminMessageDetail(item, { markRead: false }), 35);
-          return;
-        }
-        if (!hasActiveAccess()) {
-          toast("体验已到期，请先兑换卡密解锁后再观看", 2400);
-          return;
-        }
-        if (item.item_type === "vod" && meta.srcId && meta.id) {
-          if (appMode !== "vod") switchMode("vod", "home");
-          openDetail({ srcId: meta.srcId, id: meta.id, name: meta.name || item.title, pic: meta.pic || "" });
-        } else if (item.item_type === "novel" && (meta.book_id || item.item_key)) {
-          if (appMode !== "novel") switchMode("novel", "n_shelf");
-          openNovelDetail({ book_id: String(meta.book_id || item.item_key), title: meta.title || item.title, author: meta.author || "", cover: meta.cover || "" });
-        }
-      };
-    });
-  };
-  setTimeout(bindEvents, 0);
-  await p;
+  ensureNotificationSession();
+  if (_notifCenter.open) {
+    if (_pendingNotificationId) loadNotificationTarget(_pendingNotificationId);
+    return;
+  }
+  Object.assign(_notifCenter, { open: true, loading: true, error: "", detail: null });
+  const instance = ++_notifCenter.instance;
+  const closing = modal("消息与更新中心", '<div class="notif-status" role="status">正在加载消息…</div>');
+  if ($("#modalOk")) $("#modalOk").textContent = "关闭";
+  const cancel = $("#modalCancel");
+  if (cancel) {
+    const close = cancel.onclick;
+    cancel.style.display = "none";
+    cancel.onclick = () => { if (_notifCenter.detail) returnToNotificationList(); else close?.(); };
+  }
+  closing.then(() => {
+    if (instance !== _notifCenter.instance) return;
+    _notifCenter.open = false;
+    _notifCenter.request++;
+    _pendingNotificationId = 0;
+  });
+  if (_pendingNotificationId) loadNotificationTarget(_pendingNotificationId);
+  else loadNotificationPage(false);
 }
-window.__nhOpenNotifications = openNotificationCenter;
-
+window.__nhOpenNotifications = (id) => { openNotificationCenter(id); return true; };
+window.__nhNotificationsReady = true;
+window.addEventListener?.("nh-notification-status", () => {
+  if (_notifCenter.open) renderNotificationCenter();
+});
 /* ============ 初始化固定控件矢量图标与启动 ============ */
 const _bootAt = performance.now();
 $("#topSearchIco").innerHTML = ico("search");

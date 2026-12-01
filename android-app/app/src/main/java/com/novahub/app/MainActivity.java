@@ -56,7 +56,13 @@ public class MainActivity extends Activity {
     private String sessionNonce = "";
     private int sessionSequence = -1;
     private boolean sessionInjected;
-    private boolean pendingOpenNotifications = false;
+    private final PendingNotificationRoute notificationRoute = new PendingNotificationRoute();
+    private String notificationAccount = "";
+    private String notificationSource = "";
+    private boolean notificationLoginOpened;
+    private boolean routeEvaluationPending;
+    private boolean resumed;
+    private final Runnable notificationRouteRetry = this::dispatchPendingNotification;
     private volatile boolean trustedMainPage = false;
 
     /** 供 MediaNotifyService 回调网页端控制播放状态 */
@@ -89,6 +95,12 @@ public class MainActivity extends Activity {
         activeRef = new WeakReference<>(this);
         sessionStore = new SessionStore(this);
         dlnaCastManager = new DlnaCastManager(this);
+        captureNotificationIntent(getIntent());
+        if (savedInstanceState != null && savedInstanceState.getLong("notification_id", -1) >= 0) {
+            notificationRoute.offer(savedInstanceState.getLong("notification_id"));
+            notificationAccount = savedInstanceState.getString("notification_account", "");
+            notificationSource = savedInstanceState.getString("notification_source", "");
+        }
 
         Window window = getWindow();
         window.setStatusBarColor(Color.parseColor("#090A0D"));
@@ -132,6 +144,8 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 boolean trusted = isTrustedPageUrl(url);
                 trustedMainPage = trusted;
+                routeEvaluationPending = false;
+                NotificationCenter.resetRouteIdentity();
                 synchronized (sessionLock) {
                     sessionNonce = trusted ? UUID.randomUUID().toString() : "";
                     sessionSequence = -1;
@@ -159,9 +173,7 @@ public class MainActivity extends Activity {
                         + ";var saved=JSON.parse(" + JSONObject.quote(saved) + ");"
                         + "if(typeof window.__nhNativeSessionReady==='function')window.__nhNativeSessionReady(saved,"
                         + "function(value){NovaNative.saveSession(nonce,++sequence,JSON.stringify(value));});"
-                        + (pendingOpenNotifications ? "setTimeout(function(){window.__nhOpenNotifications&&window.__nhOpenNotifications();},450);" : "")
-                        + "})()", null);
-                pendingOpenNotifications = false;
+                        + "})()", result -> dispatchPendingNotification());
             }
 
             @Override
@@ -235,16 +247,9 @@ public class MainActivity extends Activity {
 
         loadEntryUrl();
 
-        pendingOpenNotifications = getIntent() != null && getIntent().getBooleanExtra("open_notifications", false);
         requestNotifyPermissionOnce();
         UpdatePollService.schedule(this);
         AppUpdater.cleanupOldApks(this);
-        mainHandler.postDelayed(() -> {
-            if (!isFinishing()) {
-                AppUpdater.check(MainActivity.this, false);
-                UpdatePollService.pollOnceAsync(MainActivity.this);
-            }
-        }, 2500);
     }
 
     private void loadEntryUrl() {
@@ -317,8 +322,22 @@ public class MainActivity extends Activity {
             synchronized (sessionLock) {
                 if (sessionNonce.isEmpty() || !sessionNonce.equals(nonce) || sequence <= sessionSequence) return;
                 try {
-                    sessionStore.save(payload);
+                    boolean changed;
+                    synchronized (NotificationCenter.LOCK) {
+                        JSONObject previous = sessionStore.read();
+                        sessionStore.save(payload);
+                        JSONObject current = sessionStore.read();
+                        changed = !previous.optString("token").equals(current.optString("token"));
+                        if (changed) {
+                            UpdatePollService.cancelActive();
+                            NotificationCenter.resetRouteIdentity();
+                            if (!NotificationCenter.account(previous).equals(NotificationCenter.account(current))
+                                    || current.optString("token").isEmpty()) NotificationCenter.clearAll(MainActivity.this);
+                        }
+                    }
                     sessionSequence = sequence;
+                    if (changed) UpdatePollService.pollOnceAsync(MainActivity.this);
+                    mainHandler.post(() -> dispatchPendingNotification());
                 } catch (Exception error) {
                     Log.w("NovaSession", "Session persistence unavailable");
                 }
@@ -380,6 +399,36 @@ public class MainActivity extends Activity {
             final String safeTitle = title != null && !title.trim().isEmpty() ? title.trim() : "NovaHub 新消息";
             final String safeBody = content != null ? content.trim() : "";
             runOnUiThread(() -> UpdatePollService.showNotificationNow(MainActivity.this, safeTitle, safeBody));
+        }
+
+        @JavascriptInterface
+        public void publishNotifications(String json) {
+            if (!trustedMainPage || json == null || json.length() > 2_000_000) return;
+            try {
+                NotificationCenter.publish(MainActivity.this, new JSONObject(json));
+                mainHandler.post(() -> dispatchPendingNotification());
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void clearNotifications(String json) {
+            if (!trustedMainPage || json == null || json.length() > 100_000) return;
+            try { NotificationCenter.clear(MainActivity.this, new JSONObject(json)); }
+            catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public String getNotificationStatus() {
+            return trustedMainPage ? NotificationCenter.status(MainActivity.this).toString() : "{}";
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            if (!trustedMainPage) return;
+            runOnUiThread(() -> {
+                try { NotificationCenter.openSettings(MainActivity.this); }
+                catch (RuntimeException error) { Toast.makeText(MainActivity.this, "无法打开通知设置", Toast.LENGTH_SHORT).show(); }
+            });
         }
 
         @JavascriptInterface
@@ -591,12 +640,105 @@ public class MainActivity extends Activity {
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.getBooleanExtra("open_notifications", false)) {
-            if (webView != null && isTrustedNovelPage()) {
-                webView.evaluateJavascript("window.__nhOpenNotifications && window.__nhOpenNotifications()", null);
-            } else {
-                pendingOpenNotifications = true;
+        captureNotificationIntent(intent);
+        dispatchPendingNotification();
+    }
+
+    private void captureNotificationIntent(android.content.Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("open_notifications", false)) return;
+        notificationRoute.offer(Math.max(0, intent.getLongExtra("notification_id", 0)));
+        notificationAccount = intent.getStringExtra("notification_account");
+        notificationSource = intent.getStringExtra("notification_source");
+        if (notificationAccount == null) notificationAccount = "";
+        if (notificationSource == null) notificationSource = "";
+        notificationLoginOpened = false;
+    }
+
+    private void dispatchPendingNotification() {
+        mainHandler.removeCallbacks(notificationRouteRetry);
+        long id = notificationRoute.peek();
+        long generation = notificationRoute.generation();
+        if (id < 0 || !resumed || isFinishing()) return;
+        if (webView == null || !trustedMainPage || !sessionInjected || routeEvaluationPending) {
+            mainHandler.postDelayed(notificationRouteRetry, 1000); return;
+        }
+        String currentAccount = NotificationCenter.account(sessionStore.read());
+        boolean needsLogin = !notificationAccount.isEmpty() && currentAccount.isEmpty();
+        boolean needsSource = false;
+        if (!notificationAccount.isEmpty() && !currentAccount.isEmpty() && !notificationAccount.equals(currentAccount)) {
+            Toast.makeText(this, "该消息属于另一个账号，请切换账号后在消息中心查看", Toast.LENGTH_LONG).show();
+            consumeNotificationRoute(id, generation); return;
+        }
+        if (!needsLogin && !notificationSource.isEmpty()
+                && !notificationSource.equals(NotificationCenter.routeSource(currentAccount))) {
+            String currentSource = NotificationCenter.routeSource(currentAccount);
+            if (!currentSource.isEmpty()) {
+                Toast.makeText(this, "消息所属数据节点已切换，请在消息中心查看当前消息", Toast.LENGTH_LONG).show();
+                notificationRoute.offer(0);
+                notificationSource = "";
+                mainHandler.postDelayed(notificationRouteRetry, 1000); return;
             }
+            // Show the center's loading/error state while retaining the exact target for a verified digest.
+            needsSource = true;
+        }
+        final boolean deferTarget = needsLogin || needsSource;
+        if (deferTarget && notificationLoginOpened) {
+            mainHandler.postDelayed(notificationRouteRetry, 1000); return;
+        }
+        if (customView != null && webView.getWebChromeClient() != null) webView.getWebChromeClient().onHideCustomView();
+        jsFullscreen = false;
+        applyImmersive(false);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        long target = deferTarget ? 0 : id;
+        String expectedNonce = sessionNonce;
+        routeEvaluationPending = true;
+        webView.evaluateJavascript("(function(){if(window.__nhNotificationsReady!==true || typeof window.__nhOpenNotifications!=='function')return false;"
+                + "if(window.__nhExitFs)window.__nhExitFs();return window.__nhOpenNotifications(" + target + ")===true;})()", result -> {
+            routeEvaluationPending = false;
+            if ("true".equals(result) && expectedNonce.equals(sessionNonce) && trustedMainPage) {
+                if (deferTarget) notificationLoginOpened = true;
+                else consumeNotificationRoute(id, generation);
+            }
+            if (notificationRoute.peek() >= 0 && resumed) mainHandler.postDelayed(notificationRouteRetry, 1000);
+        });
+    }
+
+    private void consumeNotificationRoute(long id, long generation) {
+        notificationRoute.acknowledge(id, generation, true);
+        if (notificationRoute.peek() < 0 && getIntent() != null) {
+            getIntent().removeExtra("open_notifications");
+            getIntent().removeExtra("notification_id");
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putLong("notification_id", notificationRoute.peek());
+        state.putString("notification_account", notificationAccount);
+        state.putString("notification_source", notificationSource);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        AppUpdater.resumePendingInstall(this);
+        AppUpdater.check(this, false);
+        UpdatePollService.pollOnceAsync(this);
+        dispatchPendingNotification();
+        if (webView != null && trustedMainPage) webView.evaluateJavascript("window.dispatchEvent(new Event('nh-notification-status'))", null);
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        mainHandler.removeCallbacks(notificationRouteRetry);
+        super.onPause();
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants);
+        if (requestCode == 101) {
+            UpdatePollService.pollOnceAsync(this);
+            if (webView != null && trustedMainPage) webView.evaluateJavascript("window.dispatchEvent(new Event('nh-notification-status'))", null);
         }
     }
 
@@ -657,6 +799,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacks(notificationRouteRetry);
         if (Build.VERSION.SDK_INT >= 33 && systemBackCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBackCallback);
         }

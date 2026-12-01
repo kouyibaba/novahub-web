@@ -4,6 +4,7 @@
 
 import ast
 import collections
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import glob
 import hashlib
 import hmac
@@ -426,7 +427,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         # One allowlist shared by inherited GET and HEAD; no directory listing.
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        allowed = {"/", "/index.html", "/tv.html", "/admin.html", "/app.js", "/auth_session.js", "/history_state.js", "/vod_client.js", "/style.css",
+        allowed = {"/", "/index.html", "/tv.html", "/admin.html", "/app.js", "/api_routing.js", "/auth_session.js", "/history_state.js", "/vod_client.js", "/style.css",
                    "/manifest.json", "/icon.svg", "/endpoint.json", "/apk-version.json",
                    "/apk/novahub-latest.apk"}
         relative = path[5:] if path.startswith("/docs/") else path
@@ -503,14 +504,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _is_admin(self):
         auth = self.headers.get("Authorization") or ""
         if auth.lower().startswith("bearer "):
-            return db.verify_admin_token(auth[7:].strip())
+            tok = auth[7:].strip()
+            if db.verify_admin_token(tok):
+                return True
+            user = db.verify_token(tok)
+            return bool(user and user.get("is_admin"))
         return False
 
     def _read_json_body(self, max_bytes=1_048_576):
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > max_bytes:
             return {}
-        raw = self.rfile.read(n).decode("utf-8", "ignore")
+        raw = self.rfile.read(n).decode("utf-8")
         return json.loads(raw) if raw.strip() else {}
 
     def _is_same_origin_request(self):
@@ -679,6 +684,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({"error": "登录已失效，请重新登录", "user": None}, 401)
         self._touch_presence(user["id"], logged_in=True)
         self.send_json({"user": user, "token": token})
+
+    def handle_auth_admin_sso(self):
+        """校验当前登录用户是否为管理员，若是则免密签发后台管理 Token。"""
+        user = self._current_user()
+        if not user:
+            return self.send_json({"error": "请先登录账号", "code": "AUTH_REQUIRED"}, 401)
+        if not user.get("is_admin"):
+            return self.send_json({"error": "当前账号无管理员权限"}, 403)
+        self.send_json({
+            "ok": True,
+            "token": db.sign_admin_token(),
+            "username": user["username"],
+        })
 
     def handle_auth_heartbeat(self):
         user = self._current_user()
@@ -871,6 +889,31 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({"error": str(e)}, 500)
 
+    def handle_admin_user_role(self):
+        """设置或取消指定用户的管理员权限。"""
+        if not self._is_admin():
+            return self.send_json({"error": "未授权"}, 401)
+        try:
+            body = self._read_json_body(4096)
+            user = db.set_user_admin(body.get("user_id") or body.get("username"), bool(body.get("is_admin")))
+            self.send_json({"ok": True, "user": user})
+        except ValueError as e:
+            self.send_json({"error": str(e)}, 400)
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
+
+    def handle_admin_user_history(self, qs):
+        """管理员查看指定会员的历史观看、小说阅读与音乐收听同步记录。"""
+        if not self._is_admin():
+            return self.send_json({"error": "未授权"}, 401)
+        try:
+            uid = int((qs.get("user_id") or [""])[0])
+            self.send_json(db.admin_get_user_history(uid))
+        except ValueError as e:
+            self.send_json({"error": str(e)}, 400)
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
+
     def handle_admin_delete_code(self):
         if not self._is_admin():
             return self.send_json({"error": "未授权"}, 401)
@@ -994,6 +1037,239 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._public_cache_hdr = False
 
     # ---------- 音乐曲库网关 ----------
+    @staticmethod
+    def _search_kuwo_tracks(query, rn=40, timeout=6):
+        """检索酷我音乐在架可播曲目，供搜索与外部歌单导入共用。"""
+        q = urllib.parse.quote(str(query or "").strip())
+        if not q:
+            return []
+        u = (
+            f"http://search.kuwo.cn/r.s?all={q}&ft=music&newsearch=1&alflac=1"
+            f"&itemset=web_2013&client=kt&cluster=0&pn=0&rn={int(rn)}&vermerge=1"
+            f"&rformat=json&encoding=utf8&show_copyright_off=0&pcmp4=1&ver=mbox&vipver=MUSIC_8.7.6.0.BCS31"
+        )
+        _, raw_b, _ = _http_get_bytes(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+        d = ast.literal_eval(raw_b.decode("utf-8", "ignore"))
+        out = []
+        clean = lambda s: html.unescape(s or "").replace("\u00a0", " ").strip()
+        for it in d.get("abslist", []):
+            if str(it.get("ONLINE", "1")) == "0":
+                continue
+            if not str(it.get("N_MINFO", "")).strip():
+                continue
+            rid = str(it.get("MUSICRID", "")).replace("MUSIC_", "").strip()
+            if not rid:
+                continue
+            pic_s = it.get("web_albumpic_short", "")
+            pic = ("https://img2.kuwo.cn/star/albumcover/" + pic_s.replace("120/", "500/")) if pic_s else ""
+            out.append({
+                "id": rid,
+                "name": clean(it.get("SONGNAME") or it.get("NAME")),
+                "artist": clean(it.get("ARTIST")).replace("\\u0026", " / ").replace("&", " / ").strip(),
+                "album": clean(it.get("ALBUM")) or "单曲收录",
+                "source": "kuwo",
+                "pic": pic,
+                "url": "",
+                "lrc": "",
+            })
+        return out
+
+    @staticmethod
+    def _parse_external_playlist_tracks(raw_input):
+        """识别网易云/QQ音乐歌单链接（含短链）或纯文本歌单并提取曲目列表。"""
+        text = str(raw_input or "").strip()
+        if not text:
+            raise ValueError("请粘贴歌单链接、分享文案或歌曲列表")
+
+        allowed_hosts = {
+            "music.163.com", "y.music.163.com", "163cn.tv",
+            "y.qq.com", "c.y.qq.com", "i.y.qq.com", "c6.y.qq.com", "u.y.qq.com",
+        }
+        url_m = re.search(r"https?://[^\s\u3000\"'<>]+", text, re.I)
+        platform = "text"
+        playlist_name = "导入歌单"
+        songs = []
+
+        if url_m:
+            raw_url = url_m.group(0).rstrip(".,;!?，。；！？)")
+            parsed = urllib.parse.urlsplit(raw_url)
+            host = (parsed.hostname or "").lower()
+            if host not in allowed_hosts and not any(host.endswith("." + h) for h in ("163.com", "qq.com", "163cn.tv")):
+                raise ValueError("目前仅支持网易云音乐、QQ 音乐分享链接或纯文本歌单")
+            resolved_url = raw_url
+            page_html = ""
+            # 若属于短链或无法直接看出歌单 ID，先通过 safe_http 安全跟踪重定向到最终落地页
+            if host in ("163cn.tv", "c6.y.qq.com") or not re.search(r"(?:disstid=|id=|playlist/)(\d{4,})", raw_url):
+                try:
+                    _, raw_bytes, _, final_url = _http_get_full(
+                        raw_url,
+                        headers={"User-Agent": UA_MOBILE},
+                        timeout=7,
+                        max_bytes=524_288,
+                    )
+                    resolved_url = final_url or raw_url
+                    page_html = raw_bytes.decode("utf-8", "ignore")
+                except Exception:
+                    pass
+            res_host = (urllib.parse.urlsplit(resolved_url).hostname or host).lower()
+            combined = resolved_url + "\n" + page_html
+
+            if "163" in res_host or "163.com" in text:
+                platform = "netease"
+                idm = (
+                    re.search(r"[?&]id=(\d{4,})", resolved_url)
+                    or re.search(r"/playlist/(\d{4,})", resolved_url)
+                    or re.search(r"(?:playlist\?id=|/playlist/)(\d{4,})", page_html)
+                )
+                if not idm:
+                    raise ValueError("未从网易云分享链接中识别到歌单 ID")
+                pid = idm.group(1)
+                api_url = f"https://music.163.com/api/v6/playlist/detail?id={pid}&n=100"
+                _, data_b, _ = _http_get_bytes(
+                    api_url,
+                    headers={"User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/"},
+                    timeout=8,
+                )
+                d = json.loads(data_b.decode("utf-8", "ignore"))
+                pl = d.get("playlist") or {}
+                playlist_name = (pl.get("name") or "").strip() or f"网易云歌单 {pid}"
+                for tr in (pl.get("tracks") or []):
+                    nm = (tr.get("name") or "").strip()
+                    if not nm:
+                        continue
+                    ars = [a.get("name", "") for a in (tr.get("ar") or tr.get("artists") or []) if isinstance(a, dict)]
+                    songs.append({"name": nm, "artist": " / ".join(x for x in ars if x)})
+            elif "qq.com" in res_host or "qq.com" in text:
+                platform = "qq"
+                idm = (
+                    re.search(r"[?&](?:disstid|id)=(\d{4,})", resolved_url)
+                    or re.search(r"/playlist/(\d{4,})", resolved_url)
+                    or re.search(r"(?:disstid|dissid)[\"':=\s]+(\d{4,})", combined)
+                )
+                if not idm:
+                    raise ValueError("未从 QQ 音乐分享链接中识别到歌单 ID")
+                pid = idm.group(1)
+                cd_url = (
+                    f"https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg"
+                    f"?type=1&json=1&utf8=1&onlysong=0&disstid={pid}&format=json&inCharset=utf8&outCharset=utf-8"
+                )
+                try:
+                    _, data_b, _ = _http_get_bytes(
+                        cd_url,
+                        headers={"User-Agent": UA_DESKTOP, "Referer": "https://y.qq.com/"},
+                        timeout=8,
+                    )
+                    d = json.loads(data_b.decode("utf-8", "ignore"))
+                    cd = (d.get("cdlist") or [{}])[0]
+                    playlist_name = html.unescape((cd.get("dissname") or "").strip()) or f"QQ音乐歌单 {pid}"
+                    for tr in (cd.get("songlist") or []):
+                        nm = html.unescape((tr.get("songname") or tr.get("name") or "").strip())
+                        if not nm:
+                            continue
+                        ars = [html.unescape(a.get("name", "")) for a in (tr.get("singer") or []) if isinstance(a, dict)]
+                        songs.append({"name": nm, "artist": " / ".join(x for x in ars if x)})
+                except Exception:
+                    songs = []
+                if not songs:
+                    req_obj = {
+                        "req_0": {
+                            "module": "music.srfDissInfo.aiDissInfo",
+                            "method": "uniform_get_Dissinfo",
+                            "param": {"disstid": int(pid), "song_begin": 0, "song_num": 100},
+                        }
+                    }
+                    u_fcg = "https://u.y.qq.com/cgi-bin/musicu.fcg?data=" + urllib.parse.quote(json.dumps(req_obj, separators=(",", ":")))
+                    _, data_b, _ = _http_get_bytes(
+                        u_fcg,
+                        headers={"User-Agent": UA_DESKTOP, "Referer": "https://y.qq.com/"},
+                        timeout=8,
+                    )
+                    d = json.loads(data_b.decode("utf-8", "ignore"))
+                    info = ((d.get("req_0") or {}).get("data")) or {}
+                    dirinfo = info.get("dirinfo") or {}
+                    playlist_name = html.unescape((dirinfo.get("title") or "").strip()) or f"QQ音乐歌单 {pid}"
+                    for tr in (info.get("songlist") or []):
+                        nm = html.unescape((tr.get("title") or tr.get("name") or "").strip())
+                        if not nm:
+                            continue
+                        ars = [html.unescape(a.get("name", "")) for a in (tr.get("singer") or []) if isinstance(a, dict)]
+                        songs.append({"name": nm, "artist": " / ".join(x for x in ars if x)})
+            else:
+                raise ValueError("目前仅支持网易云音乐、QQ 音乐分享链接或纯文本歌单")
+        else:
+            # 纯文本歌单解析：支持 "1. 晴天 - 周杰伦" 或每行歌名
+            for raw_line in text.splitlines():
+                line = re.sub(r"^\s*\d+[.、\)]\s*", "", raw_line).strip()
+                if not line or len(line) > 120:
+                    continue
+                parts = re.split(r"\s*[-—–·]\s*", line, maxsplit=1)
+                if len(parts) == 2 and parts[0].strip():
+                    songs.append({"name": parts[0].strip(), "artist": parts[1].strip()})
+                else:
+                    songs.append({"name": line, "artist": ""})
+
+        if not songs:
+            raise ValueError("未能从输入中解析出有效歌曲列表（如为私密歌单请先改为公开）")
+        return platform, playlist_name, songs
+
+    def handle_music_import_playlist(self):
+        """解析外部音乐软件歌单并并发匹配站内高可播曲库。"""
+        user = self._require_active_access()
+        if not user:
+            return
+        if not _check_rate_limit(f"{self._client_ip()}:{user['id']}", "import_pl", 8, 60):
+            return self.send_json({"error": "导入过于频繁，请稍后再试"}, 429)
+        try:
+            body = self._read_json_body(32768)
+            raw_input = body.get("input") or body.get("url") or ""
+            match_limit = max(1, min(80, int(body.get("match_limit") or 50)))
+            platform, playlist_name, raw_songs = self._parse_external_playlist_tracks(raw_input)
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400)
+        except Exception as e:
+            return self.send_json({"error": f"歌单解析失败：{e}"}, 502)
+
+        subset = raw_songs[:match_limit]
+
+        def _match_one(idx_item):
+            idx, item = idx_item
+            nm, ar = item.get("name", ""), item.get("artist", "")
+            q = f"{nm} {ar}".strip() if ar else nm
+            try:
+                candidates = self._search_kuwo_tracks(q, rn=8, timeout=4)
+                if not candidates and ar:
+                    candidates = self._search_kuwo_tracks(nm, rn=8, timeout=4)
+                if not candidates:
+                    return idx, None, item
+                best = self._pick_best_track(candidates, nm, ar, lambda it: it.get("artist") or "")
+                return idx, best, None
+            except Exception:
+                return idx, None, item
+
+        matched = []
+        unmatched = []
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(_match_one, enumerate(subset)))
+        results.sort(key=lambda x: x[0])
+        seen_ids = set()
+        for _, track, miss in results:
+            if track and track.get("id") not in seen_ids:
+                seen_ids.add(track["id"])
+                matched.append(track)
+            elif miss:
+                unmatched.append(miss)
+
+        self.send_json({
+            "ok": True,
+            "platform": platform,
+            "playlist_name": playlist_name,
+            "total": len(raw_songs),
+            "processed": len(subset),
+            "matched": len(matched),
+            "tracks": matched,
+            "unmatched": unmatched[:30],
+        })
+
     def handle_kuwo(self, qs):
         user = self._require_active_access()
         if not user:
@@ -1007,39 +1283,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json({"error": "该音质需要 Pro 会员"}, 403)
         try:
             if act == "search":
-                q = urllib.parse.quote(qs.get("q", [""])[0])
-                rn = int(qs.get("rn", ["40"])[0])
-                # show_copyright_off=0 仅请求在架可播曲目，减少无版权或下架杂曲返回
-                u = (
-                    f"http://search.kuwo.cn/r.s?all={q}&ft=music&newsearch=1&alflac=1"
-                    f"&itemset=web_2013&client=kt&cluster=0&pn=0&rn={rn}&vermerge=1"
-                    f"&rformat=json&encoding=utf8&show_copyright_off=0&pcmp4=1&ver=mbox&vipver=MUSIC_8.7.6.0.BCS31"
-                )
-                _, raw_b, _ = _http_get_bytes(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
-                d = ast.literal_eval(raw_b.decode("utf-8", "ignore"))
-                out = []
-                for it in d.get("abslist", []):
-                    # 过滤已下架或无音质流信息的不可播曲目
-                    if str(it.get("ONLINE", "1")) == "0":
-                        continue
-                    if not str(it.get("N_MINFO", "")).strip():
-                        continue
-                    rid = str(it.get("MUSICRID", "")).replace("MUSIC_", "").strip()
-                    if not rid:
-                        continue
-                    pic_s = it.get("web_albumpic_short", "")
-                    pic = ("https://img2.kuwo.cn/star/albumcover/" + pic_s.replace("120/", "500/")) if pic_s else ""
-                    clean = lambda s: html.unescape(s or "").replace("\u00a0", " ").strip()
-                    out.append({
-                        "id": rid,
-                        "name": clean(it.get("SONGNAME") or it.get("NAME")),
-                        "artist": clean(it.get("ARTIST")).replace("\\u0026", " / ").replace("&", " / ").strip(),
-                        "album": clean(it.get("ALBUM")) or "单曲收录",
-                        "source": "kuwo",
-                        "pic": pic,
-                        "url": "",
-                        "lrc": "",
-                    })
+                out = self._search_kuwo_tracks(qs.get("q", [""])[0], rn=int(qs.get("rn", ["40"])[0]), timeout=6)
                 self.send_json(out)
                 return
 
@@ -1491,10 +1735,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.handle_auth_register()
         if p == "/api/auth/login":
             return self.handle_auth_login()
+        if p == "/api/auth/admin-sso":
+            return self.handle_auth_admin_sso()
         if p == "/api/auth/heartbeat":
             return self.handle_auth_heartbeat()
         if p == "/api/auth/logout":
             return self.handle_auth_logout()
+        if p == "/api/music/import-playlist":
+            return self.handle_music_import_playlist()
         if p == "/api/notifications/read":
             return self.handle_notifications_read()
         if p == "/api/notifications/prefs":
@@ -1523,6 +1771,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.handle_admin_user_vip()
         if p == "/api/admin/user/reset-pwd":
             return self.handle_admin_user_reset_pwd()
+        if p == "/api/admin/users/role":
+            return self.handle_admin_user_role()
         if p == "/api/admin/messages":
             return self.handle_admin_messages_create()
         if p == "/api/admin/messages/revoke":
@@ -1563,6 +1813,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.handle_admin_dashboard()
         if p == "/api/admin/users":
             return self.handle_admin_users(qs)
+        if p == "/api/admin/user-history":
+            return self.handle_admin_user_history(qs)
         if p == "/api/admin/online":
             return self.handle_admin_online(qs)
         if p == "/api/admin/messages":
@@ -1659,7 +1911,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             limit = int((qs.get("limit") or ["50"])[0])
         except ValueError:
             limit = 50
-        res = db.list_notifications(user["id"], unread_only=unread_only, limit=limit)
+        try:
+            notification_id = None
+            if 'id' in qs:
+                raw_id = (qs.get('id') or [''])[0]
+                if not re.fullmatch(r'[1-9]\d*', raw_id):
+                    raise ValueError('无效的消息 ID')
+                notification_id = int(raw_id)
+            res = db.list_notifications(user["id"], unread_only=unread_only, limit=limit,
+                                        cursor=(qs.get('cursor') or [None])[0], notification_id=notification_id)
+        except ValueError as e:
+            return self.send_json({'error': str(e)}, 400)
+        if notification_id is not None and not res['items']:
+            return self.send_json({'error': '消息不存在或已撤回'}, 404)
         res["digest"] = db.get_user_message_digest(user["id"])
         self.send_json(res)
 
@@ -1669,10 +1933,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({"error": "请先登录账号"}, 401)
         try:
             body = self._read_json_body(4096)
-        except Exception:
-            body = {}
-        unread_count = db.mark_notifications_read(user["id"], body.get("id") or 0)
-        self.send_json({"ok": True, "unread_count": unread_count})
+            if not isinstance(body, dict):
+                raise ValueError('请求必须为 JSON 对象')
+            if body.get('action') == 'all':
+                if 'id' in body or 'revision' in body:
+                    raise ValueError('全部已读请求不能包含单条消息参数')
+                nid = 0
+            else:
+                if 'action' in body or 'id' not in body or type(body['id']) is not int or body['id'] < 0:
+                    raise ValueError('请提供正整数消息 ID 或 action=all')
+                nid = body['id']
+            revision = body.get('revision')
+            if 'revision' in body and (type(revision) is not int or revision < 1 or nid == 0):
+                raise ValueError('无效的消息版本')
+            result = db.mark_notifications_read(user['id'], nid, revision=revision, return_result=True)
+        except (ValueError, TypeError, UnicodeError):
+            return self.send_json({'error': '无效的已读请求'}, 400)
+        self.send_json({'ok': True, **result})
 
     def handle_notifications_prefs_get(self):
         user = self._current_user()
@@ -1836,44 +2113,111 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "seq": seq, "code": code})
 
 
-def _check_watch_targets(targets):
-    """低频巡检待查作品，比对集数/章节数变化并写入合并通知。"""
-    checked = 0
-    updated = 0
-    for t in targets or []:
-        itype = t.get("item_type")
-        ikey = t.get("item_key") or ""
-        try:
-            if itype == "novel" and re.fullmatch(r"\d{15,22}", ikey):
-                chapters = _fetch_book_directory(ikey)
-                if chapters:
-                    updated += db.record_watch_check("novel", ikey, len(chapters), chapters[-1].get("title") or "")
+_WATCH_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='watch-fetch')
+_WATCH_SLOTS = threading.BoundedSemaphore(4)
+_WATCH_RUNNING = set()
+_WATCH_RUNNING_LOCK = threading.Lock()
+
+
+def _fetch_watch_target(target):
+    """网络任务只返回检查结果；截止时间后的结果不得修改数据库。"""
+    itype = target.get('item_type')
+    ikey = target.get('item_key') or ''
+    if itype == 'novel' and re.fullmatch(r'\d{15,22}', ikey):
+        chapters = _fetch_book_directory(ikey)
+        if chapters:
+            return len(chapters), chapters[-1].get('title') or ''
+    elif itype == 'vod' and ':' in ikey:
+        src_id, vod_id = ikey.rsplit(':', 1)
+        detail = catalog.current().detail(src_id, vod_id, int(target.get('owner') or target.get('user_id') or 0))
+        episodes = detail.get('episodes') or []
+        if episodes:
+            return len(episodes), episodes[-1].get('n') or ''
+    raise ValueError('作品目录暂不可用')
+
+
+def _check_watch_targets(targets, item_timeout=12):
+    """每轮最多20目标，共享4个工作槽；超时任务仍占槽，防止线程/队列累积。"""
+    pending = list(targets or [])[:20]
+    active = {}
+    checked = updated = 0
+    timeout = max(0.01, float(item_timeout))
+
+    def forget_key(key):
+        with _WATCH_RUNNING_LOCK:
+            _WATCH_RUNNING.discard(key)
+
+    def fetch_result(target):
+        result = _fetch_watch_target(target)
+        return result, time.monotonic()
+
+    def release_slot(future):
+        # A timed-out HTTP call cannot be killed safely. It retains a bounded slot
+        # until it actually ends, and its eventual value is intentionally ignored.
+        _WATCH_SLOTS.release()
+
+    while pending or active:
+        while pending and _WATCH_SLOTS.acquire(blocking=False):
+            target = pending.pop(0)
+            key = (target.get('user_id'), target.get('item_type'), target.get('item_key'))
+            with _WATCH_RUNNING_LOCK:
+                duplicate = key in _WATCH_RUNNING
+                if not duplicate:
+                    _WATCH_RUNNING.add(key)
+            if duplicate:
+                _WATCH_SLOTS.release()
+                continue
+            try:
+                db.record_watch_attempt(target.get('item_type'), target.get('item_key'), user_id=target.get('user_id'))
+                future = _WATCH_POOL.submit(fetch_result, target)
+            except Exception:
+                forget_key(key)
+                release_slot(None)
+                raise
+            active[future] = (target, time.monotonic() + timeout, key)
+            future.add_done_callback(release_slot)
+        if not active:
+            break  # All four slots may still belong to earlier timed-out calls.
+        deadline = min(value[1] for value in active.values())
+        done, _ = wait(active, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+        for future in list(active):
+            target, expires, key = active[future]
+            if future not in done and time.monotonic() < expires:
+                continue
+            del active[future]
+            itype, ikey, owner = target.get('item_type'), target.get('item_key'), target.get('user_id')
+            try:
+                if future not in done:
+                    future.cancel()
+                    raise TimeoutError('watch target deadline exceeded')
+                (count, marker), finished_at = future.result()
+                if finished_at > expires:
+                    raise TimeoutError('watch target deadline exceeded')
+                updated += db.record_watch_check(itype, ikey, count, marker, user_id=owner)
                 checked += 1
-            elif itype == "vod" and ":" in ikey:
-                src_id, vod_id = ikey.rsplit(":", 1)
-                detail = catalog.current().detail(src_id, vod_id, 0)
-                eps = detail.get("episodes") or []
-                if eps:
-                    updated += db.record_watch_check("vod", ikey, len(eps), eps[-1].get("n") or "")
-                checked += 1
-        except Exception:
-            pass
-        time.sleep(0.5)
+            except Exception as exc:
+                db.record_watch_failure(itype, ikey, exc, user_id=owner)
+            finally:
+                if future.done():
+                    forget_key(key)
+                else:
+                    future.add_done_callback(lambda f, k=key: forget_key(k))
     return checked, updated
 
 
 def _start_watch_update_checker():
-    """后台守护线程：每 30 分钟巡检最多 8 个到期收藏/书架作品更新。"""
+    """每60秒巡检最多20个到期目标，成功后5分钟复查，失败按目标退避。"""
     def _loop():
-        time.sleep(45)
+        time.sleep(5)
         while True:
+            started = time.monotonic()
             try:
-                targets = db.list_due_watch_targets(limit=8, min_interval=7200)
+                targets = db.list_due_watch_targets(limit=20, min_interval=300)
                 if targets:
                     _check_watch_targets(targets)
             except Exception:
                 pass
-            time.sleep(1800)
+            time.sleep(max(0, 60 - (time.monotonic() - started)))
 
     threading.Thread(target=_loop, name="watch-update-checker", daemon=True).start()
 

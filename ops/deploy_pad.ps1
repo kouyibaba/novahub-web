@@ -50,8 +50,11 @@ if ($ApkPath) {
 if ($UpdateBackend) {
     if (Test-Path ".\pad.ps1") {
         $files = @(
-            "server.py", "db.py", "catalog.py", "sync_state.py",
-            "index.html", "admin.html", "app.js", "style.css", "history_state.js"
+            "server.py", "db.py", "catalog.py", "sync_state.py", "safe_http.py",
+            "source_probe.py", "sources.json", "backup_db.py", "admin_cli.py",
+            "index.html", "admin.html", "tv.html", "app.js", "style.css",
+            "api_routing.js", "auth_session.js", "history_state.js", "vod_client.js",
+            "manifest.json", "icon.svg"
         )
         foreach ($f in $files) {
             if (Test-Path $f) {

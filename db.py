@@ -158,6 +158,32 @@ def init_db():
         am_cols = {r["name"] for r in c.execute("PRAGMA table_info(admin_messages)").fetchall()}
         if "image_url" not in am_cols:
             c.execute("ALTER TABLE admin_messages ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
+        notif_cols = {r['name'] for r in c.execute('PRAGMA table_info(user_notifications)')}
+        if 'revision' not in notif_cols:
+            c.execute('ALTER TABLE user_notifications ADD COLUMN revision INTEGER NOT NULL DEFAULT 1')
+        if 'event_at' not in notif_cols:
+            c.execute('ALTER TABLE user_notifications ADD COLUMN event_at INTEGER NOT NULL DEFAULT 0')
+            c.execute('UPDATE user_notifications SET event_at=created_at*1000000')
+        if 'meta_json' not in notif_cols:
+            c.execute("ALTER TABLE user_notifications ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+            # Preserve targets while their collection entries still exist. Old orphaned
+            # notifications can also reconstruct their stable identifiers from item_key.
+            for row in c.execute('SELECT n.id,n.item_type,n.item_key,n.title,w.meta_json FROM user_notifications n '
+                                 'LEFT JOIN user_watch_items w ON w.user_id=n.user_id AND '
+                                 'w.item_type=n.item_type AND w.item_key=n.item_key').fetchall():
+                meta = _notification_target_meta(row['item_type'], row['item_key'], row['title'], row['meta_json'])
+                c.execute('UPDATE user_notifications SET meta_json=? WHERE id=?',
+                          (json.dumps(meta, ensure_ascii=False), row['id']))
+        watch_cols = {r['name'] for r in c.execute('PRAGMA table_info(user_watch_items)')}
+        for name in ('last_attempt_at', 'last_success_at', 'next_attempt_at', 'failure_count'):
+            if name not in watch_cols:
+                c.execute(f'ALTER TABLE user_watch_items ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0')
+        if 'last_error' not in watch_cols:
+            c.execute("ALTER TABLE user_watch_items ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
+        if 'last_success_at' not in watch_cols:
+            c.execute('UPDATE user_watch_items SET last_success_at=last_checked_at')
+        c.execute("INSERT OR IGNORE INTO site_config(key,value) VALUES('notification_source_id',?)", (secrets.token_hex(16),))
+        c.execute('CREATE INDEX IF NOT EXISTS idx_watch_due ON user_watch_items(notify_enabled,next_attempt_at,last_attempt_at)')
         cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
         if "trial_expire_at" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN trial_expire_at INTEGER NOT NULL DEFAULT 0")
@@ -165,6 +191,8 @@ def init_db():
             c.execute("ALTER TABLE users ADD COLUMN trial_source TEXT NOT NULL DEFAULT ''")
         if "access_exempt" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN access_exempt INTEGER NOT NULL DEFAULT 0")
+        if "is_admin" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         if not c.execute("SELECT 1 FROM site_config WHERE key='trial_schema_v1'").fetchone():
             # 存量老用户全部自动豁免，确保平滑过渡，仅对新注册账号启用体验倒计时与强门禁
             c.execute("UPDATE users SET access_exempt=1, trial_source='legacy_exempt' WHERE access_exempt=0")
@@ -289,6 +317,7 @@ def _format_user(row, gate_enabled=None):
     return {
         "id": row["id"],
         "username": row["username"],
+        "is_admin": bool(row["is_admin"]) if "is_admin" in keys else False,
         "vip_expire_at": exp,
         "is_pro": exp > now,
         "remain_days": max(0, (exp - now + 86399) // 86400) if exp > now else 0,
@@ -617,57 +646,76 @@ def list_watch_items(user_id):
     return out
 
 
-def list_due_watch_targets(limit=8, min_interval=7200, user_id=None):
-    """按作品去重返回到期需要检测更新的订阅目标。"""
+def list_due_watch_targets(limit=20, min_interval=300, user_id=None):
+    """公平轮转到期订阅；保留用户身份以正确解析私人源及旧源别名。"""
     now = int(time.time())
     cutoff = now - max(0, int(min_interval))
-    lim = max(1, min(30, int(limit or 8)))
+    lim = max(1, min(20, int(limit or 20)))
+    params = [now, cutoff]
+    owner_cond = ''
+    if user_id is not None:
+        owner_cond = ' AND user_id=?'
+        params.append(int(user_id))
     with _DB_LOCK, _conn() as c:
-        if user_id is not None:
-            rows = c.execute(
-                """
-                SELECT item_type, item_key, MAX(title) AS title, MIN(last_checked_at) AS oldest_check
-                FROM user_watch_items
-                WHERE user_id=? AND notify_enabled=1 AND last_checked_at <= ?
-                GROUP BY item_type, item_key
-                ORDER BY oldest_check ASC
-                LIMIT ?
-                """,
-                (int(user_id), cutoff, lim),
-            ).fetchall()
-        else:
-            rows = c.execute(
-                """
-                SELECT item_type, item_key, MAX(title) AS title, MIN(last_checked_at) AS oldest_check
-                FROM user_watch_items
-                WHERE notify_enabled=1 AND last_checked_at <= ?
-                GROUP BY item_type, item_key
-                ORDER BY oldest_check ASC
-                LIMIT ?
-                """,
-                (cutoff, lim),
-            ).fetchall()
-    return [{"item_type": r["item_type"], "item_key": r["item_key"], "title": r["title"]} for r in rows]
+        rows = c.execute(
+            'SELECT user_id,item_type,item_key,title FROM user_watch_items '
+            'WHERE notify_enabled=1 AND next_attempt_at<=? AND last_success_at<=?' + owner_cond +
+            ' ORDER BY last_attempt_at ASC,next_attempt_at ASC,user_id,item_type,item_key LIMIT ?',
+            (*params, lim),
+        ).fetchall()
+    return [dict(r, owner=r['user_id']) for r in rows]
 
 
-def record_watch_check(item_type, item_key, new_count, new_marker=""):
+def record_watch_attempt(item_type, item_key, user_id=None):
+    """登记尝试而非成功；短租约避免下一轮立即重复提交。"""
+    now = int(time.time())
+    owner_cond = ' AND user_id=?' if user_id is not None else ''
+    args = (int(user_id),) if user_id is not None else ()
+    with _DB_LOCK, _conn() as c:
+        c.execute('UPDATE user_watch_items SET last_attempt_at=?,next_attempt_at=? '
+                  'WHERE item_type=? AND item_key=?' + owner_cond,
+                  (now, now + 60, item_type, item_key, *args))
+
+
+def record_watch_failure(item_type, item_key, error, user_id=None):
+    """失败与成功分离，按订阅指数退避，最多一小时。"""
+    now = int(time.time())
+    owner_cond = ' AND user_id=?' if user_id is not None else ''
+    args = (int(user_id),) if user_id is not None else ()
+    with _DB_LOCK, _conn() as c:
+        rows = c.execute('SELECT user_id,failure_count FROM user_watch_items WHERE item_type=? AND item_key=?' + owner_cond,
+                         (item_type, item_key, *args)).fetchall()
+        for row in rows:
+            failures = min(20, int(row['failure_count']) + 1)
+            delay = min(3600, 60 * (2 ** min(6, failures - 1)))
+            # Do not persist external exception messages: upstream URLs can contain credentials.
+            kind = 'timeout' if isinstance(error, TimeoutError) else type(error).__name__
+            c.execute('UPDATE user_watch_items SET last_attempt_at=?,next_attempt_at=?,failure_count=?,last_error=? '
+                      'WHERE user_id=? AND item_type=? AND item_key=?',
+                      (now, now + delay, failures, kind[:80], row['user_id'], item_type, item_key))
+
+
+def record_watch_check(item_type, item_key, new_count, new_marker="", user_id=None):
     """记录作品最新集数/章数；若较基线有新增则合并生成站内更新通知。"""
     cnt = max(0, int(new_count or 0))
     marker = str(new_marker or "")[:120].strip()
     now = int(time.time())
     created = 0
     unit = "集" if item_type == "vod" else "章"
+    owner_cond = ' AND user_id=?' if user_id is not None else ''
+    args = (int(user_id),) if user_id is not None else ()
     with _DB_LOCK, _conn() as c:
         rows = c.execute(
-            "SELECT user_id, title, last_count, notify_enabled FROM user_watch_items WHERE item_type=? AND item_key=?",
-            (item_type, item_key),
+            "SELECT user_id, title, meta_json, last_count, notify_enabled FROM user_watch_items WHERE item_type=? AND item_key=?" + owner_cond,
+            (item_type, item_key, *args),
         ).fetchall()
         for r in rows:
             uid = int(r["user_id"])
             old_cnt = int(r["last_count"] or 0)
             c.execute(
-                "UPDATE user_watch_items SET last_checked_at=? WHERE user_id=? AND item_type=? AND item_key=?",
-                (now, uid, item_type, item_key),
+                "UPDATE user_watch_items SET last_checked_at=?,last_attempt_at=?,last_success_at=?,next_attempt_at=?,failure_count=0,last_error='' "
+                "WHERE user_id=? AND item_type=? AND item_key=?",
+                (now, now, now, now + 300, uid, item_type, item_key),
             )
             if cnt <= 0:
                 continue
@@ -693,28 +741,68 @@ def record_watch_check(item_type, item_key, new_count, new_marker=""):
                 total_delta = delta + (int(unread_row["delta_count"] or 0) if unread_row else 0)
                 tail = f" · 最新：{marker}" if marker else ""
                 msg = f"更新了 {total_delta} {unit}{tail}"
+                meta_json = json.dumps(_notification_target_meta(item_type, item_key, r['title'], r['meta_json']), ensure_ascii=False)
                 if unread_row:
                     c.execute(
-                        "UPDATE user_notifications SET delta_count=?, message=?, title=?, created_at=? WHERE id=?",
-                        (total_delta, msg, r["title"], now, unread_row["id"]),
+                        "UPDATE user_notifications SET delta_count=?, message=?, title=?, created_at=?,revision=revision+1,meta_json=?,event_at=? WHERE id=?",
+                        (total_delta, msg, r["title"], now, meta_json, time.time_ns() // 1000, unread_row["id"]),
                     )
                 else:
                     c.execute(
-                        "INSERT INTO user_notifications(user_id, item_type, item_key, title, message, delta_count, read_at, created_at) "
-                        "VALUES(?, ?, ?, ?, ?, ?, 0, ?)",
-                        (uid, item_type, item_key, r["title"], msg, total_delta, now),
+                        "INSERT INTO user_notifications(user_id, item_type, item_key, title, message, delta_count, read_at, created_at,meta_json,event_at) "
+                        "VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                        (uid, item_type, item_key, r["title"], msg, total_delta, now, meta_json, time.time_ns() // 1000),
                     )
                 created += 1
     return created
 
 
-def list_notifications(user_id, unread_only=False, limit=50):
+def _notification_target_meta(item_type, item_key, title, raw=None):
+    try:
+        meta = json.loads(raw or '{}')
+    except (ValueError, TypeError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    if item_type == 'vod' and ':' in item_key:
+        source, media_id = item_key.rsplit(':', 1)
+        meta.setdefault('srcId', source)
+        meta.setdefault('id', media_id)
+        meta.setdefault('name', title)
+    elif item_type == 'novel':
+        meta.setdefault('book_id', item_key)
+        meta.setdefault('title', title)
+    return meta
+
+
+def _notification_item(r, source_id, now):
+    meta = _notification_target_meta(r['item_type'], r['item_key'], r['title'], r['meta_json'])
+    if r['item_type'] == 'admin':
+        exp_at = int(r['expire_at'] or 0)
+        meta.update({
+            'msg_id': r['am_id'], 'msg_type': r['msg_type'] or 'notice',
+            'display_mode': r['display_mode'] or 'inbox', 'image_url': r['image_url'] or '',
+            'action_type': r['action_type'] or 'none', 'action_label': r['action_label'] or '',
+            'action_value': r['action_value'] or '', 'expire_at': exp_at,
+            'is_expired': bool(exp_at and exp_at <= now),
+        })
+    return {
+        'id': r['id'], 'revision': r['revision'], 'event_key': f"{source_id}:{r['id']}:{r['revision']}",
+        'item_type': r['item_type'], 'item_key': r['item_key'], 'title': r['title'],
+        'message': r['message'], 'delta_count': r['delta_count'], 'read': bool(r['read_at']),
+        'read_at': r['read_at'], 'created_at': r['created_at'], 'meta': meta,
+    }
+
+
+def list_notifications(user_id, unread_only=False, limit=50, cursor=None, notification_id=None):
     """查询用户站内更新通知与管理员推送列表，自动过滤已撤回推送。"""
     uid = int(user_id)
     lim = max(1, min(100, int(limit or 50)))
     now = int(time.time())
     valid_cond = "(n.item_type != 'admin' OR (am.id IS NOT NULL AND am.revoked_at = 0))"
+    event_order = 'COALESCE(NULLIF(n.event_at,0), n.created_at*1000000)'
     with _DB_LOCK, _conn() as c:
+        source_id = c.execute("SELECT value FROM site_config WHERE key='notification_source_id'").fetchone()['value']
         unread_count = c.execute(
             f"""
             SELECT COUNT(*)
@@ -725,64 +813,77 @@ def list_notifications(user_id, unread_only=False, limit=50):
             (uid,),
         ).fetchone()[0]
         read_cond = "n.user_id=? AND n.read_at=0" if unread_only else "n.user_id=?"
+        params = [uid]
+        if notification_id is not None:
+            if type(notification_id) is not int or not 0 < notification_id <= 9223372036854775807 or cursor:
+                raise ValueError('无效的消息 ID')
+            read_cond += ' AND n.id=?'
+            params.append(notification_id)
+        if cursor is not None:
+            try:
+                if not isinstance(cursor, str) or not cursor or len(cursor) > 2048:
+                    raise ValueError()
+                decoded = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+                sid, owner, unread, read_flag, event_time, nid = decoded
+                if (sid != source_id or type(owner) is not int or owner != uid or
+                        type(unread) is not bool or unread != bool(unread_only) or
+                        type(read_flag) is not int or read_flag not in (0, 1) or
+                        type(event_time) is not int or not 0 <= event_time <= 9223372036854775807 or
+                        type(nid) is not int or not 0 < nid <= 9223372036854775807):
+                    raise ValueError()
+            except Exception:
+                raise ValueError('无效或不属于当前账号的通知游标') from None
+            read_cond += (f' AND ((n.read_at != 0)>? OR ((n.read_at != 0)=? AND '
+                          f'({event_order}<? OR ({event_order}=? AND n.id<?))))')
+            params.extend((read_flag, read_flag, event_time, event_time, nid))
         rows = c.execute(
             f"""
             SELECT n.id, n.item_type, n.item_key, n.title, n.message, n.delta_count, n.read_at, n.created_at,
-                   w.meta_json,
+                   n.revision,n.meta_json,{event_order} AS event_order,
                    am.id AS am_id, am.msg_type, am.display_mode, am.image_url,
                    am.action_type, am.action_label, am.action_value, am.expire_at
             FROM user_notifications n
-            LEFT JOIN user_watch_items w ON w.user_id=n.user_id AND w.item_type=n.item_type AND w.item_key=n.item_key
             LEFT JOIN admin_messages am ON n.item_type='admin' AND n.item_key=CAST(am.id AS TEXT)
             WHERE {read_cond} AND {valid_cond}
-            ORDER BY n.read_at ASC, n.created_at DESC, n.id DESC
+            ORDER BY (n.read_at != 0) ASC, {event_order} DESC, n.id DESC
             LIMIT ?
             """,
-            (uid, lim),
+            (*params, lim + 1),
         ).fetchall()
-    items = []
-    for r in rows:
-        try:
-            meta = json.loads(r["meta_json"] or "{}")
-        except Exception:
-            meta = {}
-        if r["item_type"] == "admin":
-            exp_at = int(r["expire_at"] or 0)
-            meta = {
-                "msg_id": r["am_id"],
-                "msg_type": r["msg_type"] or "notice",
-                "display_mode": r["display_mode"] or "inbox",
-                "image_url": r["image_url"] or "",
-                "action_type": r["action_type"] or "none",
-                "action_label": r["action_label"] or "",
-                "action_value": r["action_value"] or "",
-                "expire_at": exp_at,
-                "is_expired": bool(exp_at and exp_at <= now),
-            }
-        items.append({
-            "id": r["id"],
-            "item_type": r["item_type"],
-            "item_key": r["item_key"],
-            "title": r["title"],
-            "message": r["message"],
-            "delta_count": r["delta_count"],
-            "read": bool(r["read_at"]),
-            "read_at": r["read_at"],
-            "created_at": r["created_at"],
-            "meta": meta,
-        })
-    return {"unread_count": unread_count, "items": items}
+    has_more = len(rows) > lim
+    items = [_notification_item(r, source_id, now) for r in rows[:lim]]
+    next_cursor = None
+    if has_more:
+        last = items[-1]
+        anchor = [source_id, uid, bool(unread_only), int(last['read']), rows[lim - 1]['event_order'], last['id']]
+        next_cursor = base64.urlsafe_b64encode(json.dumps(anchor, separators=(',', ':')).encode()).decode().rstrip('=')
+    return {'unread_count': unread_count, 'items': items, 'source_id': source_id, 'user_id': uid,
+            'has_more': has_more, 'next_cursor': next_cursor}
 
 
-def mark_notifications_read(user_id, notif_id=0):
+def mark_notifications_read(user_id, notif_id=0, revision=None, return_result=False):
     """将单条或全部未读通知标记为已读。"""
     uid = int(user_id)
-    nid = int(notif_id or 0)
+    if type(notif_id) is not int or not 0 <= notif_id <= 9223372036854775807:
+        raise ValueError('无效的消息 ID')
+    if revision is not None and (type(revision) is not int or revision < 1 or notif_id == 0):
+        raise ValueError('无效的消息版本')
+    nid = notif_id
     now = int(time.time())
     with _DB_LOCK, _conn() as c:
+        c.execute('BEGIN IMMEDIATE')
+        applied = True
+        read_items = []
         if nid > 0:
-            c.execute("UPDATE user_notifications SET read_at=? WHERE id=? AND user_id=? AND read_at=0", (now, nid, uid))
+            row = c.execute('SELECT revision,read_at FROM user_notifications WHERE id=? AND user_id=?', (nid, uid)).fetchone()
+            applied = bool(row and (revision is None or row['revision'] == revision))
+            if applied:
+                if not row['read_at']:
+                    read_items = [{'id': nid, 'revision': row['revision']}]
+                c.execute("UPDATE user_notifications SET read_at=? WHERE id=? AND user_id=? AND read_at=0", (now, nid, uid))
         else:
+            read_items = [dict(row) for row in c.execute(
+                'SELECT id,revision FROM user_notifications WHERE user_id=? AND read_at=0 ORDER BY id', (uid,))]
             c.execute("UPDATE user_notifications SET read_at=? WHERE user_id=? AND read_at=0", (now, uid))
         unread_count = c.execute(
             """
@@ -794,7 +895,7 @@ def mark_notifications_read(user_id, notif_id=0):
             """,
             (uid,),
         ).fetchone()[0]
-    return unread_count
+    return {'applied': applied, 'unread_count': unread_count, 'read_items': read_items} if return_result else unread_count
 
 
 def get_user_sync(user_id):
@@ -1082,7 +1183,7 @@ def get_admin_dashboard(limit=200):
         used_codes = c.execute("SELECT COUNT(*) FROM redeem_codes WHERE used_by IS NOT NULL").fetchone()[0]
         synced_users = c.execute("SELECT COUNT(*) FROM user_sync").fetchone()[0]
         recent_rows = c.execute(
-            "SELECT id, username, vip_expire_at, trial_expire_at, trial_source, access_exempt, created_at FROM users ORDER BY created_at DESC LIMIT 6"
+            "SELECT id, username, is_admin, vip_expire_at, trial_expire_at, trial_source, access_exempt, created_at FROM users ORDER BY created_at DESC LIMIT 6"
         ).fetchall()
         rows = c.execute(
             """
@@ -1172,7 +1273,7 @@ def list_admin_users(query="", status="all", limit=200, window_sec=180):
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
     params.append(max(1, min(500, int(limit))))
     sql = f"""
-        SELECT u.id, u.username, u.vip_expire_at, u.trial_expire_at, u.trial_source, u.access_exempt, u.created_at, us.updated_at AS last_sync_at,
+        SELECT u.id, u.username, u.is_admin, u.vip_expire_at, u.trial_expire_at, u.trial_source, u.access_exempt, u.created_at, us.updated_at AS last_sync_at,
                lp.last_seen_at, lp.ip AS last_ip, lp.device_info AS last_device,
                lp.client_type, lp.logged_in
         FROM users u
@@ -1240,6 +1341,102 @@ def admin_set_user_vip(user_id, action, days=0):
             raise ValueError("不支持的操作类型")
         updated = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     return _format_user(updated)
+
+
+def set_user_admin(user_id_or_name, is_admin: bool):
+    """设置或取消指定用户的管理员身份（支持用户 ID 或用户名）。"""
+    flag = 1 if is_admin else 0
+    raw = str(user_id_or_name or "").strip()
+    if not raw:
+        raise ValueError("请指定目标用户")
+    with _DB_LOCK, _conn() as c:
+        row = None
+        if isinstance(user_id_or_name, int) and not isinstance(user_id_or_name, bool):
+            row = c.execute("SELECT * FROM users WHERE id=?", (user_id_or_name,)).fetchone()
+        else:
+            row = c.execute("SELECT * FROM users WHERE username=?", (raw,)).fetchone()
+            if not row and raw.isdigit():
+                row = c.execute("SELECT * FROM users WHERE id=?", (int(raw),)).fetchone()
+        if not row:
+            raise ValueError("用户不存在")
+        c.execute("UPDATE users SET is_admin=? WHERE id=?", (flag, row["id"]))
+        updated = c.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
+    return _format_user(updated)
+
+
+def admin_get_user_history(user_id):
+    """管理员查看指定会员的历史观看、小说阅读与音乐收听同步数据。"""
+    uid = int(user_id)
+    with _DB_LOCK, _conn() as c:
+        urow = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        if not urow:
+            raise ValueError("用户不存在")
+        srow = c.execute("SELECT payload, updated_at FROM user_sync WHERE user_id=?", (uid,)).fetchone()
+
+    data = {}
+    updated_at = 0
+    if srow:
+        updated_at = int(srow["updated_at"] or 0)
+        try:
+            data = sync_state.merge({}, json.loads(srow["payload"]))
+        except Exception:
+            data = {}
+
+    progress_map = data.get("progress") if isinstance(data.get("progress"), dict) else {}
+    vod_history = []
+    for item in (data.get("history") or [])[:100]:
+        if not isinstance(item, dict):
+            continue
+        k = f"{item.get('srcId') or ''}:{item.get('id') or ''}"
+        prog = progress_map.get(k) if isinstance(progress_map.get(k), dict) else {}
+        vod_history.append({
+            "id": str(item.get("id") or ""),
+            "srcId": str(item.get("srcId") or ""),
+            "name": str(item.get("name") or item.get("title") or "未知影片"),
+            "pic": str(item.get("pic") or ""),
+            "ep": item.get("ep") or prog.get("ep") or "",
+            "epName": str(item.get("epName") or prog.get("epName") or ""),
+            "pos": int(prog.get("time") or prog.get("pos") or item.get("pos") or item.get("time") or 0),
+            "duration": int(prog.get("duration") or item.get("duration") or 0),
+            "at": int(prog.get("at") or item.get("at") or 0),
+        })
+
+    novel_prog_raw = data.get("novel_prog") if isinstance(data.get("novel_prog"), dict) else {}
+    novel_shelf = data.get("novel_shelf") if isinstance(data.get("novel_shelf"), list) else []
+    shelf_map = {str(b.get("book_id") or ""): b for b in novel_shelf if isinstance(b, dict)}
+    novel_hist_raw = data.get("novel_hist") if isinstance(data.get("novel_hist"), list) else []
+    hist_map = {str(b.get("book_id") or ""): b for b in novel_hist_raw if isinstance(b, dict)}
+
+    novel_progress = []
+    for bid, p in novel_prog_raw.items():
+        if not isinstance(p, dict):
+            continue
+        meta = shelf_map.get(str(bid)) or hist_map.get(str(bid)) or {}
+        novel_progress.append({
+            "book_id": str(bid),
+            "title": str(p.get("title") or meta.get("title") or f"书籍 #{bid}"),
+            "author": str(meta.get("author") or ""),
+            "index": int(p.get("index") or 1),
+            "total": int(p.get("total") or 0),
+            "chTitle": str(p.get("chTitle") or ""),
+            "ratio": float(p.get("ratio") or 0),
+            "at": int(p.get("at") or p.get("ts") or 0),
+        })
+    novel_progress.sort(key=lambda x: x["at"], reverse=True)
+
+    music_history = [x for x in (data.get("music_hist") or [])[:60] if isinstance(x, dict)]
+    music_favs = [x for x in (data.get("music_favs") or [])[:120] if isinstance(x, dict)]
+
+    return {
+        "user": _format_user(urow),
+        "updated_at": updated_at,
+        "vod_history": vod_history,
+        "vod_favs": [x for x in (data.get("like") or [])[:60] if isinstance(x, dict)],
+        "novel_progress": novel_progress[:80],
+        "novel_shelf": [x for x in novel_shelf[:80] if isinstance(x, dict)],
+        "music_history": music_history,
+        "music_favs": music_favs,
+    }
 
 
 def admin_reset_user_password(user_id, new_password):
@@ -1523,10 +1720,10 @@ def admin_create_message(payload: dict) -> dict:
             key = str(msg_id)
             c.executemany(
                 """
-                INSERT INTO user_notifications(user_id, item_type, item_key, title, message, delta_count, read_at, created_at)
-                VALUES(?, 'admin', ?, ?, ?, 1, 0, ?)
+                INSERT INTO user_notifications(user_id, item_type, item_key, title, message, delta_count, read_at, created_at,event_at)
+                VALUES(?, 'admin', ?, ?, ?, 1, 0, ?, ?)
                 """,
-                [(uid, key, v["title"], v["content"], now) for uid in target_ids],
+                [(uid, key, v["title"], v["content"], now, time.time_ns() // 1000) for uid in target_ids],
             )
         row = c.execute("SELECT * FROM admin_messages WHERE id=?", (msg_id,)).fetchone()
     return _format_admin_message_row(row, now=now, delivered_count=len(target_ids), read_count=0)
@@ -1559,10 +1756,10 @@ def deliver_active_broadcasts_to_user(user_id: int, conn=None) -> int:
                 continue
             c.execute(
                 """
-                INSERT INTO user_notifications(user_id, item_type, item_key, title, message, delta_count, read_at, created_at)
-                VALUES(?, 'admin', ?, ?, ?, 1, 0, ?)
+                INSERT INTO user_notifications(user_id, item_type, item_key, title, message, delta_count, read_at, created_at,event_at)
+                VALUES(?, 'admin', ?, ?, ?, 1, 0, ?, ?)
                 """,
-                (uid, key, r["title"], r["content"], now),
+                (uid, key, r["title"], r["content"], now, time.time_ns() // 1000),
             )
             c.execute("UPDATE admin_messages SET sent_count=sent_count+1 WHERE id=?", (r["id"],))
             delivered += 1
@@ -1662,6 +1859,7 @@ def get_user_message_digest(user_id: int) -> dict:
     """获取当前用户未读计数及待触发的强弹窗、首页公告横幅摘要。"""
     uid = int(user_id)
     now = int(time.time())
+    recent = list_notifications(uid, unread_only=True, limit=20)
     with _DB_LOCK, _conn() as c:
         unread_count = c.execute(
             """
@@ -1675,7 +1873,8 @@ def get_user_message_digest(user_id: int) -> dict:
         ).fetchone()[0]
         rows = c.execute(
             """
-            SELECT n.id, n.title, n.message, n.created_at,
+            SELECT n.id,n.revision,n.item_type,n.item_key,n.title,n.message,n.created_at,
+                   n.meta_json,n.read_at,n.delta_count,
                    am.id AS am_id, am.msg_type, am.display_mode, am.image_url,
                    am.action_type, am.action_label, am.action_value, am.expire_at
             FROM user_notifications n
@@ -1690,24 +1889,7 @@ def get_user_message_digest(user_id: int) -> dict:
     latest_popup = None
     banners = []
     for r in rows:
-        item = {
-            "id": r["id"],
-            "item_type": "admin",
-            "title": r["title"],
-            "message": r["message"],
-            "created_at": r["created_at"],
-            "meta": {
-                "msg_id": r["am_id"],
-                "msg_type": r["msg_type"] or "notice",
-                "display_mode": r["display_mode"] or "inbox",
-                "image_url": r["image_url"] or "",
-                "action_type": r["action_type"] or "none",
-                "action_label": r["action_label"] or "",
-                "action_value": r["action_value"] or "",
-                "expire_at": int(r["expire_at"] or 0),
-                "is_expired": False,
-            },
-        }
+        item = _notification_item(r, recent['source_id'], now)
         if r["display_mode"] == "popup" and latest_popup is None:
             latest_popup = item
         elif r["display_mode"] == "banner" and len(banners) < 2:
@@ -1716,4 +1898,8 @@ def get_user_message_digest(user_id: int) -> dict:
         "unread_count": int(unread_count or 0),
         "latest_popup": latest_popup,
         "banners": banners,
+        "source_id": recent['source_id'],
+        "user_id": uid,
+        "latest_item": recent['items'][0] if recent['items'] else None,
+        "recent_items": recent['items'],
     }

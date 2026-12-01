@@ -8,114 +8,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="icon.svg">
 <title>NovaHub · 星隅</title>
+<script src="api_routing.js?v=20261201-v261"></script>
 <script>
+NovaApiRouting.install(window);
 (function(){
-  const origFetch = window.fetch.bind(window);
-  window.__NH_API_BASE__ = '';
-  window.__NH_API_NODES__ = [];
-  window.__NH_ACTIVE_NODE__ = '';
-
-  async function fetchEp(file, tag) {
-    try {
-      const r = await origFetch('./' + file + '?t=' + Date.now(), { cache: 'no-store' });
-      const d = await r.json();
-      const u = ((d && d.url) || '').replace(/\/+$/, '');
-      return u ? { url: u, tag: tag } : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async function probeNode(url) {
-    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
-    try {
-      const r = await origFetch(url + '/api/config?_p=' + Date.now(), {
-        cache: 'no-store',
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      return r.status === 200;
-    } catch {
-      return false;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  function setActiveNode(item) {
-    if (!item || !item.url) return;
-    window.__NH_API_BASE__ = item.url;
-    window.__NH_ACTIVE_NODE__ = item.tag || '';
-    try {
-      window.dispatchEvent(new CustomEvent('nh:node-change', { detail: window.__NH_ACTIVE_NODE__ }));
-    } catch {}
-  }
-
-  window.__NH_REFRESH_ENDPOINT__ = async function() {
-    if (!location.hostname.endsWith('github.io')) return '';
-    const [tabNode, s43Node] = await Promise.all([
-      fetchEp('endpoint.json', 'tablet'),
-      fetchEp('endpoint-43.json', 'server43'),
-    ]);
-    const list = [];
-    const seen = new Set();
-    for (const item of [tabNode, s43Node]) {
-      if (item && !seen.has(item.url)) {
-        seen.add(item.url);
-        list.push(item);
-      }
-    }
-    window.__NH_API_NODES__ = list;
-    for (const item of list) {
-      if (await probeNode(item.url)) {
-        setActiveNode(item);
-        return item.url;
-      }
-    }
-    if (list.length && !window.__NH_API_BASE__) {
-      setActiveNode(list[0]);
-    }
-    return window.__NH_API_BASE__;
-  };
-
-  async function switchAltNode(failedBase) {
-    const nodes = window.__NH_API_NODES__ || [];
-    for (const item of nodes) {
-      if (item.url !== failedBase && await probeNode(item.url)) {
-        setActiveNode(item);
-        return item.url;
-      }
-    }
-    const refreshed = await window.__NH_REFRESH_ENDPOINT__();
-    return refreshed && refreshed !== failedBase ? refreshed : '';
-  }
-
-  if (!location.hostname.endsWith('github.io')) return;
-  let ready = window.__NH_REFRESH_ENDPOINT__();
-  window.fetch = async function(input, init) {
-    await ready;
-    const isRel = typeof input === 'string' && /^\/(api|kw|proxy)(\/|\?|$)/.test(input);
-    const buildUrl = (base) => isRel && base ? base + input : input;
-    const usedBase = window.__NH_API_BASE__;
-    try {
-      const resp = await origFetch(buildUrl(usedBase), init);
-      if (isRel && (resp.status === 502 || resp.status === 503 || resp.status === 530)) {
-        const nextBase = await switchAltNode(usedBase);
-        if (nextBase) {
-          return origFetch(buildUrl(nextBase), init);
-        }
-      }
-      return resp;
-    } catch (err) {
-      if (isRel) {
-        const nextBase = await switchAltNode(usedBase);
-        if (nextBase) {
-          return origFetch(buildUrl(nextBase), init);
-        }
-      }
-      throw err;
-    }
-  };
   // 开屏防卡死兜底：4.5 秒后自动移除遮罩；若主视图仍未渲染则显示可视重试提示（避免纯黑屏）
   setTimeout(function() {
     var s = document.getElementById('nhSplash');
@@ -132,7 +28,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=20261130-v260">
+<link rel="stylesheet" href="style.css?v=20261201-v261">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -349,9 +245,9 @@
   <iframe id="adminEmbedFrame" class="admin-embed-frame" title="星隅管理后台"></iframe>
 </div>
 
-<script src="history_state.js?v=20261130-v260"></script>
-<script src="vod_client.js?v=20261130-v260"></script>
-<script src="auth_session.js?v=20261130-v260"></script>
-<script src="app.js?v=20261130-v260"></script>
+<script src="history_state.js?v=20261201-v261"></script>
+<script src="vod_client.js?v=20261201-v261"></script>
+<script src="auth_session.js?v=20261201-v261"></script>
+<script src="app.js?v=20261201-v261"></script>
 </body>
 </html>

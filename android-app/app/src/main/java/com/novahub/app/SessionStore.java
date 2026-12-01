@@ -15,6 +15,7 @@ import org.json.JSONObject;
 /** Device-bound session recovery. No password, plaintext token, or cloud backup. */
 final class SessionStore {
     private static final String KEY_ALIAS = "novahub-session-v1";
+    private static final Object FILE_LOCK = new Object();
     private final AtomicFile file;
 
     SessionStore(Context context) {
@@ -36,12 +37,14 @@ final class SessionStore {
     }
 
     synchronized JSONObject read() {
+        synchronized (FILE_LOCK) {
         try {
             if (file.getBaseFile().length() > 16413) throw new IllegalArgumentException("Session too large");
             return normalized(new JSONObject(new String(SessionCodec.decrypt(key(), file.readFully()), StandardCharsets.UTF_8)));
         } catch (Exception error) {
             file.delete();
             return new JSONObject();
+        }
         }
     }
 
@@ -60,6 +63,7 @@ final class SessionStore {
     }
 
     synchronized void save(String payload) throws Exception {
+        synchronized (FILE_LOCK) {
         if (payload == null || payload.length() > 16384) throw new IllegalArgumentException("Session too large");
         JSONObject input = new JSONObject(payload);
         if (input.optString("token", "").isEmpty()) { file.delete(); return; }
@@ -72,6 +76,7 @@ final class SessionStore {
         } catch (Exception error) {
             if (output != null) file.failWrite(output);
             throw error;
+        }
         }
     }
 }

@@ -113,11 +113,8 @@ test('admin.html inline script parses cleanly and exposes online presence UI', (
   assert.ok(adminSource.includes('id="btnSaveGate"'));
 });
 
-test('v2.5.5 fixes novel covers, adds home horizontal swipe mode switching, landscape skip modal, and admin message push with images', () => {
+test('novel cover normalization, swipe navigation and admin media URLs preserve their behavior across web releases', () => {
   const cssSource = fs.readFileSync('style.css', 'utf8');
-  const htmlIdx = fs.readFileSync('index.html', 'utf8');
-  assert.ok(appSource.includes('const WEB_VERSION = "v2.5.5"'));
-  assert.ok(htmlIdx.includes('?v=20261127-v255'));
   assert.ok(appSource.includes('function syncOverlayHost('));
   assert.ok(appSource.includes('function bindHomeSwipeNavigation('));
   assert.ok(appSource.includes('function resolveApiMediaUrl('));
@@ -152,6 +149,10 @@ test('v2.5.5 fixes novel covers, adds home horizontal swipe mode switching, land
   assert.equal(mediaCtx.resolveApiMediaUrl('https://cdn.example/banner.png'), 'https://cdn.example/banner.png');
   assert.equal(mediaCtx.resolveApiMediaUrl('javascript:alert(1)'), '');
   assert.equal(mediaCtx.resolveApiMediaUrl('http://insecure.example/a.png'), '');
+  mediaCtx.window.__NH_STATE_BASE__ = 'https://primary.example';
+  assert.equal(mediaCtx.resolveApiMediaUrl('/api/messages/image/abcdef1234567890'), 'https://primary.example/api/messages/image/abcdef1234567890');
+  assert.equal(mediaCtx.resolveApiMediaUrl('/api/admin/messages/image/abcdef1234567890'), 'https://primary.example/api/admin/messages/image/abcdef1234567890');
+  assert.equal(mediaCtx.resolveApiMediaUrl('/api/novel/cover/42'), 'https://node.example/api/novel/cover/42');
 
   const normStart = appSource.indexOf('function normalizeNovelCover(');
   const normEnd = appSource.indexOf('window._novelCovErr =', normStart);
