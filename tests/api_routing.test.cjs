@@ -124,3 +124,27 @@ test('direct backend hosting preserves same-origin requests', async () => {
     assert.deepEqual(app.calls.map(x => x.url), ['/api/auth/me']);
   } finally { app.cleanup(); }
 });
+
+test('index.html: media failover recovers back to tablet primary node on refresh or primary URL update', async () => {
+  let primaryUrl = 'https://primary-a.example';
+  let primaryDown = true;
+  const app = bootstrap('index.html', (url, init) => {
+    if (url.startsWith('./endpoint.json')) return json({ url: primaryUrl });
+    if (url.startsWith('./endpoint-43.json')) return json({ url: 'https://backup.example' });
+    if (url.startsWith('https://primary-a.example/api/vod/sources')) return primaryDown ? json({}, 503) : json({ items: [] });
+    if (url.startsWith('https://primary-b.example/api/vod/sources')) return json({ items: [] });
+    return json({ items: [] });
+  });
+  try {
+    await app.ctx.fetch('/api/vod/sources');
+    assert.equal(app.ctx.__NH_ACTIVE_NODE__, 'server43');
+
+    // 平板恢复且显式刷新节点或更换新隧道域名后，立即回切平板主节点
+    primaryDown = false;
+    primaryUrl = 'https://primary-b.example';
+    await app.ctx.__NH_REFRESH_ENDPOINT__();
+    assert.equal(app.ctx.__NH_ACTIVE_NODE__, 'tablet');
+    await app.ctx.fetch('/api/vod/sources');
+    assert.equal(app.calls.at(-1).url, 'https://primary-b.example/api/vod/sources');
+  } finally { app.cleanup(); }
+});

@@ -287,6 +287,73 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(page_safe['items'][0]['routes'], [{'srcId': 'c:a', 'id': '10'}])
             self.assertNotIn('a.example', json.dumps(page_adult))
 
+    def test_adult_source_hiding_dedupe_and_home_aggregation(self):
+        self.cat.ingest([
+            {'name': '森林资源', 'api': 'https://slapibf.com/api.php/provide/vod/'},
+            {'name': '红牛资源', 'api': 'https://www.hongniuzy2.com/api.php/provide/vod/'},
+            {'name': '紅牛資源', 'api': 'https://hongniuzy2.com/api.php/provide/vod/'},
+            {'name': '神秘站点', 'api': 'https://mystery-site.example/api.php/provide/vod/'},
+            {'name': '正常站点B', 'api': 'https://normal-b.example/api.php/provide/vod/'},
+            {'name': '正常站点C', 'api': 'https://normal-c.example/api.php/provide/vod/'},
+        ])
+        with self.cat.connection() as c:
+            c.execute("UPDATE catalog_sources SET state='active'")
+
+        safe_names = [s['name'] for s in self.cat.public_sources(allow_adult=False)]
+        all_names = [s['name'] for s in self.cat.public_sources(allow_adult=True)]
+        self.assertNotIn('森林资源', safe_names)
+        self.assertIn('森林资源', all_names)
+        # 繁简重复“红牛资源”与“紅牛資源”应只保留 1 个
+        self.assertEqual(sum(1 for n in safe_names if '红牛' in n or '紅牛' in n), 1)
+
+        # 动态分类识别：未知名称站点若 >=35% 分类为 18+，立即自动持久化打标并屏蔽
+        mystery = next(s for s in self.cat.sources() if s['name'] == '神秘站点')
+        mystery_cat_payload = json.dumps({
+            'class': [
+                {'type_id': 1, 'type_name': '精品电影'},
+                {'type_id': 2, 'type_name': '亚洲无码'},
+                {'type_id': 3, 'type_name': '人妻熟女'},
+            ],
+            'list': []
+        }).encode()
+        with mock.patch.object(self.cat, '_request', return_value=(200, mystery_cat_payload, '', '')):
+            res_safe = self.cat.list_categories('c:' + mystery['id'], allow_adult=False)
+            self.assertEqual(res_safe['categories'], [])
+        self.assertNotIn('神秘站点', [s['name'] for s in self.cat.public_sources(allow_adult=False)])
+        self.assertIn('神秘站点', [s['name'] for s in self.cat.public_sources(allow_adult=True)])
+
+        # 验证「全部热门」跨节点聚合：多站共同出现的片排在最前，单站影片轮询交错来自多节点
+        def multi_home_req(url, **kw):
+            if 'a.example' in url:
+                rows = [
+                    {'vod_id': 1, 'vod_name': '热播大片', 'vod_year': '2026', 'type_name': '电影', 'vod_pic': 'https://img.example/1.jpg'},
+                    {'vod_id': 2, 'vod_name': 'A站独播一', 'vod_year': '2026', 'type_name': '电影', 'vod_pic': 'https://img.example/2.jpg'},
+                    {'vod_id': 3, 'vod_name': 'A站独播二', 'vod_year': '2026', 'type_name': '电影', 'vod_pic': 'https://img.example/3.jpg'},
+                ]
+            elif 'normal-b.example' in url:
+                rows = [
+                    {'vod_id': 11, 'vod_name': '热播大片 1080P', 'vod_year': '2026', 'type_name': '剧情片', 'vod_pic': 'https://img.example/1b.jpg'},
+                    {'vod_id': 12, 'vod_name': 'B站独播一', 'vod_year': '2026', 'type_name': '电影', 'vod_pic': 'https://img.example/4.jpg'},
+                ]
+            elif 'normal-c.example' in url:
+                rows = [
+                    {'vod_id': 21, 'vod_name': '热播大片', 'vod_year': '2026', 'type_name': '动作片', 'vod_pic': 'https://img.example/1c.jpg'},
+                    {'vod_id': 22, 'vod_name': 'C站独播一', 'vod_year': '2026', 'type_name': '电影', 'vod_pic': 'https://img.example/5.jpg'},
+                ]
+            else:
+                rows = []
+            return 200, json.dumps({'list': rows}).encode(), '', ''
+
+        with mock.patch.object(self.cat, '_request', side_effect=multi_home_req):
+            home = self.cat.search('', allow_adult=False)
+        self.assertTrue(home.get('aggregated'))
+        names = [x['name'] for x in home['items']]
+        self.assertTrue(names[0].startswith('热播大片'))
+        self.assertGreaterEqual(len(home['items'][0]['routes']), 2)
+        # 单站片单应覆盖来自至少 3 个不同节点（而非全部来自 A 站）
+        unique_srcs = {x['srcId'] for x in home['items']}
+        self.assertGreaterEqual(len(unique_srcs), 3)
+
 
 if __name__ == '__main__':
     unittest.main()
