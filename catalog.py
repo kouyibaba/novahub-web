@@ -23,9 +23,19 @@ _ACTIVITY_LOCK = threading.Lock()
 
 # 18+ 分类/片源识别规则：用于分类名与片源名过滤（避免用宽泛词汇误伤正常影视标题）
 ADULT_CATEGORY_RE = re.compile(
-    r'成人|色情|情色|伦理|福利|理论|三级|午夜|写真|里番|无码|有码|人妻|丝袜|偷拍|自拍|'
-    r'主播秀|探花|女优|少妇|巨乳|萝莉|门事件|抖阴|黑料|泄密|调教|乱伦|制服诱惑|老鸭|黑木耳|'
+    r'成人|色情|情色|伦理|福利|理论|三级|午夜|写真|里番|无码|有码|人妻|熟女|丝袜|偷拍|自拍|'
+    r'主播秀|主播直播|探花|女优|少妇|巨乳|美乳|萝莉|门事件|抖阴|黑料|泄密|网红流出|野外露出|'
+    r'口交|颜射|素人|强奸|乱伦|凌辱|多p|调教|制服诱惑|制服丝袜|老鸭|黑木耳|'
     r'激情|香艳|18\+|18禁|av资源|(?<![a-z])av(?![a-z])|(?<![a-z])sm(?![a-z])',
+    re.I,
+)
+# 纯 18+ 采集站名及域名黑名单（用于关闭 18+ 开关时整站屏蔽，如森林资源/奥斯卡/探探等）
+ADULT_SOURCE_RE = re.compile(
+    r'森林|slapibf|奥斯卡|aosikazy|探探|apittzy|玉兔|辣椒|老色逼|色猫|semao|色窝|色南国|'
+    r'麻豆|精东|天美|蜜桃|草榴|香蕉|草莓|大象|黄瓜|丝瓜|番号|奶香香|乐播|lbapi|'
+    r'美少女|湿乐园|小鸡|花魁|滴滴|155api|155资源|鲨鱼|shayu|鸡坤|jkun|搞机|'
+    r'红杏|杏吧|桃花|羞羞|含羞草|hsck|淫水机|黄av|百万资源|老鸭|黑木耳|'
+    r'成人|色情|伦理|福利|av资源',
     re.I,
 )
 # 18+ 片名高置信度兜底规则：仅匹配明确成人标识，防止误杀正常影视名称
@@ -34,11 +44,29 @@ ADULT_TITLE_RE = re.compile(
     r'黑料|里番|抖阴|乱伦|调教|老鸭|黑木耳|(?<![a-z])(fc2|heyzo|carib|tokyo-?hot|1pondo)(?![a-z])',
     re.I,
 )
+_TRAD_TO_SIMP = str.maketrans('資源影視動畫動漫網國語無盡極樂紅閃電點庫視頻道愛歡雲', '资源影视动画动漫网国语无尽极乐红闪电点库视频道爱欢云')
+_TITLE_NOISE_RE = re.compile(r'[\s·•:：\-—_/\\()（）【】\[\]《》<>!！?？,，.。\'"]+|(?:第[0-9一二三四五六七八九十]+季)?(?:[0-9]{3,4}p|4k|hd|tc|ts|bd|uhd|抢先版|完整版|未删减版?|中字|国语|粤语)$', re.I)
 
 
 def is_adult_category(name):
     """判断分类名或资源节点名是否属于 18+ 敏感类别。"""
     return bool(name and ADULT_CATEGORY_RE.search(str(name)))
+
+
+def is_adult_source(source):
+    """判断采集站点本身是否为 18+ 专站（结合持久化标记、站点名与域名规则）。"""
+    if not isinstance(source, dict):
+        return False
+    if source.get('is_adult'):
+        return True
+    name = str(source.get('name') or '')
+    if ADULT_SOURCE_RE.search(name):
+        return True
+    try:
+        host = urllib.parse.urlsplit(str(source.get('api') or '')).netloc
+    except ValueError:
+        host = ''
+    return bool(host and ADULT_SOURCE_RE.search(host))
 
 
 def is_adult_item(item):
@@ -50,6 +78,26 @@ def is_adult_item(item):
         return True
     name = item.get('name') or item.get('vod_name') or ''
     return bool(name and ADULT_TITLE_RE.search(str(name)))
+
+
+def normalize_title(name):
+    """归一化影片标题以便跨节点聚合同名热门影片。"""
+    s = str(name or '').strip().translate(_TRAD_TO_SIMP).casefold()
+    for _ in range(2):
+        s = _TITLE_NOISE_RE.sub('', s)
+    return s
+
+
+def _source_dedupe_keys(source):
+    """生成资源节点的名称与域名去重键，避免同名或镜像站点重复占位。"""
+    name_norm = str(source.get('name') or '').strip().translate(_TRAD_TO_SIMP).casefold()
+    name_norm = re.sub(r'[\s0-9._\-]+$', '', name_norm) or name_norm
+    try:
+        host = urllib.parse.urlsplit(str(source.get('api') or '')).netloc.lower()
+    except ValueError:
+        host = ''
+    host = re.sub(r'^(?:www|api|cj|caiji)\.', '', host)
+    return name_norm, host
 
 
 class BusyError(ValueError):
@@ -85,7 +133,7 @@ def parse_subscription(data):
         if not isinstance(item, dict) or str(item.get('type', '1')) in ('3', '4'):
             continue
         name = str(item.get('name') or item.get('key') or '未命名')[:60]
-        if is_adult_category(name):
+        if is_adult_category(name) or ADULT_SOURCE_RE.search(name):
             continue
         try:
             api = normalize_url(item.get('api') or item.get('url'))
@@ -144,11 +192,14 @@ class Catalog:
                     enabled INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, error TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS catalog_meta(key TEXT PRIMARY KEY, value TEXT);
             ''')
-            for table, fields in {'catalog_sources': {'completeness':'INTEGER DEFAULT 0', 'media_ok':'INTEGER DEFAULT 0'},
+            for table, fields in {'catalog_sources': {'completeness':'INTEGER DEFAULT 0', 'media_ok':'INTEGER DEFAULT 0', 'is_adult':'INTEGER NOT NULL DEFAULT 0'},
                                   'catalog_subscriptions': {'etag':"TEXT DEFAULT ''", 'modified':"TEXT DEFAULT ''", 'failures':'INTEGER DEFAULT 0', 'next_at':'INTEGER DEFAULT 0', 'payload':"TEXT DEFAULT ''"}}.items():
                 existing = {r['name'] for r in c.execute(f'PRAGMA table_info({table})')}
                 for name, definition in fields.items():
                     if name not in existing: c.execute(f'ALTER TABLE {table} ADD COLUMN {name} {definition}')
+            for row in c.execute('SELECT id, name, api, is_adult FROM catalog_sources').fetchall():
+                if not row['is_adult'] and is_adult_source({'name': row['name'], 'api': row['api']}):
+                    c.execute('UPDATE catalog_sources SET is_adult=1 WHERE id=?', (row['id'],))
             seeded = c.execute("SELECT 1 FROM catalog_meta WHERE key='seeded'").fetchone()
             if not seeded:
                 if seeds is None:
@@ -414,21 +465,43 @@ class Catalog:
                 c.execute('UPDATE catalog_sources SET state=? WHERE id=? AND owner=0', (item['state'], item['id']))
         with self.lock: self.cache.clear()
 
-    def _ranked_sources(self, owner=0, allow_adult=True):
-        """按质量分与延迟排序返回可用资源节点；若无 active 源则回退非禁用源兜底。"""
+    def _mark_source_adult(self, source_id):
+        """将识别为纯 18+ 的资源站持久化标记并清理片库缓存。"""
+        with self.connection() as c:
+            c.execute('UPDATE catalog_sources SET is_adult=1 WHERE id=?', (source_id,))
+        with self.lock:
+            self.cache.clear()
+
+    def _ranked_sources(self, owner=0, allow_adult=True, dedupe=True):
+        """按质量分与延迟排序返回可用资源节点；支持 18+ 整站屏蔽与同名/镜像站去重。"""
         items = self.sources()
         active = [s for s in items if s['enabled']]
         pool = active if active else [s for s in items if not s['disabled']]
         if not allow_adult:
-            pool = [s for s in pool if not is_adult_category(s.get('name'))]
-        return sorted(pool, key=lambda s: (-(s['quality']*.8+min(s['completeness'],100)*.1+s['media_ok']*10), s['latency']))
+            pool = [s for s in pool if not is_adult_source(s)]
+        ranked = sorted(pool, key=lambda s: (-(s['quality']*.8+min(s['completeness'],100)*.1+s['media_ok']*10), s['latency']))
+        if not dedupe:
+            return ranked
+        out = []
+        seen_names = set()
+        seen_hosts = set()
+        for s in ranked:
+            nkey, hkey = _source_dedupe_keys(s)
+            if (nkey and nkey in seen_names) or (hkey and hkey in seen_hosts):
+                continue
+            if nkey:
+                seen_names.add(nkey)
+            if hkey:
+                seen_hosts.add(hkey)
+            out.append(s)
+        return out
 
-    def _eligible(self, owner, allow_adult=True):
-        return self._ranked_sources(owner, allow_adult=allow_adult)[:8]
+    def _eligible(self, owner, allow_adult=True, limit=8):
+        return self._ranked_sources(owner, allow_adult=allow_adult, dedupe=True)[:limit]
 
     def public_sources(self, owner=0, allow_adult=False):
         """返回脱敏后的可用资源节点列表（绝不暴露采集站原始 API URL）。"""
-        ranked = self._ranked_sources(owner, allow_adult=allow_adult)
+        ranked = self._ranked_sources(owner, allow_adult=allow_adult, dedupe=True)
         return [
             {
                 'id': 'c:' + s['id'],
@@ -440,8 +513,10 @@ class Catalog:
         ]
 
     def list_categories(self, sid, owner=0, allow_adult=False):
-        """获取指定资源节点自带的默认分类列表，并按 18+ 开关进行过滤。"""
+        """获取指定资源节点自带的默认分类列表，并按 18+ 开关进行过滤与自动学习。"""
         source = self._resolve_playable_source(sid, owner)
+        if not allow_adult and is_adult_source(source):
+            return {'source': {'id': 'c:' + source['id'], 'name': source['name']}, 'categories': []}
         raw_key = f"catraw:{source['id']}"
         cats = self._cache_get(raw_key)
         if cats is None:
@@ -477,6 +552,12 @@ class Catalog:
                     cats.append({'id': tid, 'name': tname, 'pid': '0'})
             if cats:
                 self._cache_set(raw_key, cats, ttl=1800)
+                adult_cnt = sum(1 for c in cats if is_adult_category(c.get('name')))
+                if len(cats) >= 3 and (adult_cnt / len(cats)) >= 0.35 and not source.get('is_adult'):
+                    self._mark_source_adult(source['id'])
+                    source['is_adult'] = 1
+        if not allow_adult and is_adult_source(source):
+            return {'source': {'id': 'c:' + source['id'], 'name': source['name']}, 'categories': []}
         filtered = cats if allow_adult else [c for c in cats if not is_adult_category(c.get('name'))]
         return {
             'source': {'id': 'c:' + source['id'], 'name': source['name']},
@@ -496,6 +577,11 @@ class Catalog:
         if page < 1 or page > 500:
             raise ValueError('页码超出范围')
         allow_adult = bool(allow_adult)
+        if not allow_adult and is_adult_source(source):
+            return {
+                'items': [], 'page': page, 'pagecount': 1, 'total': 0, 'hasMore': False,
+                'source': {'id': 'c:' + source['id'], 'name': source['name']}, 'typeId': type_id,
+            }
         cache_key = f"list:{source['id']}:{type_id}:{page}:{int(allow_adult)}"
         cached = self._cache_get(cache_key)
         if cached is not None:
@@ -511,15 +597,24 @@ class Catalog:
             self._observed(source['id'], False, 4000)
             raise
         raw_list = data.get('list') if isinstance(data.get('list'), list) else []
-        items = []
-        for r in raw_list[:100]:
-            if not isinstance(r, dict) or r.get('vod_id') is None or not r.get('vod_name'):
-                continue
-            item = self._item(r, source['id'])
-            if not allow_adult and is_adult_item(item):
-                continue
-            item['routes'] = [{'srcId': item['srcId'], 'id': item['id']}]
-            items.append(item)
+        parsed_all = [
+            self._item(r, source['id'])
+            for r in raw_list[:100]
+            if isinstance(r, dict) and r.get('vod_id') is not None and r.get('vod_name')
+        ]
+        adult_hits = sum(1 for x in parsed_all if is_adult_item(x))
+        if len(parsed_all) >= 5 and (adult_hits / len(parsed_all)) >= 0.5 and not source.get('is_adult'):
+            self._mark_source_adult(source['id'])
+            source['is_adult'] = 1
+        if not allow_adult and is_adult_source(source):
+            items = []
+        else:
+            items = []
+            for item in parsed_all:
+                if not allow_adult and is_adult_item(item):
+                    continue
+                item['routes'] = [{'srcId': item['srcId'], 'id': item['id']}]
+                items.append(item)
         try:
             pagecount = max(1, int(data.get('pagecount') or 1))
         except (TypeError, ValueError):
@@ -541,9 +636,76 @@ class Catalog:
             self._cache_set(cache_key, result, ttl=120)
         return result
 
+    @staticmethod
+    def _aggregate_home(items, rank):
+        """跨节点聚合全网热门片单：多站共推高热影片优先，单站影片跨节点轮询交错并合并路线。"""
+        groups = {}
+        order = 0
+        for item in items:
+            tkey = normalize_title(item.get('name')) or f"{item.get('srcId')}:{item.get('id')}"
+            route = {'srcId': item['srcId'], 'id': item['id']}
+            src_rank = rank.get(item['srcId'], 99)
+            has_pic = 1 if item.get('pic') else 0
+            has_rem = 1 if item.get('remark') else 0
+            score = (has_pic, has_rem, -src_rank)
+            g = groups.get(tkey)
+            if not g:
+                entry = dict(item)
+                entry['routes'] = [route]
+                groups[tkey] = {'entry': entry, 'score': score, 'srcs': {item['srcId']}, 'first_pos': order}
+            else:
+                if not any(r['srcId'] == route['srcId'] and r['id'] == route['id'] for r in g['entry']['routes']):
+                    g['entry']['routes'].append(route)
+                g['srcs'].add(item['srcId'])
+                if score > g['score']:
+                    routes = g['entry']['routes']
+                    entry = dict(item)
+                    entry['routes'] = routes
+                    g['entry'] = entry
+                    g['score'] = score
+            order += 1
+
+        hot_multi = []
+        buckets = {}
+        for g in groups.values():
+            entry = g['entry']
+            src_cnt = len(g['srcs'])
+            yr = str(entry.get('year') or '')
+            recent_yr = 1 if yr[:4].isdigit() and int(yr[:4]) >= 2024 else 0
+            pic_flag = 1 if entry.get('pic') else 0
+            if src_cnt >= 2:
+                hot_multi.append(((-src_cnt, -recent_yr, -pic_flag, g['first_pos']), entry))
+            else:
+                buckets.setdefault(entry['srcId'], []).append(((-pic_flag, -recent_yr, g['first_pos']), entry))
+
+        hot_multi.sort(key=lambda x: x[0])
+        out = [x[1] for x in hot_multi]
+
+        # 单站余下片单按各节点品质顺序依次轮询各取 1 部，保证首页热门均匀覆盖多个节点
+        ordered_src_ids = sorted(buckets.keys(), key=lambda sid: rank.get(sid, 99))
+        queues = {}
+        for sid in ordered_src_ids:
+            buckets[sid].sort(key=lambda x: x[0])
+            queues[sid] = [x[1] for x in buckets[sid]]
+        idx = 0
+        while len(out) < 30:
+            progressed = False
+            for sid in ordered_src_ids:
+                q = queues[sid]
+                if idx < len(q):
+                    out.append(q[idx])
+                    progressed = True
+                    if len(out) >= 30:
+                        break
+            if not progressed:
+                break
+            idx += 1
+        return out[:30]
+
     def search(self, query, owner=0, allow_adult=False):
         query = str(query or '').strip()[:80]
         allow_adult = bool(allow_adult)
+        is_home = not query
         key = f"search:{int(allow_adult)}:{query.casefold()}"
         with self.lock:
             cached = self.cache.get(key)
@@ -561,7 +723,7 @@ class Catalog:
         with _ACTIVITY_LOCK: _FOREGROUND += 1
         try:
             deadline = time.monotonic() + 8
-            eligible = self._eligible(owner, allow_adult=allow_adult)
+            eligible = self._eligible(owner, allow_adult=allow_adult, limit=6 if is_home else 8)
             sources = iter(eligible); inflight = {}; items = []; errors = 0
             # Per-query workers are bounded by 8 admitted queries and only submit 3 at a time.
             pool = futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix='catalog-query')
@@ -571,11 +733,17 @@ class Catalog:
                     rows = self._api(source, {'ac': 'detail', **({'wd': query} if query else {'pg': '1'})}, timeout=min(4, max(.1, deadline-time.monotonic())))
                     self._observed(source['id'], True, (time.monotonic()-start)*1000)
                     parsed = [self._item(r, source['id']) for r in rows if isinstance(r, dict) and r.get('vod_id') is not None and r.get('vod_name')]
+                    adult_hits = sum(1 for x in parsed if is_adult_item(x))
+                    if len(parsed) >= 5 and (adult_hits / len(parsed)) >= 0.5 and not source.get('is_adult'):
+                        self._mark_source_adult(source['id'])
+                        if not allow_adult:
+                            return []
                     return parsed if allow_adult else [x for x in parsed if not is_adult_item(x)]
                 except Exception:
                     self._observed(source['id'], False, 4000); return None
             def submit():
-                if time.monotonic() >= deadline or len(items) >= 24: return
+                if time.monotonic() >= deadline: return
+                if not is_home and len(items) >= 24: return
                 source = next(sources, None)
                 if source: inflight[pool.submit(one, source)] = source
             for _ in range(3): submit()
@@ -593,7 +761,8 @@ class Catalog:
             # Stable quality order, independent of which request happened to finish first.
             rank = {'c:'+s['id']: i for i, s in enumerate(eligible)}
             items.sort(key=lambda x: rank.get(x['srcId'], 99))
-            result = {'items': merge_items(items), 'partial': bool(inflight or errors), 'managed': True}
+            final_items = self._aggregate_home(items, rank) if is_home else merge_items(items)
+            result = {'items': final_items, 'partial': bool(inflight or errors), 'managed': True, **({'aggregated': True} if is_home else {})}
             encoded = json.dumps(result, ensure_ascii=False)
             # 仅缓存非空结果，避免上游短暂抖动返回空数组后锁死 120 秒空首页
             if result['items']:

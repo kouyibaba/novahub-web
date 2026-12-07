@@ -1,7 +1,7 @@
 /* ZY Player Web — 核心逻辑（Obsidian Cinema & Warm Amber 矢量设计版） */
 "use strict";
 
-const WEB_VERSION = "v2.6.2";
+const WEB_VERSION = "v2.6.3";
 
 /* ============ 本地存储（复用 APK 存储键，本地解锁 VIP/God） ============ */
 const K = {
@@ -161,6 +161,7 @@ window._imgPh = (el, iconName, cls) => {
 let sources = get(K.SOURCE, []);
 const ADULT_STORE_KEY = "nh_allow_adult";
 const HOME_SOURCE_KEY = "nh_home_source";
+const HOME_SOURCE_ORDER_KEY = "nh_home_source_order";
 /** 读取当前设备本地的 18+ 内容显示开关（默认关闭，不参与云端同步）。 */
 function isAdultAllowed() {
   try { return localStorage.getItem(ADULT_STORE_KEY) === "1"; } catch { return false; }
@@ -177,6 +178,8 @@ function clearVodClientCaches() {
     _homeVodCache.inflight = null;
   }
   if (typeof _homeState !== "undefined") {
+    _homeState.sources = [];
+    _homeState.rawSources = [];
     _homeState.sourcesLoadedAt = 0;
     _homeState.categories.clear();
     _homeState.listCache.clear();
@@ -2068,6 +2071,7 @@ const _homeState = (() => {
   try { savedSource = localStorage.getItem(HOME_SOURCE_KEY) || ""; } catch {}
   return {
     sources: [],
+    rawSources: [],
     sourcesLoadedAt: 0,
     sourcesInflight: null,
     selectedSource: savedSource,
@@ -2099,9 +2103,33 @@ const _homeVodCache = (() => {
   } catch {}
   return { items: [], ts: 0, key: "", inflight: null };
 })();
+function loadSourceOrder() {
+  try {
+    const raw = localStorage.getItem(HOME_SOURCE_ORDER_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch { return []; }
+}
+function saveSourceOrder(ids) {
+  try {
+    if (!ids || !ids.length) localStorage.removeItem(HOME_SOURCE_ORDER_KEY);
+    else localStorage.setItem(HOME_SOURCE_ORDER_KEY, JSON.stringify(ids.map(String)));
+  } catch {}
+}
+function applySourceOrder(list) {
+  const order = loadSourceOrder();
+  if (!order.length) return list.slice();
+  const rank = new Map(order.map((id, i) => [id, i]));
+  return list.slice().sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : 9999;
+    const rb = rank.has(b.id) ? rank.get(b.id) : 9999;
+    if (ra !== rb) return ra - rb;
+    return list.indexOf(a) - list.indexOf(b);
+  });
+}
 function saveHomeVodCache(items, key) {
   if (!Array.isArray(items) || !items.length) return;
-  _homeVodCache.items = items.slice(0, 24);
+  _homeVodCache.items = items.slice(0, 30);
   _homeVodCache.ts = Date.now();
   _homeVodCache.key = key;
   try {
@@ -2112,7 +2140,7 @@ function fetchHomeVod(force = false) {
   const key = homeCacheKey("", "");
   if (!force && _homeVodCache.inflight && _homeVodCache.inflightKey === key) return _homeVodCache.inflight;
   const p = nhApi("/api/vod/home?adult=" + adultQueryParam()).then((d) => {
-    const items = Array.isArray(d?.items) ? d.items.slice(0, 24) : [];
+    const items = Array.isArray(d?.items) ? d.items.slice(0, 30) : [];
     if (items.length) saveHomeVodCache(items, key);
     return items;
   }).finally(() => {
@@ -2127,13 +2155,17 @@ function fetchHomeVod(force = false) {
 }
 function fetchHomeSources(force = false) {
   const fresh = !force && _homeState.sources.length && (Date.now() - _homeState.sourcesLoadedAt < HOME_CACHE_TTL);
-  if (fresh) return Promise.resolve(_homeState.sources);
+  if (fresh) {
+    _homeState.sources = applySourceOrder(_homeState.rawSources.length ? _homeState.rawSources : _homeState.sources);
+    return Promise.resolve(_homeState.sources);
+  }
   if (!force && _homeState.sourcesInflight) return _homeState.sourcesInflight;
   const p = nhApi("/api/vod/sources?adult=" + adultQueryParam()).then((d) => {
-    const list = Array.isArray(d?.items) ? d.items : [];
-    _homeState.sources = list;
+    const rawList = Array.isArray(d?.items) ? d.items : [];
+    _homeState.rawSources = rawList;
+    _homeState.sources = applySourceOrder(rawList);
     _homeState.sourcesLoadedAt = Date.now();
-    return list;
+    return _homeState.sources;
   }).finally(() => {
     if (_homeState.sourcesInflight === p) _homeState.sourcesInflight = null;
   });
@@ -2190,7 +2222,7 @@ function renderHome() {
     ${rows.length?`<div class="section-title" style="justify-content:space-between"><span>${ico('clock')} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="grid" id="histGrid"></div>`:''}
     ${renderAdSlotHtml('home')}
     ${likes.length?`<div class="section-title">${ico('heart')} 我的片单</div><div class="grid" id="likeGrid"></div>`:''}
-    <div class="section-title" style="justify-content:space-between"><span id="homeSectionLabel">${ico('film')} ${_homeState.selectedSource ? '资源片库' : '最近更新'}</span><button class="btn ghost" id="refreshHomeVod" type="button" style="padding:3px 9px;font-size:11.5px">刷新</button></div>
+    <div class="section-title" style="justify-content:space-between"><span id="homeSectionLabel">${ico('film')} ${_homeState.selectedSource ? '资源片库' : '全网热门'}</span><div style="display:flex;align-items:center;gap:6px"><button class="btn ghost" id="sortHomeSourcesBtn" type="button" style="padding:3px 9px;font-size:11.5px">${ico('sort')} 排序</button><button class="btn ghost" id="refreshHomeVod" type="button" style="padding:3px 9px;font-size:11.5px">刷新</button></div></div>
     <div class="vod-source-bar" id="homeSourceBar"></div>
     <div class="vod-cat-bar ${_homeState.selectedSource ? '' : 'hidden'}" id="homeCatBar"></div>
     <div class="grid" id="homeGrid">${hasCached ? '' : renderSkeletonHtml('grid', 12, true)}</div>
@@ -2208,7 +2240,7 @@ function renderHome() {
     const lbl = $('#homeSectionLabel');
     if (!lbl) return;
     if (!_homeState.selectedSource) {
-      lbl.innerHTML = `${ico('film')} 最近更新`;
+      lbl.innerHTML = `${ico('film')} 全网热门`;
       return;
     }
     const found = _homeState.sources.find((s) => s.id === _homeState.selectedSource);
@@ -2236,7 +2268,7 @@ function renderHome() {
     if (!bar) return;
     const srcList = _homeState.sources;
     const chips = [
-      `<button class="m-chip ${!_homeState.selectedSource ? 'active' : ''}" data-src="" type="button">全部优选</button>`,
+      `<button class="m-chip ${!_homeState.selectedSource ? 'active' : ''}" data-src="" type="button">全部热门</button>`,
       ...srcList.map((s) => `<button class="m-chip ${_homeState.selectedSource === s.id ? 'active' : ''}" data-src="${esc(s.id)}" type="button">${esc(s.name)}</button>`),
     ];
     bar.innerHTML = chips.join('');
@@ -2424,6 +2456,73 @@ function renderHome() {
     _homeState.items = cachedItems;
     paintGrid($('#homeGrid'), cachedItems);
   }
+  const openSourceSortModal = async () => {
+    let list = _homeState.sources.slice();
+    if (!list.length) {
+      try { list = (await fetchHomeSources(false)).slice(); } catch {}
+    }
+    if (!list.length) {
+      toast('正在加载资源节点，请稍后再试');
+      return;
+    }
+    let draft = list.slice();
+    let resetDefault = false;
+    const renderDraft = () => {
+      const box = $('#srcSortList');
+      if (!box) return;
+      box.innerHTML = draft.map((s, idx) => `
+        <div class="src-sort-item">
+          <span class="src-sort-idx">${idx + 1}</span>
+          <span class="src-sort-name">${esc(s.name)}</span>
+          <div class="src-sort-actions">
+            <button class="btn ghost" data-act="top" data-i="${idx}" type="button" ${idx === 0 ? 'disabled' : ''}>置顶</button>
+            <button class="btn ghost" data-act="up" data-i="${idx}" type="button" ${idx === 0 ? 'disabled' : ''}>↑</button>
+            <button class="btn ghost" data-act="down" data-i="${idx}" type="button" ${idx === draft.length - 1 ? 'disabled' : ''}>↓</button>
+          </div>
+        </div>`).join('');
+      box.querySelectorAll('[data-act]').forEach((btn) => {
+        btn.onclick = () => {
+          const idx = Number(btn.dataset.i);
+          const act = btn.dataset.act;
+          if (!Number.isInteger(idx) || idx < 0 || idx >= draft.length) return;
+          resetDefault = false;
+          const [picked] = draft.splice(idx, 1);
+          if (act === 'top') draft.unshift(picked);
+          else if (act === 'up') draft.splice(Math.max(0, idx - 1), 0, picked);
+          else if (act === 'down') draft.splice(Math.min(draft.length, idx + 1), 0, picked);
+          renderDraft();
+        };
+      });
+    };
+    const p = modal(
+      '资源节点排序',
+      `<div class="src-sort-head">
+        <span class="hint" style="margin:0">调整上方片源胶囊排列顺序（本机保存）</span>
+        <button class="btn ghost" id="srcSortResetBtn" type="button" style="padding:3px 9px;font-size:11.5px">恢复默认</button>
+      </div>
+      <div class="src-sort-list" id="srcSortList"></div>`
+    );
+    renderDraft();
+    $('#srcSortResetBtn')?.addEventListener('click', () => {
+      draft = (_homeState.rawSources.length ? _homeState.rawSources : list).slice();
+      resetDefault = true;
+      renderDraft();
+      toast('已恢复默认推荐排序，点击确定后保存');
+    });
+    const ok = await p;
+    if (!ok) return;
+    if (resetDefault) {
+      saveSourceOrder([]);
+      _homeState.sources = (_homeState.rawSources.length ? _homeState.rawSources : draft).slice();
+    } else {
+      saveSourceOrder(draft.map((s) => s.id));
+      _homeState.sources = applySourceOrder(_homeState.rawSources.length ? _homeState.rawSources : draft);
+    }
+    if (mine === viewRequest) renderSourceBar();
+    toast('节点排序已更新');
+  };
+
+  $('#sortHomeSourcesBtn')?.addEventListener('click', openSourceSortModal);
   $('#refreshHomeVod')?.addEventListener('click', () => loadAll(true));
   $('#homeLoadMoreBtn')?.addEventListener('click', loadMore);
 
