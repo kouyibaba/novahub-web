@@ -1,7 +1,7 @@
 /* ZY Player Web — 核心逻辑（Obsidian Cinema & Warm Amber 矢量设计版） */
 "use strict";
 
-const WEB_VERSION = "v2.6.1";
+const WEB_VERSION = "v2.6.2";
 
 /* ============ 本地存储（复用 APK 存储键，本地解锁 VIP/God） ============ */
 const K = {
@@ -159,7 +159,39 @@ window._imgPh = (el, iconName, cls) => {
 /* ============ 内置默认源（MacCMS 格式，20 个内置源） ============ */
 // Retained only for authenticated private-source migration; browsing uses managed APIs.
 let sources = get(K.SOURCE, []);
-const vodClient = NovaVod.create(q => nhApi('/api/vod/search?q=' + encodeURIComponent(q)));
+const ADULT_STORE_KEY = "nh_allow_adult";
+const HOME_SOURCE_KEY = "nh_home_source";
+/** 读取当前设备本地的 18+ 内容显示开关（默认关闭，不参与云端同步）。 */
+function isAdultAllowed() {
+  try { return localStorage.getItem(ADULT_STORE_KEY) === "1"; } catch { return false; }
+}
+function adultQueryParam() {
+  return isAdultAllowed() ? "1" : "0";
+}
+function clearVodClientCaches() {
+  try { sessionStorage.removeItem("nh_home_vod_cache"); } catch {}
+  if (typeof _homeVodCache !== "undefined") {
+    _homeVodCache.items = [];
+    _homeVodCache.ts = 0;
+    _homeVodCache.key = "";
+    _homeVodCache.inflight = null;
+  }
+  if (typeof _homeState !== "undefined") {
+    _homeState.sourcesLoadedAt = 0;
+    _homeState.categories.clear();
+    _homeState.listCache.clear();
+    _homeState.items = [];
+    _homeState.page = 1;
+    _homeState.pagecount = 1;
+    _homeState.hasMore = false;
+  }
+  if (typeof _searchCache !== "undefined") _searchCache.clear();
+}
+function setAdultAllowed(enabled) {
+  try { localStorage.setItem(ADULT_STORE_KEY, enabled ? "1" : "0"); } catch {}
+  clearVodClientCaches();
+}
+const vodClient = NovaVod.create(q => nhApi('/api/vod/search?q=' + encodeURIComponent(q) + '&adult=' + adultQueryParam()));
 let viewRequest = 0;
 const historyBlocked = new Set();
 function historyState() {
@@ -2029,37 +2061,118 @@ async function openPlaylistImportModal() {
   }
 }
 
-/* ============ 影视首页（5 分钟本地缓存复用 + 后台静默更新） ============ */
+/* ============ 影视首页（先选资源节点 -> 再展示节点默认分类，5 分钟本地缓存复用） ============ */
 const HOME_CACHE_TTL = 5 * 60 * 1000;
+const _homeState = (() => {
+  let savedSource = "";
+  try { savedSource = localStorage.getItem(HOME_SOURCE_KEY) || ""; } catch {}
+  return {
+    sources: [],
+    sourcesLoadedAt: 0,
+    sourcesInflight: null,
+    selectedSource: savedSource,
+    selectedCat: "",
+    categories: new Map(),
+    listCache: new Map(),
+    items: [],
+    page: 1,
+    pagecount: 1,
+    hasMore: false,
+    reqId: 0,
+    loadingMore: false,
+  };
+})();
+function homeCacheKey(srcId = _homeState.selectedSource, catId = _homeState.selectedCat) {
+  return `${srcId || "all"}::${srcId ? (catId || "") : ""}::${adultQueryParam()}`;
+}
+function saveSelectedHomeSource(srcId) {
+  _homeState.selectedSource = srcId || "";
+  try { localStorage.setItem(HOME_SOURCE_KEY, _homeState.selectedSource); } catch {}
+}
 const _homeVodCache = (() => {
   try {
     const raw = sessionStorage.getItem("nh_home_vod_cache");
     const parsed = raw ? JSON.parse(raw) : null;
     if (parsed && Array.isArray(parsed.items) && parsed.items.length) {
-      return { items: parsed.items, ts: Number(parsed.ts) || 0, inflight: null };
+      return { items: parsed.items, ts: Number(parsed.ts) || 0, key: String(parsed.key || ""), inflight: null };
     }
   } catch {}
-  return { items: [], ts: 0, inflight: null };
+  return { items: [], ts: 0, key: "", inflight: null };
 })();
-function saveHomeVodCache(items) {
+function saveHomeVodCache(items, key) {
   if (!Array.isArray(items) || !items.length) return;
   _homeVodCache.items = items.slice(0, 24);
   _homeVodCache.ts = Date.now();
+  _homeVodCache.key = key;
   try {
-    sessionStorage.setItem("nh_home_vod_cache", JSON.stringify({ items: _homeVodCache.items, ts: _homeVodCache.ts }));
+    sessionStorage.setItem("nh_home_vod_cache", JSON.stringify({ items: _homeVodCache.items, ts: _homeVodCache.ts, key }));
   } catch {}
 }
 function fetchHomeVod(force = false) {
-  if (!force && _homeVodCache.inflight) return _homeVodCache.inflight;
-  const p = nhApi("/api/vod/home").then((d) => {
+  const key = homeCacheKey("", "");
+  if (!force && _homeVodCache.inflight && _homeVodCache.inflightKey === key) return _homeVodCache.inflight;
+  const p = nhApi("/api/vod/home?adult=" + adultQueryParam()).then((d) => {
     const items = Array.isArray(d?.items) ? d.items.slice(0, 24) : [];
-    if (items.length) saveHomeVodCache(items);
+    if (items.length) saveHomeVodCache(items, key);
     return items;
   }).finally(() => {
-    if (_homeVodCache.inflight === p) _homeVodCache.inflight = null;
+    if (_homeVodCache.inflight === p) {
+      _homeVodCache.inflight = null;
+      _homeVodCache.inflightKey = "";
+    }
   });
   _homeVodCache.inflight = p;
+  _homeVodCache.inflightKey = key;
   return p;
+}
+function fetchHomeSources(force = false) {
+  const fresh = !force && _homeState.sources.length && (Date.now() - _homeState.sourcesLoadedAt < HOME_CACHE_TTL);
+  if (fresh) return Promise.resolve(_homeState.sources);
+  if (!force && _homeState.sourcesInflight) return _homeState.sourcesInflight;
+  const p = nhApi("/api/vod/sources?adult=" + adultQueryParam()).then((d) => {
+    const list = Array.isArray(d?.items) ? d.items : [];
+    _homeState.sources = list;
+    _homeState.sourcesLoadedAt = Date.now();
+    return list;
+  }).finally(() => {
+    if (_homeState.sourcesInflight === p) _homeState.sourcesInflight = null;
+  });
+  _homeState.sourcesInflight = p;
+  return p;
+}
+function fetchSourceCategories(srcId, force = false) {
+  const cacheKey = `${srcId}::${adultQueryParam()}`;
+  const cached = _homeState.categories.get(cacheKey);
+  if (!force && cached && Date.now() - cached.ts < 30 * 60 * 1000) {
+    return Promise.resolve(cached.items);
+  }
+  return nhApi(`/api/vod/categories?source=${encodeURIComponent(srcId)}&adult=${adultQueryParam()}`).then((d) => {
+    const cats = Array.isArray(d?.categories) ? d.categories : [];
+    _homeState.categories.set(cacheKey, { items: cats, ts: Date.now() });
+    return cats;
+  });
+}
+function fetchSourceVideos(srcId, catId = "", page = 1, force = false) {
+  const cacheKey = `${srcId}::${catId}::${page}::${adultQueryParam()}`;
+  const cached = _homeState.listCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.ts < 120 * 1000) {
+    return Promise.resolve(cached.data);
+  }
+  const url = `/api/vod/list?source=${encodeURIComponent(srcId)}&t=${encodeURIComponent(catId || "")}&pg=${page}&adult=${adultQueryParam()}`;
+  return nhApi(url).then((d) => {
+    const data = {
+      items: Array.isArray(d?.items) ? d.items : [],
+      page: Number(d?.page) || page,
+      pagecount: Math.max(1, Number(d?.pagecount) || 1),
+      hasMore: !!d?.hasMore,
+    };
+    if (data.items.length || data.page === 1) {
+      if (_homeState.listCache.size >= 40) _homeState.listCache.delete(_homeState.listCache.keys().next().value);
+      _homeState.listCache.set(cacheKey, { ts: Date.now(), data });
+    }
+    if (page === 1 && data.items.length) saveHomeVodCache(data.items, homeCacheKey(srcId, catId));
+    return data;
+  });
 }
 
 function renderHome() {
@@ -2067,7 +2180,9 @@ function renderHome() {
   vodClient.cancel();
   const likes=get(K.LIKE,[]);
   const rows=NovaHistory.merge({},historyState()).history.filter(x=>x.srcId && !String(x.id).startsWith('ep-'));
-  const cachedItems = _homeVodCache.items;
+  const curKey = homeCacheKey();
+  const canUseSessionCache = _homeVodCache.items.length > 0 && _homeVodCache.key === curKey;
+  const cachedItems = canUseSessionCache ? _homeVodCache.items : [];
   const hasCached = cachedItems.length > 0;
   $('#view').innerHTML=`
     ${typeof renderTrialBannerHtml === "function" ? renderTrialBannerHtml() : ""}
@@ -2075,8 +2190,11 @@ function renderHome() {
     ${rows.length?`<div class="section-title" style="justify-content:space-between"><span>${ico('clock')} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="grid" id="histGrid"></div>`:''}
     ${renderAdSlotHtml('home')}
     ${likes.length?`<div class="section-title">${ico('heart')} 我的片单</div><div class="grid" id="likeGrid"></div>`:''}
-    <div class="section-title" style="justify-content:space-between"><span>${ico('film')} 最近更新</span><button class="btn ghost" id="refreshHomeVod" type="button" style="padding:3px 9px;font-size:11.5px">刷新</button></div>
-    <div class="grid" id="homeGrid">${hasCached ? '' : renderSkeletonHtml('grid', 12, true)}</div>`;
+    <div class="section-title" style="justify-content:space-between"><span id="homeSectionLabel">${ico('film')} ${_homeState.selectedSource ? '资源片库' : '最近更新'}</span><button class="btn ghost" id="refreshHomeVod" type="button" style="padding:3px 9px;font-size:11.5px">刷新</button></div>
+    <div class="vod-source-bar" id="homeSourceBar"></div>
+    <div class="vod-cat-bar ${_homeState.selectedSource ? '' : 'hidden'}" id="homeCatBar"></div>
+    <div class="grid" id="homeGrid">${hasCached ? '' : renderSkeletonHtml('grid', 12, true)}</div>
+    <div class="home-more-wrap hidden" id="homeMoreWrap"><button class="btn ghost" id="homeLoadMoreBtn" type="button">加载更多</button></div>`;
   if (typeof bindAdminBanners === "function") bindAdminBanners($('#view'));
   if(rows.length) {
     paintGrid($('#histGrid'),rows.slice(0,12).map(x=>({...x,_fromHistory:true,remark:getProgress(NovaHistory.key(x))?`第${getProgress(NovaHistory.key(x)).idx+1}集 ${fmt(getProgress(NovaHistory.key(x)).time)}`:x.remark})));
@@ -2085,41 +2203,240 @@ function renderHome() {
   }
   if(likes.length)paintGrid($('#likeGrid'),likes.slice(0,12));
   bindAdSlots($('#view'));
-  if (hasCached && $('#homeGrid')) {
-    paintGrid($('#homeGrid'), cachedItems);
-  }
-  const loadHome = (force = false) => {
+
+  const syncSectionLabel = () => {
+    const lbl = $('#homeSectionLabel');
+    if (!lbl) return;
+    if (!_homeState.selectedSource) {
+      lbl.innerHTML = `${ico('film')} 最近更新`;
+      return;
+    }
+    const found = _homeState.sources.find((s) => s.id === _homeState.selectedSource);
+    const catList = _homeState.categories.get(`${_homeState.selectedSource}::${adultQueryParam()}`)?.items || [];
+    const cat = _homeState.selectedCat ? catList.find((c) => c.id === _homeState.selectedCat) : null;
+    const suffix = cat ? ` · ${esc(cat.name)}` : "";
+    lbl.innerHTML = `${ico('film')} ${esc(found ? found.name : '资源片库')}${suffix}`;
+  };
+
+  const syncMoreButton = () => {
+    const wrap = $('#homeMoreWrap');
+    const btn = $('#homeLoadMoreBtn');
+    if (!wrap || !btn) return;
+    if (!_homeState.selectedSource || !_homeState.hasMore) {
+      wrap.classList.add('hidden');
+      return;
+    }
+    wrap.classList.remove('hidden');
+    btn.disabled = _homeState.loadingMore;
+    btn.textContent = _homeState.loadingMore ? '正在加载更多…' : `加载更多（第 ${_homeState.page} / ${_homeState.pagecount} 页）`;
+  };
+
+  const renderSourceBar = () => {
+    const bar = $('#homeSourceBar');
+    if (!bar) return;
+    const srcList = _homeState.sources;
+    const chips = [
+      `<button class="m-chip ${!_homeState.selectedSource ? 'active' : ''}" data-src="" type="button">全部优选</button>`,
+      ...srcList.map((s) => `<button class="m-chip ${_homeState.selectedSource === s.id ? 'active' : ''}" data-src="${esc(s.id)}" type="button">${esc(s.name)}</button>`),
+    ];
+    bar.innerHTML = chips.join('');
+    bar.querySelectorAll('.m-chip').forEach((btn) => {
+      btn.onclick = () => {
+        const nextSrc = btn.dataset.src || '';
+        if (nextSrc === _homeState.selectedSource) return;
+        saveSelectedHomeSource(nextSrc);
+        _homeState.selectedCat = '';
+        _homeState.items = [];
+        _homeState.page = 1;
+        _homeState.hasMore = false;
+        renderSourceBar();
+        renderCatBar(false);
+        syncSectionLabel();
+        syncMoreButton();
+        if ($('#homeGrid')) $('#homeGrid').innerHTML = renderSkeletonHtml('grid', 12, true);
+        loadViewData(false);
+      };
+    });
+    const activeChip = bar.querySelector('.m-chip.active');
+    if (activeChip && _homeState.selectedSource) {
+      try { activeChip.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch {}
+    }
+  };
+
+  const renderCatBar = (loading = false) => {
+    const bar = $('#homeCatBar');
+    if (!bar) return;
+    if (!_homeState.selectedSource) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    const cachedCats = _homeState.categories.get(`${_homeState.selectedSource}::${adultQueryParam()}`)?.items || null;
+    if (cachedCats && _homeState.selectedCat && !cachedCats.some((c) => c.id === _homeState.selectedCat)) {
+      _homeState.selectedCat = '';
+    }
+    const chips = [
+      `<button class="m-chip ${!_homeState.selectedCat ? 'active' : ''}" data-cat="" type="button">全部最新</button>`,
+      ...(cachedCats ? cachedCats.map((c) => `<button class="m-chip ${_homeState.selectedCat === c.id ? 'active' : ''}" data-cat="${esc(c.id)}" type="button">${esc(c.name)}</button>`) : []),
+      ...(loading && !cachedCats ? ['<span class="home-cat-tip">正在读取该节点默认分类…</span>'] : []),
+    ];
+    bar.innerHTML = chips.join('');
+    bar.querySelectorAll('.m-chip').forEach((btn) => {
+      btn.onclick = () => {
+        const nextCat = btn.dataset.cat || '';
+        if (nextCat === _homeState.selectedCat) return;
+        _homeState.selectedCat = nextCat;
+        _homeState.items = [];
+        _homeState.page = 1;
+        _homeState.hasMore = false;
+        renderCatBar(false);
+        syncSectionLabel();
+        syncMoreButton();
+        if ($('#homeGrid')) $('#homeGrid').innerHTML = renderSkeletonHtml('grid', 12, true);
+        loadViewData(false);
+      };
+    });
+  };
+
+  const showHomeError = (msg, forceRetry = true) => {
+    const grid = $('#homeGrid');
+    if (!grid) return;
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${esc(msg)}<br><button class="btn ghost" id="retryHomeBtn" style="margin-top:10px" type="button">重新加载</button></div>`;
+    $('#retryHomeBtn')?.addEventListener('click', () => {
+      if ($('#homeGrid')) $('#homeGrid').innerHTML = renderSkeletonHtml('grid', 12, true);
+      loadAll(forceRetry);
+    });
+  };
+
+  const loadViewData = (force = false) => {
     if (typeof isAccessGateEnabled === "function" && isAccessGateEnabled() && !hasActiveAccess()) return;
+    const reqId = ++_homeState.reqId;
+    const targetSrc = _homeState.selectedSource;
+    const targetCat = _homeState.selectedCat;
     const btn = $('#refreshHomeVod');
     if (btn && force) { btn.disabled = true; btn.textContent = '刷新中…'; }
-    fetchHomeVod(force).then((items) => {
-      if (mine !== viewRequest || !$('#homeGrid')) return;
-      if (items.length) {
-        paintGrid($('#homeGrid'), items);
-      } else if (!_homeVodCache.items.length) {
-        $('#homeGrid').innerHTML = '<div class="empty" style="grid-column:1/-1">暂未加载到推荐影片<br><button class="btn ghost" id="retryHomeBtn" style="margin-top:10px" type="button">点击重试</button></div>';
-        $('#retryHomeBtn')?.addEventListener('click', () => {
-          if ($('#homeGrid')) $('#homeGrid').innerHTML = renderSkeletonHtml('grid', 12, true);
-          loadHome(true);
-        });
+
+    if (!targetSrc) {
+      fetchHomeVod(force).then((items) => {
+        if (mine !== viewRequest || reqId !== _homeState.reqId || !$('#homeGrid')) return;
+        _homeState.items = items;
+        _homeState.hasMore = false;
+        syncMoreButton();
+        if (items.length) {
+          paintGrid($('#homeGrid'), items);
+        } else {
+          showHomeError('暂未加载到推荐影片');
+        }
+      }).catch(() => {
+        if (mine !== viewRequest || reqId !== _homeState.reqId || !$('#homeGrid')) return;
+        if (!_homeState.items.length && !hasCached) showHomeError('网络连接较慢');
+      }).finally(() => {
+        const b = $('#refreshHomeVod');
+        if (b) { b.disabled = false; b.textContent = '刷新'; }
+      });
+      return;
+    }
+
+    // 选定具体资源节点后：同步加载该节点的原生分类（含缓存复用）和第 1 页片单
+    const hasCatCache = _homeState.categories.has(`${targetSrc}::${adultQueryParam()}`);
+    if (!hasCatCache || force) renderCatBar(true);
+    fetchSourceCategories(targetSrc, force).then(() => {
+      if (mine !== viewRequest || _homeState.selectedSource !== targetSrc) return;
+      renderCatBar(false);
+      syncSectionLabel();
+    }).catch(() => {
+      if (mine !== viewRequest || _homeState.selectedSource !== targetSrc) return;
+      renderCatBar(false);
+    });
+
+    fetchSourceVideos(targetSrc, targetCat, 1, force).then((data) => {
+      if (mine !== viewRequest || reqId !== _homeState.reqId || !$('#homeGrid')) return;
+      _homeState.items = data.items;
+      _homeState.page = data.page;
+      _homeState.pagecount = data.pagecount;
+      _homeState.hasMore = data.hasMore;
+      syncMoreButton();
+      if (data.items.length) {
+        paintGrid($('#homeGrid'), data.items);
+      } else {
+        showHomeError('该分类下暂无可显示影片');
       }
     }).catch(() => {
-      if (mine !== viewRequest || !$('#homeGrid')) return;
-      if (!_homeVodCache.items.length) {
-        $('#homeGrid').innerHTML = '<div class="empty" style="grid-column:1/-1">网络连接较慢<br><button class="btn ghost" id="retryHomeBtn" style="margin-top:10px" type="button">重新加载</button></div>';
-        $('#retryHomeBtn')?.addEventListener('click', () => {
-          if ($('#homeGrid')) $('#homeGrid').innerHTML = renderSkeletonHtml('grid', 12, true);
-          loadHome(true);
-        });
-      }
+      if (mine !== viewRequest || reqId !== _homeState.reqId || !$('#homeGrid')) return;
+      _homeState.hasMore = false;
+      syncMoreButton();
+      showHomeError('该资源节点暂时响应较慢，可切换上方其他节点');
     }).finally(() => {
       const b = $('#refreshHomeVod');
       if (b) { b.disabled = false; b.textContent = '刷新'; }
     });
   };
-  $('#refreshHomeVod')?.addEventListener('click', () => loadHome(true));
-  if (!hasCached || Date.now() - _homeVodCache.ts >= HOME_CACHE_TTL) {
-    loadHome(false);
+
+  const loadMore = () => {
+    if (!_homeState.selectedSource || !_homeState.hasMore || _homeState.loadingMore) return;
+    if (typeof isAccessGateEnabled === "function" && isAccessGateEnabled() && !hasActiveAccess()) return;
+    const targetSrc = _homeState.selectedSource;
+    const targetCat = _homeState.selectedCat;
+    const nextPage = _homeState.page + 1;
+    const reqId = _homeState.reqId;
+    _homeState.loadingMore = true;
+    syncMoreButton();
+    fetchSourceVideos(targetSrc, targetCat, nextPage, false).then((data) => {
+      if (mine !== viewRequest || reqId !== _homeState.reqId || !$('#homeGrid')) return;
+      if (data.items.length) {
+        _homeState.items = _homeState.items.concat(data.items);
+        appendGridItems($('#homeGrid'), data.items);
+      }
+      _homeState.page = data.page;
+      _homeState.pagecount = data.pagecount;
+      _homeState.hasMore = data.hasMore && data.items.length > 0;
+    }).catch(() => {
+      toast('加载下一页失败，请稍后重试');
+    }).finally(() => {
+      _homeState.loadingMore = false;
+      if (mine === viewRequest) syncMoreButton();
+    });
+  };
+
+  const loadAll = (force = false) => {
+    if (typeof isAccessGateEnabled === "function" && isAccessGateEnabled() && !hasActiveAccess()) return;
+    fetchHomeSources(force).then((srcList) => {
+      if (mine !== viewRequest) return;
+      // 若之前记忆的节点当前已不在可用列表中（例如被停用或被 18+ 开关隐藏），回退到「全部优选」
+      if (_homeState.selectedSource && !srcList.some((s) => s.id === _homeState.selectedSource)) {
+        saveSelectedHomeSource('');
+        _homeState.selectedCat = '';
+        renderCatBar(false);
+        if ($('#homeGrid')) $('#homeGrid').innerHTML = renderSkeletonHtml('grid', 12, true);
+        loadViewData(true);
+      }
+      renderSourceBar();
+      syncSectionLabel();
+    }).catch(() => {});
+    loadViewData(force);
+  };
+
+  renderSourceBar();
+  renderCatBar(false);
+  syncSectionLabel();
+  if (hasCached && $('#homeGrid')) {
+    _homeState.items = cachedItems;
+    paintGrid($('#homeGrid'), cachedItems);
+  }
+  $('#refreshHomeVod')?.addEventListener('click', () => loadAll(true));
+  $('#homeLoadMoreBtn')?.addEventListener('click', loadMore);
+
+  const shouldRefresh = !hasCached || Date.now() - _homeVodCache.ts >= HOME_CACHE_TTL || (_homeState.selectedSource && !_homeState.categories.has(`${_homeState.selectedSource}::${adultQueryParam()}`));
+  if (shouldRefresh) {
+    loadAll(false);
+  } else if (!_homeState.sources.length || Date.now() - _homeState.sourcesLoadedAt >= HOME_CACHE_TTL) {
+    // 有片单缓存时也静默补全节点胶囊条
+    fetchHomeSources(false).then(() => {
+      if (mine !== viewRequest) return;
+      renderSourceBar();
+      syncSectionLabel();
+    }).catch(() => {});
   }
 }
 function renderHistoryManager(_fromBack=false) {
@@ -2137,17 +2454,30 @@ function renderHistoryManager(_fromBack=false) {
   });
 }
 
-function paintGrid(el, items) {
-  el.innerHTML = items.map((v) => `
+function renderVodCardHtml(v) {
+  return `
     <div class="card" data-pic="${esc(v.pic || "")}" data-name="${esc(v.name)}">
       ${v.pic ? `<img class="poster" loading="lazy" src="${esc(v.pic)}" onerror="_imgPh(this,'film','poster-ph')">` : `<div class="poster-ph">${ico("film")}</div>`}
       <div class="name">${esc(v.name)}</div>
       ${v.remark ? `<span class="tag">${esc(v.remark)}</span>` : ""}
-    </div>`).join("");
+    </div>`;
+}
+function paintGrid(el, items) {
+  el.innerHTML = items.map(renderVodCardHtml).join("");
   el.querySelectorAll(".card").forEach((c, i) => {
     c.onclick = () => openDetail(items[i]);
   });
   applyStagger(el);
+}
+function appendGridItems(el, items) {
+  if (!el || !items || !items.length) return;
+  const startIdx = el.querySelectorAll(".card").length;
+  el.insertAdjacentHTML("beforeend", items.map(renderVodCardHtml).join(""));
+  const cards = el.querySelectorAll(".card");
+  items.forEach((item, offset) => {
+    const card = cards[startIdx + offset];
+    if (card) card.onclick = () => openDetail(item);
+  });
 }
 
 /**
@@ -2649,7 +2979,8 @@ async function retryManagedPlayback(mountToken) {
   const label=P.eps[P.idx]?.name;const time=$('#video').currentTime||getProgress(P.vodKey)?.time||0;
   try {
     if(ctx.ticket){nhApi('/api/vod/feedback','POST',{ticket:ctx.ticket,ok:false}).catch(()=>{});ctx.ticket='';}
-    const result=await nhApi('/api/vod/search?q='+encodeURIComponent(ctx.item.name));
+    const adultQs = (typeof adultQueryParam === 'function' && adultQueryParam() === '1') ? '&adult=1' : '';
+    const result=await nhApi('/api/vod/search?q='+encodeURIComponent(ctx.item.name)+adultQs);
     const candidates=[];
     for(const item of result.items||[])if(NovaVod.compatible(ctx.item,item))candidates.push(...(item.routes||[{srcId:item.srcId,id:item.id}]));
     for(const route of candidates){
@@ -3977,7 +4308,7 @@ function renderMe() {
             <span>${u ? esc(u.username) : "未登录游客"}</span>
             <span class="badge ${badgeCls}">${badgeText}</span>
             ${u && u.is_admin ? `<span class="badge">管理员</span>` : ""}
-            <span class="badge gray" style="font-size:10px;opacity:.85">v2.6.0</span>
+            <span class="badge gray" style="font-size:10px;opacity:.85">${WEB_VERSION}</span>
           </div>
           <div class="hint" style="margin-top:3px">${esc(expText)}</div>
         </div>
@@ -4018,6 +4349,18 @@ function renderMe() {
       <button class="node-refresh" id="btnNodeRefresh" type="button">刷新节点</button>
     </div>
 
+    <div class="section-title">内容偏好</div>
+    <div class="group">
+      <div class="row" id="toggleAdultRow" role="switch" aria-checked="${isAdultAllowed() ? "true" : "false"}">
+        <span class="r-ico">${ico("film")}</span>
+        <div class="r-main">
+          <div class="r-title">显示 18+ 敏感内容</div>
+          <div class="r-sub">${isAdultAllowed() ? "已开启完整分类显示（仅当前设备生效，随时可关）" : "已隐藏成人与伦理等 18+ 分类及影片（仅当前设备生效）"}</div>
+        </div>
+        <span class="nh-toggle ${isAdultAllowed() ? "on" : ""}" aria-hidden="true"></span>
+      </div>
+    </div>
+
     <div class="section-title">数据维护</div>
     <div class="group">
       ${u && u.is_admin ? `<div class="row" id="openAdminConsoleBtn"><span class="r-ico">${ico("crown")}</span><div class="r-main"><div class="r-title">星隅管理后台（管理员免登录）</div><div class="r-sub">管理会员卡密、在线设备与查看历史观看记录</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>` : ""}
@@ -4031,6 +4374,22 @@ function renderMe() {
     <div class="hint">NovaHub · 星隅（网页热更版 ${WEB_VERSION}）— 私人影视放映、黑胶听音与精品小说阅读终端。<br>内置高清影视片库、无损音乐曲库与流式在线小说阅读引擎。</div>`;
 
   $("#openAdminConsoleBtn")?.addEventListener("click", openEmbeddedAdmin);
+  $("#toggleAdultRow")?.addEventListener("click", async () => {
+    if (isAdultAllowed()) {
+      setAdultAllowed(false);
+      renderMe();
+      toast("已关闭并隐藏 18+ 内容");
+      return;
+    }
+    const ok = await modal(
+      "开启 18+ 内容显示",
+      '<div class="hint" style="font-size:13px;line-height:1.7">开启后将展示资源节点自带的成人、伦理等敏感分类与搜索结果，仅保存在当前设备本地（不会云同步）。<br>请确认您已年满 18 周岁。</div>'
+    );
+    if (!ok) return;
+    setAdultAllowed(true);
+    renderMe();
+    toast("已开启 18+ 内容显示");
+  });
   $("#refreshWebHotfix")?.addEventListener("click", () => {
     toast("正在获取最新热更新…");
     location.replace(location.pathname + "?t=" + Date.now());
