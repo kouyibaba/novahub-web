@@ -781,9 +781,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             cat = catalog.current()
             if self.command == 'GET':
                 if is_admin: return self.send_json(cat.status())
-                arg = lambda key: (qs.get(key) or [''])[0]
+                arg = lambda key: ((qs or {}).get(key) or [''])[0]
+                allow_adult = arg('adult').strip().lower() in ('1', 'true', 'yes')
+                if path == '/api/vod/sources':
+                    return self.send_json({'items': cat.public_sources(owner, allow_adult=allow_adult)})
+                if path == '/api/vod/categories':
+                    return self.send_json(cat.list_categories(arg('source'), owner, allow_adult=allow_adult))
+                if path == '/api/vod/list':
+                    try:
+                        pg = int((arg('pg').strip() or '1'))
+                    except ValueError:
+                        raise ValueError('无效页码')
+                    return self.send_json(cat.list_videos(arg('source'), arg('t'), pg, owner, allow_adult=allow_adult))
                 if path in ('/api/vod/search', '/api/vod/home'):
-                    return self.send_json(cat.search(arg('q') if path.endswith('search') else '', owner))
+                    q = arg('q') if path.endswith('search') else ''
+                    return self.send_json(cat.search(q, owner, allow_adult=True) if allow_adult else cat.search(q, owner))
                 if path == '/api/vod/detail':
                     return self.send_json(cat.detail(arg('source'), arg('id'), owner))
             body = self._read_json_body(32768)
@@ -1794,7 +1806,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.handle_message_image_get(p[len("/api/messages/image/"):])
         if p == "/api/sources/live":
             return self.send_json({'items': [], 'managed': True})
-        if p in ('/api/admin/sources', '/api/admin/subscriptions', '/api/vod/home', '/api/vod/search', '/api/vod/detail'):
+        if p in ('/api/admin/sources', '/api/admin/subscriptions', '/api/vod/home', '/api/vod/search', '/api/vod/detail', '/api/vod/sources', '/api/vod/categories', '/api/vod/list'):
             return self.handle_catalog(p, qs)
         if p == "/api/media/ticket":
             user = self._require_active_access()

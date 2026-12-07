@@ -21,6 +21,36 @@ _SLOTS = threading.BoundedSemaphore(24)
 _FOREGROUND = 0
 _ACTIVITY_LOCK = threading.Lock()
 
+# 18+ 分类/片源识别规则：用于分类名与片源名过滤（避免用宽泛词汇误伤正常影视标题）
+ADULT_CATEGORY_RE = re.compile(
+    r'成人|色情|情色|伦理|福利|理论|三级|午夜|写真|里番|无码|有码|人妻|丝袜|偷拍|自拍|'
+    r'主播秀|探花|女优|少妇|巨乳|萝莉|门事件|抖阴|黑料|泄密|调教|乱伦|制服诱惑|老鸭|黑木耳|'
+    r'激情|香艳|18\+|18禁|av资源|(?<![a-z])av(?![a-z])|(?<![a-z])sm(?![a-z])',
+    re.I,
+)
+# 18+ 片名高置信度兜底规则：仅匹配明确成人标识，防止误杀正常影视名称
+ADULT_TITLE_RE = re.compile(
+    r'无码|有码|中文字幕|av女优|成人视频|三级片|色情|丝袜诱惑|人妻|巨乳|偷拍|探花|门事件|'
+    r'黑料|里番|抖阴|乱伦|调教|老鸭|黑木耳|(?<![a-z])(fc2|heyzo|carib|tokyo-?hot|1pondo)(?![a-z])',
+    re.I,
+)
+
+
+def is_adult_category(name):
+    """判断分类名或资源节点名是否属于 18+ 敏感类别。"""
+    return bool(name and ADULT_CATEGORY_RE.search(str(name)))
+
+
+def is_adult_item(item):
+    """判断影片条目是否属于 18+ 内容（先查分类名，再做片名高置信度兜底）。"""
+    if not isinstance(item, dict):
+        return False
+    type_name = item.get('typeName') or item.get('type_name') or ''
+    if is_adult_category(type_name):
+        return True
+    name = item.get('name') or item.get('vod_name') or ''
+    return bool(name and ADULT_TITLE_RE.search(str(name)))
+
 
 class BusyError(ValueError):
     pass
@@ -55,7 +85,7 @@ def parse_subscription(data):
         if not isinstance(item, dict) or str(item.get('type', '1')) in ('3', '4'):
             continue
         name = str(item.get('name') or item.get('key') or '未命名')[:60]
-        if re.search(r'成人|色情|丝袜|老鸭|黑木耳|三级片|av资源', name, re.I):
+        if is_adult_category(name):
             continue
         try:
             api = normalize_url(item.get('api') or item.get('url'))
@@ -275,14 +305,49 @@ class Catalog:
         with self.connection() as c:
             c.execute('INSERT INTO catalog_meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, str(value)))
 
-    def _api(self, source, params, background=False, timeout=4):
+    def _api_raw(self, source, params, background=False, timeout=4):
+        """请求上游 MacCMS JSON 接口并返回完整字典载荷。"""
         p = urllib.parse.urlsplit(source['api'])
         query = dict(urllib.parse.parse_qsl(p.query)); query.update(params)
         url = urllib.parse.urlunsplit((p.scheme, p.netloc, p.path, urllib.parse.urlencode(query), ''))
         status, body, _, _ = self._request(url, timeout=timeout, background=background)
         data = json.loads(body)
-        if status != 200 or not isinstance(data, dict) or not isinstance(data.get('list'), list): raise ValueError('Not a JSON catalog')
+        if status != 200 or not isinstance(data, dict):
+            raise ValueError('Not a JSON catalog')
+        return data
+
+    def _api(self, source, params, background=False, timeout=4):
+        data = self._api_raw(source, params, background=background, timeout=timeout)
+        if not isinstance(data.get('list'), list):
+            raise ValueError('Not a JSON catalog')
         return data['list'][:100]
+
+    def _cache_get(self, key):
+        with self.lock:
+            cached = self.cache.get(key)
+            if cached and cached[0] > time.monotonic():
+                return json.loads(cached[1])
+        return None
+
+    def _cache_set(self, key, payload_obj, ttl=120):
+        encoded = json.dumps(payload_obj, ensure_ascii=False)
+        with self.lock:
+            while len(self.cache) >= 256:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[key] = (time.monotonic() + ttl, encoded)
+        return encoded
+
+    def _resolve_playable_source(self, sid, owner=0):
+        """校验目标资源节点是否存在且可访问（兼容全站兜底模式）。"""
+        source = self.resolve(sid, owner)
+        if not source or source['disabled']:
+            raise ValueError('该记录的线路暂不可用，请重新搜索')
+        if source['state'] != 'active':
+            has_active = any(s['enabled'] for s in self.sources(owner))
+            # 当全站可用源均处于暂缓（兜底模式）或该源为暂缓但未手动停用时允许放行，避免“搜得到却点不开”
+            if has_active and source['state'] != 'paused':
+                raise ValueError('该记录的线路暂不可用，请重新搜索')
+        return source
 
     def _probe(self, source):
         start = time.monotonic()
@@ -349,16 +414,137 @@ class Catalog:
                 c.execute('UPDATE catalog_sources SET state=? WHERE id=? AND owner=0', (item['state'], item['id']))
         with self.lock: self.cache.clear()
 
-    def _eligible(self, owner):
+    def _ranked_sources(self, owner=0, allow_adult=True):
+        """按质量分与延迟排序返回可用资源节点；若无 active 源则回退非禁用源兜底。"""
         items = self.sources()
         active = [s for s in items if s['enabled']]
-        # 若所有非手动禁用源都被健康检查标成暂缓，则回退使用非禁用源兜底，避免首页/搜索完全空白
         pool = active if active else [s for s in items if not s['disabled']]
-        return sorted(pool, key=lambda s: (-(s['quality']*.8+min(s['completeness'],100)*.1+s['media_ok']*10), s['latency']))[:8]
+        if not allow_adult:
+            pool = [s for s in pool if not is_adult_category(s.get('name'))]
+        return sorted(pool, key=lambda s: (-(s['quality']*.8+min(s['completeness'],100)*.1+s['media_ok']*10), s['latency']))
 
-    def search(self, query, owner=0):
+    def _eligible(self, owner, allow_adult=True):
+        return self._ranked_sources(owner, allow_adult=allow_adult)[:8]
+
+    def public_sources(self, owner=0, allow_adult=False):
+        """返回脱敏后的可用资源节点列表（绝不暴露采集站原始 API URL）。"""
+        ranked = self._ranked_sources(owner, allow_adult=allow_adult)
+        return [
+            {
+                'id': 'c:' + s['id'],
+                'name': s['name'],
+                'latency': int(round(s.get('latency') or 0)),
+                'active': bool(s.get('enabled')),
+            }
+            for s in ranked
+        ]
+
+    def list_categories(self, sid, owner=0, allow_adult=False):
+        """获取指定资源节点自带的默认分类列表，并按 18+ 开关进行过滤。"""
+        source = self._resolve_playable_source(sid, owner)
+        raw_key = f"catraw:{source['id']}"
+        cats = self._cache_get(raw_key)
+        if cats is None:
+            start = time.monotonic()
+            try:
+                data = self._api_raw(source, {'ac': 'list', 'pg': '1'}, timeout=5)
+                self._observed(source['id'], True, (time.monotonic() - start) * 1000)
+            except Exception:
+                self._observed(source['id'], False, 4000)
+                raise
+            cats = []
+            seen = set()
+            raw_classes = data.get('class') if isinstance(data.get('class'), list) else []
+            for row in raw_classes:
+                if not isinstance(row, dict):
+                    continue
+                tid = str(row.get('type_id') or '').strip()
+                tname = str(row.get('type_name') or '').strip()[:40]
+                if not tid or not tname or tid in seen:
+                    continue
+                seen.add(tid)
+                cats.append({'id': tid, 'name': tname, 'pid': str(row.get('type_pid') or '0').strip()})
+            # 若个别 MacCMS 站 ac=list 未带 class 数组，则从返回列表条目的 type_id/type_name 兜底提取
+            if not cats and isinstance(data.get('list'), list):
+                for row in data['list']:
+                    if not isinstance(row, dict):
+                        continue
+                    tid = str(row.get('type_id') or '').strip()
+                    tname = str(row.get('type_name') or '').strip()[:40]
+                    if not tid or not tname or tid in seen:
+                        continue
+                    seen.add(tid)
+                    cats.append({'id': tid, 'name': tname, 'pid': '0'})
+            if cats:
+                self._cache_set(raw_key, cats, ttl=1800)
+        filtered = cats if allow_adult else [c for c in cats if not is_adult_category(c.get('name'))]
+        return {
+            'source': {'id': 'c:' + source['id'], 'name': source['name']},
+            'categories': filtered,
+        }
+
+    def list_videos(self, sid, type_id='', page=1, owner=0, allow_adult=False):
+        """按指定资源节点、分类 ID 与页码拉取片单列表（按 18+ 开关缓存隔离）。"""
+        source = self._resolve_playable_source(sid, owner)
+        type_id = str(type_id or '').strip()
+        if type_id and not re.fullmatch(r'[\w-]{1,40}', type_id):
+            raise ValueError('无效分类标识')
+        try:
+            page = int(page or 1)
+        except (TypeError, ValueError):
+            raise ValueError('无效页码')
+        if page < 1 or page > 500:
+            raise ValueError('页码超出范围')
+        allow_adult = bool(allow_adult)
+        cache_key = f"list:{source['id']}:{type_id}:{page}:{int(allow_adult)}"
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return cached
+        params = {'ac': 'detail', 'pg': str(page)}
+        if type_id:
+            params['t'] = type_id
+        start = time.monotonic()
+        try:
+            data = self._api_raw(source, params, timeout=6)
+            self._observed(source['id'], True, (time.monotonic() - start) * 1000)
+        except Exception:
+            self._observed(source['id'], False, 4000)
+            raise
+        raw_list = data.get('list') if isinstance(data.get('list'), list) else []
+        items = []
+        for r in raw_list[:100]:
+            if not isinstance(r, dict) or r.get('vod_id') is None or not r.get('vod_name'):
+                continue
+            item = self._item(r, source['id'])
+            if not allow_adult and is_adult_item(item):
+                continue
+            item['routes'] = [{'srcId': item['srcId'], 'id': item['id']}]
+            items.append(item)
+        try:
+            pagecount = max(1, int(data.get('pagecount') or 1))
+        except (TypeError, ValueError):
+            pagecount = 1
+        try:
+            total = max(0, int(data.get('total') or len(items)))
+        except (TypeError, ValueError):
+            total = len(items)
+        result = {
+            'items': items,
+            'page': page,
+            'pagecount': pagecount,
+            'total': total,
+            'hasMore': page < pagecount,
+            'source': {'id': 'c:' + source['id'], 'name': source['name']},
+            'typeId': type_id,
+        }
+        if items or total == 0:
+            self._cache_set(cache_key, result, ttl=120)
+        return result
+
+    def search(self, query, owner=0, allow_adult=False):
         query = str(query or '').strip()[:80]
-        key = query.casefold()
+        allow_adult = bool(allow_adult)
+        key = f"search:{int(allow_adult)}:{query.casefold()}"
         with self.lock:
             cached = self.cache.get(key)
             if cached and cached[0] > time.monotonic(): return json.loads(cached[1])
@@ -375,7 +561,8 @@ class Catalog:
         with _ACTIVITY_LOCK: _FOREGROUND += 1
         try:
             deadline = time.monotonic() + 8
-            sources = iter(self._eligible(owner)); inflight = {}; items = []; errors = 0
+            eligible = self._eligible(owner, allow_adult=allow_adult)
+            sources = iter(eligible); inflight = {}; items = []; errors = 0
             # Per-query workers are bounded by 8 admitted queries and only submit 3 at a time.
             pool = futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix='catalog-query')
             def one(source):
@@ -383,7 +570,8 @@ class Catalog:
                 try:
                     rows = self._api(source, {'ac': 'detail', **({'wd': query} if query else {'pg': '1'})}, timeout=min(4, max(.1, deadline-time.monotonic())))
                     self._observed(source['id'], True, (time.monotonic()-start)*1000)
-                    return [self._item(r, source['id']) for r in rows if isinstance(r, dict) and r.get('vod_id') is not None and r.get('vod_name')]
+                    parsed = [self._item(r, source['id']) for r in rows if isinstance(r, dict) and r.get('vod_id') is not None and r.get('vod_name')]
+                    return parsed if allow_adult else [x for x in parsed if not is_adult_item(x)]
                 except Exception:
                     self._observed(source['id'], False, 4000); return None
             def submit():
@@ -403,15 +591,13 @@ class Catalog:
             for future in inflight: future.cancel()
             pool.shutdown(wait=False, cancel_futures=True)
             # Stable quality order, independent of which request happened to finish first.
-            rank = {'c:'+s['id']: i for i, s in enumerate(self._eligible(owner))}
+            rank = {'c:'+s['id']: i for i, s in enumerate(eligible)}
             items.sort(key=lambda x: rank.get(x['srcId'], 99))
             result = {'items': merge_items(items), 'partial': bool(inflight or errors), 'managed': True}
             encoded = json.dumps(result, ensure_ascii=False)
             # 仅缓存非空结果，避免上游短暂抖动返回空数组后锁死 120 秒空首页
             if result['items']:
-                with self.lock:
-                    if len(self.cache) >= 128: self.cache.pop(next(iter(self.cache)))
-                    self.cache[key] = (time.monotonic()+120, encoded)
+                self._cache_set(key, result, ttl=120)
             pending.set_result(encoded)
             return json.loads(encoded)
         except Exception as exc:
@@ -460,14 +646,7 @@ class Catalog:
         return max(parsed, key=lambda x: (x[0], x[1]))[2]
 
     def detail(self, sid, vod_id, owner=0):
-        source = self.resolve(sid, owner)
-        if not source or source['disabled']:
-            raise ValueError('该记录的线路暂不可用，请重新搜索')
-        if source['state'] != 'active':
-            has_active = any(s['enabled'] for s in self.sources(owner))
-            # 当全站可用源均处于暂缓（兜底模式）或该源为暂缓但未手动停用时允许放行，避免“搜得到却点不开”
-            if has_active and source['state'] != 'paused':
-                raise ValueError('该记录的线路暂不可用，请重新搜索')
+        source = self._resolve_playable_source(sid, owner)
         vod_id = str(vod_id)
         if not re.fullmatch(r'[\w-]{1,100}', vod_id): raise ValueError('Invalid media ID')
         rows = self._api(source, {'ac': 'detail', 'ids': vod_id})
