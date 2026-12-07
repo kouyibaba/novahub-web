@@ -14,6 +14,9 @@
     }
     let refreshing = null;
     let lastRefresh = 0;
+    let lastPrimaryUrl = '';
+    let failoverAt = 0;
+    const RECOVER_COOLDOWN_MS = 60000;
     function endpointUrl(value) {
       try {
         const u = new URL(String(value || ''));
@@ -55,9 +58,11 @@
     }
     function setMediaNode(item) {
       if (!item) return;
-      const changed = w.__NH_API_BASE__ !== item.url;
+      const changed = w.__NH_API_BASE__ !== item.url || w.__NH_ACTIVE_NODE__ !== item.tag;
       w.__NH_API_BASE__ = item.url;
       w.__NH_ACTIVE_NODE__ = item.tag;
+      if (item.tag === 'tablet') failoverAt = 0;
+      else failoverAt = Date.now();
       if (changed && typeof w.dispatchEvent === 'function') {
         w.dispatchEvent(new w.CustomEvent('nh:node-change', { detail: item.tag }));
       }
@@ -69,12 +74,23 @@
         const [primary, backup] = await Promise.all([
           readEndpoint('endpoint.json', 'tablet'), readEndpoint('endpoint-43.json', 'server43'),
         ]);
-        if (primary) w.__NH_STATE_BASE__ = primary.url;
+        const primaryChanged = !!(primary && primary.url !== lastPrimaryUrl);
+        if (primary) {
+          w.__NH_STATE_BASE__ = primary.url;
+          lastPrimaryUrl = primary.url;
+        }
         const seen = new Set();
         const nodes = [primary, backup].filter(n => n && !seen.has(n.url) && seen.add(n.url));
         if (nodes.length) {
           w.__NH_API_NODES__ = nodes;
-          if (!nodes.some(n => n.url === w.__NH_API_BASE__)) setMediaNode(primary || nodes[0]);
+          const activeMissing = !nodes.some(n => n.url === w.__NH_API_BASE__);
+          const shouldRecoverPrimary = Boolean(
+            primary && w.__NH_ACTIVE_NODE__ !== 'tablet' &&
+            (force || primaryChanged || Date.now() - failoverAt >= RECOVER_COOLDOWN_MS)
+          );
+          if (activeMissing || shouldRecoverPrimary) {
+            setMediaNode(primary || nodes[0]);
+          }
         }
         lastRefresh = Date.now();
         return w.__NH_API_BASE__;
@@ -116,7 +132,12 @@
       const path = requestPath(input);
       if (path === null) return original(input, init);
       const canFailover = mediaRead(path, init);
-      let base = canFailover ? w.__NH_API_BASE__ : w.__NH_STATE_BASE__;
+      const primaryNode = w.__NH_API_NODES__.find(n => n.tag === 'tablet');
+      const tryPrimaryRecovery = Boolean(
+        canFailover && primaryNode && w.__NH_ACTIVE_NODE__ !== 'tablet' &&
+        Date.now() - failoverAt >= RECOVER_COOLDOWN_MS
+      );
+      let base = canFailover ? (tryPrimaryRecovery ? primaryNode.url : w.__NH_API_BASE__) : w.__NH_STATE_BASE__;
       if (!base) {
         await refresh(false);
         base = canFailover ? w.__NH_API_BASE__ : w.__NH_STATE_BASE__;
@@ -125,7 +146,10 @@
       let response;
       try {
         response = await send(base, path, init);
-        if (!retryable(response.status)) return response;
+        if (!retryable(response.status)) {
+          if (tryPrimaryRecovery && base === primaryNode.url) setMediaNode(primaryNode);
+          return response;
+        }
       } catch (err) {
         if (init && init.signal && init.signal.aborted) throw err;
         if (err && err.name === 'AbortError') throw err;
