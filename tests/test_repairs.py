@@ -111,6 +111,34 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('subscriptions', json.loads(body))
 
+    def test_vod_sources_categories_list_routes_and_adult_param(self):
+        import catalog as cat_mod
+        self.assertEqual(self.request('/api/vod/sources')[0], 401)
+        self.assertEqual(self.request('/api/vod/categories?source=c:ffzy')[0], 401)
+        self.assertEqual(self.request('/api/vod/list?source=c:ffzy')[0], 401)
+
+        _, token = db.register_user('vod-nav-user', 'temporary-pass')
+        cat = cat_mod.current()
+        with mock.patch.object(cat, 'public_sources', return_value=[{'id': 'c:ffzy', 'name': '非凡资源', 'latency': 120, 'active': True}]) as m_src:
+            st, body = self.request('/api/vod/sources?adult=0', token)
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)['items'][0]['name'], '非凡资源')
+            m_src.assert_called_once_with(mock.ANY, allow_adult=False)
+
+        with mock.patch.object(cat, 'list_categories', return_value={'source': {'id': 'c:ffzy', 'name': '非凡资源'}, 'categories': [{'id': '1', 'name': '电影'}]}) as m_cat:
+            st, body = self.request('/api/vod/categories?source=c:ffzy&adult=1', token)
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)['categories'][0]['name'], '电影')
+            m_cat.assert_called_once_with('c:ffzy', mock.ANY, allow_adult=True)
+
+        with mock.patch.object(cat, 'list_videos', return_value={'items': [], 'page': 2, 'pagecount': 3, 'hasMore': True}) as m_list:
+            st, body = self.request('/api/vod/list?source=c:ffzy&t=1&pg=2&adult=0', token)
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)['page'], 2)
+            m_list.assert_called_once_with('c:ffzy', '1', 2, mock.ANY, allow_adult=False)
+
+        self.assertEqual(self.request('/api/vod/list?source=c:ffzy&pg=abc', token)[0], 400)
+
     def test_media_ticket_only_authorizes_media_and_propagates_to_segments(self):
         user, token = db.register_user("media-user", "temporary-pass")
         status, body = self.request("/api/media/ticket", token)

@@ -207,6 +207,86 @@ class CatalogTests(unittest.TestCase):
             second=pool.submit(self.cat.search,'same',2);release.set();first.result();second.result()
         self.assertEqual(len(calls),1)
 
+    def test_adult_filtering_and_cache_isolation(self):
+        self.assertFalse(catalog.is_adult_item({'name': '午夜凶铃', 'typeName': '恐怖片'}))
+        self.assertFalse(catalog.is_adult_item({'name': 'Avatar', 'typeName': '科幻片'}))
+        self.assertFalse(catalog.is_adult_item({'name': '福利院', 'typeName': '剧情片'}))
+        self.assertTrue(catalog.is_adult_item({'name': '普通标题', 'typeName': '伦理片'}))
+        self.assertTrue(catalog.is_adult_item({'name': '极品AV女优新作', 'typeName': '日本'}))
+
+        payload = json.dumps({
+            'list': [
+                {'vod_id': 1, 'vod_name': '正常动作片', 'vod_year': '2026', 'type_name': '动作片', 'vod_lang': '国语', 'vod_season': '1'},
+                {'vod_id': 2, 'vod_name': '午夜凶铃', 'vod_year': '1998', 'type_name': '恐怖片', 'vod_lang': '日语', 'vod_season': '1'},
+                {'vod_id': 3, 'vod_name': '深夜福利', 'vod_year': '2026', 'type_name': '伦理片', 'vod_lang': '国语', 'vod_season': '1'},
+                {'vod_id': 4, 'vod_name': '无码高清精选', 'vod_year': '2026', 'type_name': '日本', 'vod_lang': '日语', 'vod_season': '1'},
+            ]
+        }).encode()
+        with mock.patch.object(self.cat, '_request', return_value=(200, payload, '', '')) as req:
+            safe_res = self.cat.search('测试')
+            self.assertEqual([x['name'] for x in safe_res['items']], ['正常动作片', '午夜凶铃'])
+            # 同一查询在不同 adult 开关下缓存互不污染，再次切换 allow_adult=True 会重新拉取并返回完整条目
+            adult_res = self.cat.search('测试', allow_adult=True)
+            self.assertEqual(len(adult_res['items']), 4)
+            self.assertEqual(req.call_count, 2)
+            # 各自再次查询均命中各自缓存，不再发起新请求
+            self.assertEqual(len(self.cat.search('测试')['items']), 2)
+            self.assertEqual(len(self.cat.search('测试', allow_adult=True)['items']), 4)
+            self.assertEqual(req.call_count, 2)
+
+    def test_public_sources_categories_and_list_redact_api_urls(self):
+        self.cat.ingest([{'name': '成人资源', 'api': 'https://adult.example/api.php'}])
+        with self.cat.connection() as c:
+            c.execute("UPDATE catalog_sources SET state='active'")
+
+        safe_sources = self.cat.public_sources(allow_adult=False)
+        all_sources = self.cat.public_sources(allow_adult=True)
+        self.assertEqual([s['name'] for s in safe_sources], ['A'])
+        self.assertEqual(len(all_sources), 2)
+        self.assertNotIn('a.example', json.dumps(all_sources))
+        self.assertNotIn('adult.example', json.dumps(all_sources))
+
+        cat_payload = json.dumps({
+            'class': [
+                {'type_id': 1, 'type_name': '电影', 'type_pid': 0},
+                {'type_id': 2, 'type_name': '电视剧', 'type_pid': 0},
+                {'type_id': 99, 'type_name': '福利片', 'type_pid': 0},
+            ],
+            'list': []
+        }).encode()
+        list_payload = json.dumps({
+            'page': 1,
+            'pagecount': 3,
+            'total': 50,
+            'list': [
+                {'vod_id': 10, 'vod_name': '科幻大片', 'type_name': '电影'},
+                {'vod_id': 11, 'vod_name': '不可描述', 'type_name': '伦理片'},
+            ]
+        }).encode()
+
+        def fake_req(url, **kw):
+            if 'ac=list' in url:
+                return 200, cat_payload, '', ''
+            if 't=1' in url and 'pg=2' in url:
+                return 200, list_payload, '', ''
+            return 200, '{"class":[],"list":[{"vod_id":1,"vod_name":"x","type_id":5,"type_name":"动漫"}]}'.encode(), '', ''
+
+        with mock.patch.object(self.cat, '_request', side_effect=fake_req):
+            cats_safe = self.cat.list_categories('c:a', allow_adult=False)
+            cats_adult = self.cat.list_categories('c:a', allow_adult=True)
+            self.assertEqual([c['name'] for c in cats_safe['categories']], ['电影', '电视剧'])
+            self.assertEqual([c['name'] for c in cats_adult['categories']], ['电影', '电视剧', '福利片'])
+            self.assertNotIn('a.example', json.dumps(cats_adult))
+
+            page_safe = self.cat.list_videos('c:a', type_id='1', page=2, allow_adult=False)
+            page_adult = self.cat.list_videos('c:a', type_id='1', page=2, allow_adult=True)
+            self.assertEqual([x['name'] for x in page_safe['items']], ['科幻大片'])
+            self.assertEqual(len(page_adult['items']), 2)
+            self.assertTrue(page_safe['hasMore'])
+            self.assertEqual(page_safe['pagecount'], 3)
+            self.assertEqual(page_safe['items'][0]['routes'], [{'srcId': 'c:a', 'id': '10'}])
+            self.assertNotIn('a.example', json.dumps(page_adult))
+
 
 if __name__ == '__main__':
     unittest.main()
