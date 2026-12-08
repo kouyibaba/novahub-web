@@ -1,7 +1,7 @@
 /* NovaHub · 星隅 v3.0.0 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 万能傻瓜式导源中心） */
 "use strict";
 
-const WEB_VERSION = "v3.0.2";
+const WEB_VERSION = "v3.0.3";
 
 /* ============ 0. 首次启动自动载入个人歌单与观看种子数据 ============ */
 if (typeof window !== "undefined" && typeof window.applyNovaV3SeedIfEmpty === "function") {
@@ -510,6 +510,8 @@ function go(route) {
   const applyRoute = () => {
     if (typeof cancelActiveSearch === "function") cancelActiveSearch(true);
     currentRoute = route;
+    document.body.dataset.route = route || "";
+    hideSearchHistPop();
     viewStack.length = 0;
     document.body.classList.remove("detail-view");
     const isMp = route === "m_player" && !!curSong;

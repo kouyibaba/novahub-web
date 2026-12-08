@@ -253,7 +253,7 @@ test("4.5 原生分类解析与真实 type_id 分流请求不误判失效", asyn
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.2");
+  assert.equal(webVer.version, "v3.0.3");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));
@@ -297,6 +297,8 @@ test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致�
   const css = fs.readFileSync(path.join(ROOT, "style.css"), "utf8");
   assert.ok(css.includes(".topbar-brand-row") && css.includes("flex-direction: column"), "style.css 顶栏必须设为两行纵向排布");
   assert.ok(css.includes(".player-loading") && css.includes(".route-switch-item"));
+  assert.ok(!css.includes("100dvh - 104px"), "style.css 不得残留旧单行顶栏硬编码 104px 高度");
+  assert.ok(css.includes('body[data-route="m_player"] .topbar .search-box') && css.includes("body.in-mplayer"), "播放器页必须自动收起顶栏搜索框并启用整屏 Flex 弹性高度");
 
   // 5.4 提取并校验网速格式化逻辑
   const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");

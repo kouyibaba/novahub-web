@@ -42,8 +42,8 @@ button, input, select, textarea { font-family: inherit; }
 /* 顶栏（两行布局：上行品牌+导源，下行搜索框独占整行） */
 .topbar {
   position: sticky; top: 0; z-index: 20;
-  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
-  padding: calc(8px + env(safe-area-inset-top)) 14px 10px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  padding: calc(6px + env(safe-area-inset-top)) 14px 8px;
   background: rgba(12, 13, 16, 0.84);
   backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--line);
@@ -1092,7 +1092,7 @@ html, body, #epList, #lrcBox, .modal-box, .n-drawer-list {
   position: relative;
   display: flex;
   gap: 6px;
-  padding: 6px 14px 8px;
+  padding: 5px 14px 6px;
   background: rgba(12, 13, 18, 0.78);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -1100,8 +1100,8 @@ html, body, #epList, #lrcBox, .modal-box, .n-drawer-list {
 }
 .mode-pill-slider {
   position: absolute;
-  top: 6px;
-  bottom: 8px;
+  top: 5px;
+  bottom: 6px;
   left: 14px;
   width: calc((100% - 28px - 6px) / 2);
   border-radius: 999px;
@@ -1621,15 +1621,34 @@ progress.loading-spinner:indeterminate {
   transform: translateY(10px);
 }
 
-/* ============ v2.3.3 音乐黑胶播放页单屏零滚动布局 ============ */
+/* ============ v2.3.3 & v3.0.3 音乐黑胶播放页单屏弹性自适应布局 & 非搜索页收起搜索框 ============ */
+body[data-route="m_player"] .topbar .search-box,
+body[data-route="me"] .topbar .search-box,
+body[data-route="webdav"] .topbar .search-box,
+body.in-mplayer .topbar .search-box,
+body[data-route="m_player"] #searchHistPop,
+body[data-route="me"] #searchHistPop,
+body[data-route="webdav"] #searchHistPop,
+body.in-mplayer #searchHistPop {
+  display: none !important;
+}
 body.in-mplayer {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
   overflow: hidden;
   padding-bottom: 0;
 }
+body.in-mplayer > .topbar,
+body.in-mplayer > .mode-pills {
+  flex-shrink: 0;
+}
 #view.view-mplayer {
-  height: calc(100dvh - 104px - env(safe-area-inset-top));
+  flex: 1 1 auto;
+  height: auto;
   min-height: 0;
-  padding: 6px 14px calc(80px + env(safe-area-inset-bottom));
+  padding: 6px 14px calc(76px + env(safe-area-inset-bottom));
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1670,18 +1689,18 @@ body.in-mplayer {
   text-overflow: ellipsis;
 }
 #view.view-mplayer .m-disc {
-  width: clamp(128px, 21dvh, 174px);
-  height: clamp(128px, 21dvh, 174px);
+  width: clamp(118px, 19.5dvh, 170px);
+  height: clamp(118px, 19.5dvh, 170px);
   padding: 13px;
   margin: 4px auto;
   flex-shrink: 0;
 }
 #view.view-mplayer .lrc-box {
   flex: 1 1 auto;
-  min-height: 76px;
+  min-height: 64px;
   height: auto;
   margin: 2px 0 4px;
-  padding: 26px 14px;
+  padding: 20px 14px;
 }
 #view.view-mplayer .m-tools {
   flex-shrink: 0;
