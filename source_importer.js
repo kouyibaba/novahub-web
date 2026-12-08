@@ -887,7 +887,7 @@
   async function probeVodSources(sources, fetchTextFn, options) {
     const opts = options || {};
     const concurrency = Math.max(1, Math.min(12, opts.concurrency || 6));
-    const timeoutMs = Math.max(1500, Math.min(10000, opts.timeoutMs || 3800));
+    const timeoutMs = Math.max(1500, Math.min(12000, opts.timeoutMs || 7500));
     const autoDisableDead = opts.autoDisableDead !== false;
     const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
 
@@ -904,7 +904,7 @@
           const sep = src.api.includes("?") ? "&" : "?";
           const body = await fetchTextFn(`${src.api}${sep}ac=list&pg=1`, { timeoutMs });
           const data = parseLooseJson(body || "");
-          const ok = !!(data && (Array.isArray(data.list) || Array.isArray(data.class)));
+          const ok = !!(data && (Array.isArray(data.list) || Array.isArray(data.class) || data.code === 1));
           const cost = Math.max(1, Date.now() - t0);
           src.alive = ok;
           src.latency = ok ? cost : 99999;

@@ -165,7 +165,9 @@ test("4. 片源并发测速排优与死源自动停用", async () => {
     { id: "slow1", name: "慢速站", api: "https://slow.example.com/api.php/provide/vod/", enabled: true },
     { id: "fast1", name: "极速站", api: "https://fast.example.com/api.php/provide/vod/", enabled: true },
   ];
-  const probed = await Importer.probeVodSources(list, async (url) => {
+  let observedTimeoutMs = 0;
+  const probed = await Importer.probeVodSources(list, async (url, reqOpts) => {
+    observedTimeoutMs = (reqOpts && reqOpts.timeoutMs) || 0;
     if (url.includes("dead.example.com")) throw new Error("timeout");
     if (url.includes("slow.example.com")) {
       await new Promise((r) => setTimeout(r, 40));
@@ -173,6 +175,7 @@ test("4. 片源并发测速排优与死源自动停用", async () => {
     }
     return JSON.stringify({ code: 1, list: [{ vod_id: 1 }] });
   });
+  assert.ok(observedTimeoutMs >= 7000, `默认测速超时应放宽至 ≥7000ms，实际为 ${observedTimeoutMs}`);
   assert.equal(probed.aliveCount, 2);
   assert.equal(probed.deadCount, 1);
   assert.equal(probed.list[0].id, "fast1", "最快活源应自动排第一");
@@ -180,10 +183,77 @@ test("4. 片源并发测速排优与死源自动停用", async () => {
   assert.equal(probed.list[2].enabled, false, "死源应自动停用");
 });
 
+test("4.5 原生分类解析与真实 type_id 分流请求不误判失效", async () => {
+  const seenUrls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    seenUrls.push(u);
+    if (u.includes("ac=list")) {
+      return {
+        ok: true,
+        status: 200,
+        url: u,
+        text: async () => JSON.stringify({
+          code: 1,
+          class: [
+            { type_id: 1, type_name: "电影片" },
+            { type_id: 2, type_name: "连续剧" },
+            { type_id: 18, type_name: "福利伦理" },
+          ],
+          list: [],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      url: u,
+      text: async () => JSON.stringify({
+        code: 1,
+        list: [
+          { vod_id: 901, vod_name: "测试特种电影", type_name: "科幻其他类" },
+        ],
+      }),
+    };
+  };
+  try {
+    const mockSrc = { id: "mock_cats_src", name: "测试源", api: "https://mock-cats.example.com/api.php/provide/vod/", type: "mac", enabled: true };
+    const cats = await Local.fetchVodSourceCategories(mockSrc, { allowAdult: false, forceRefresh: true });
+    assert.equal(cats.length, 2, "关闭 18+ 时应保留正常分类并过滤福利伦理");
+    assert.equal(cats[0].id, "1");
+    assert.equal(cats[1].section, "tv");
+
+    // 单源按原生 typeId=1 拉取，应带 &t=1 且不因 type_name 不匹配大类而被误过滤掉
+    const singleRes = await Local.fetchVodHomeFeed({
+      sources: [mockSrc],
+      sourceId: mockSrc.id,
+      typeId: "1",
+      forceRefresh: true,
+    });
+    assert.ok(seenUrls.some((u) => u.includes("ac=detail&t=1&pg=1")), "单源传 typeId 时应请求真实 &t=1");
+    assert.equal(singleRes.items.length, 1, "单源真实分类返回条目不应被客户端大类正则误过滤");
+    assert.equal(singleRes.sourceOkCount, 1);
+
+    // 多源聚合按 section=tv 拉取，应先查分类映射出 t=2 再请求
+    seenUrls.length = 0;
+    const aggRes = await Local.fetchVodHomeFeed({
+      sources: [mockSrc],
+      sourceId: "all",
+      section: "tv",
+      forceRefresh: true,
+    });
+    assert.ok(seenUrls.some((u) => u.includes("ac=detail&t=2&pg=1")), "多源聚合按大类筛选时应映射出真实 &t=2 请求");
+    assert.equal(aggRes.items.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.0");
+  assert.equal(webVer.version, "v3.0.1");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));

@@ -1,7 +1,7 @@
 /* NovaHub · 星隅 v3.0.0 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 万能傻瓜式导源中心） */
 "use strict";
 
-const WEB_VERSION = "v3.0.0";
+const WEB_VERSION = "v3.0.1";
 
 /* ============ 0. 首次启动自动载入个人歌单与观看种子数据 ============ */
 if (typeof window !== "undefined" && typeof window.applyNovaV3SeedIfEmpty === "function") {
@@ -1807,6 +1807,8 @@ const HOME_SECTIONS = [
 const _homeState = {
   selectedSource: (() => { try { return localStorage.getItem(HOME_SOURCE_KEY) || ""; } catch { return ""; } })(),
   selectedSection: "all",
+  selectedTypeId: "",
+  sourceCatsMap: new Map(),
   page: 1,
   hasMore: false,
   items: [],
@@ -1863,11 +1865,11 @@ function renderHome() {
   }
   if (likes.length) paintGrid($("#likeGrid"), likes.slice(0, 12));
 
-  const renderBars = () => {
+  const renderBars = (catsLoading = false) => {
     const sBar = $("#homeSourceBar");
     const cBar = $("#homeCatBar");
+    const curSources = NovaLocal.selectActiveVodSources(getVodSources(), isAdultAllowed());
     if (sBar) {
-      const curSources = NovaLocal.selectActiveVodSources(getVodSources(), isAdultAllowed());
       sBar.innerHTML = [
         `<button class="m-chip ${!_homeState.selectedSource ? "active" : ""}" data-src="" type="button">⚡ 智能多源聚合</button>`,
         ...curSources.map((s) => {
@@ -1880,26 +1882,72 @@ function renderHome() {
           const next = b.dataset.src || "";
           if (next === _homeState.selectedSource) return;
           saveSelectedHomeSource(next);
+          _homeState.selectedTypeId = "";
           _homeState.page = 1;
-          renderBars();
+          renderBars(!!next);
+          if (next) ensureSingleSourceCats(next);
           loadFeed(false, false);
         };
       });
     }
     if (cBar) {
-      cBar.innerHTML = HOME_SECTIONS.map((sec) =>
-        `<button class="m-chip ${_homeState.selectedSection === sec.id ? "active" : ""}" data-sec="${sec.id}" type="button">${sec.name}</button>`
-      ).join("");
-      cBar.querySelectorAll(".m-chip").forEach((b) => {
-        b.onclick = () => {
-          const next = b.dataset.sec || "all";
-          if (next === _homeState.selectedSection) return;
-          _homeState.selectedSection = next;
-          _homeState.page = 1;
-          renderBars();
-          loadFeed(false, false);
-        };
+      if (_homeState.selectedSource) {
+        const catKey = `${_homeState.selectedSource}:${isAdultAllowed() ? 1 : 0}`;
+        const nativeCats = _homeState.sourceCatsMap.get(catKey) || null;
+        if (nativeCats && _homeState.selectedTypeId && !nativeCats.some((c) => c.id === _homeState.selectedTypeId)) {
+          _homeState.selectedTypeId = "";
+        }
+        cBar.innerHTML = [
+          `<button class="m-chip ${!_homeState.selectedTypeId ? "active" : ""}" data-tid="" type="button">全部最新</button>`,
+          ...(nativeCats ? nativeCats.map((c) => `<button class="m-chip ${_homeState.selectedTypeId === c.id ? "active" : ""}" data-tid="${esc(c.id)}" type="button">${esc(c.name)}</button>`) : []),
+          ...(catsLoading && !nativeCats ? ['<span class="home-cat-tip">正在读取该片源原生分类…</span>'] : []),
+        ].join("");
+        cBar.querySelectorAll(".m-chip[data-tid]").forEach((b) => {
+          b.onclick = () => {
+            const nextTid = b.dataset.tid || "";
+            if (nextTid === _homeState.selectedTypeId) return;
+            _homeState.selectedTypeId = nextTid;
+            _homeState.page = 1;
+            renderBars(false);
+            loadFeed(false, false);
+          };
+        });
+      } else {
+        cBar.innerHTML = HOME_SECTIONS.map((sec) =>
+          `<button class="m-chip ${_homeState.selectedSection === sec.id ? "active" : ""}" data-sec="${sec.id}" type="button">${sec.name}</button>`
+        ).join("");
+        cBar.querySelectorAll(".m-chip[data-sec]").forEach((b) => {
+          b.onclick = () => {
+            const next = b.dataset.sec || "all";
+            if (next === _homeState.selectedSection) return;
+            _homeState.selectedSection = next;
+            _homeState.page = 1;
+            renderBars(false);
+            loadFeed(false, false);
+          };
+        });
+      }
+    }
+  };
+
+  const ensureSingleSourceCats = async (srcId, force = false) => {
+    const src = NovaLocal.resolveVodSource(srcId, getVodSources());
+    if (!src) return;
+    const catKey = `${src.id}:${isAdultAllowed() ? 1 : 0}`;
+    if (!force && _homeState.sourceCatsMap.has(catKey)) {
+      renderBars(false);
+      return;
+    }
+    try {
+      const cats = await NovaLocal.fetchVodSourceCategories(src, {
+        allowAdult: isAdultAllowed(),
+        timeoutMs: Math.max(6500, getVodTimeoutMs()),
+        forceRefresh: force,
       });
+      _homeState.sourceCatsMap.set(catKey, cats || []);
+    } catch {}
+    if (mine === viewRequest && _homeState.selectedSource === srcId) {
+      renderBars(false);
     }
   };
 
@@ -1933,9 +1981,10 @@ function renderHome() {
         sources: getVodSources(),
         sourceId: _homeState.selectedSource || "all",
         section: _homeState.selectedSection,
+        typeId: _homeState.selectedSource ? _homeState.selectedTypeId : "",
         page: _homeState.page,
         allowAdult: isAdultAllowed(),
-        timeoutMs: getVodTimeoutMs(),
+        timeoutMs: Math.max(6500, getVodTimeoutMs()),
         forceRefresh: force,
       });
       if (mine !== viewRequest || reqId !== _homeState.reqId || !$("#homeGrid")) return;
@@ -1948,7 +1997,17 @@ function renderHome() {
         if (_homeState.items.length) {
           paintGrid($("#homeGrid"), _homeState.items);
         } else {
-          $("#homeGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">当前筛选暂无片单，可点击右上角「测速排优」或切换其他片源节点<br><button class="btn primary" id="homeEmptyImportBtn" style="margin-top:12px" type="button">${ico("bolt")} 打开万能导源中心</button></div>`;
+          const emptyMsg = res.sourceOkCount > 0
+            ? "该分类下暂无片单，可点击上方其他分类或切回「全部最新」"
+            : "当前片源连接超时或暂无响应，可切换上方其他片源节点";
+          $("#homeGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">${emptyMsg}<br><div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap"><button class="btn ghost" id="homeEmptyResetBtn" type="button">看全部最新</button><button class="btn primary" id="homeEmptyImportBtn" type="button">${ico("bolt")} 万能导源中心</button></div></div>`;
+          $("#homeEmptyResetBtn")?.addEventListener("click", () => {
+            _homeState.selectedTypeId = "";
+            _homeState.selectedSection = "all";
+            _homeState.page = 1;
+            renderBars(false);
+            loadFeed(true, false);
+          });
           $("#homeEmptyImportBtn")?.addEventListener("click", () => openSmartImporterModal());
         }
       }
@@ -1965,10 +2024,15 @@ function renderHome() {
     }
   };
 
-  renderBars();
+  renderBars(!!_homeState.selectedSource);
+  if (_homeState.selectedSource) ensureSingleSourceCats(_homeState.selectedSource, false);
   loadFeed(false, false);
 
-  $("#refreshHomeVod")?.addEventListener("click", () => { _homeState.page = 1; loadFeed(true, false); });
+  $("#refreshHomeVod")?.addEventListener("click", () => {
+    _homeState.page = 1;
+    if (_homeState.selectedSource) ensureSingleSourceCats(_homeState.selectedSource, true);
+    loadFeed(true, false);
+  });
   $("#homeLoadMoreBtn")?.addEventListener("click", () => {
     if (_homeState.loadingMore || !_homeState.hasMore) return;
     _homeState.page += 1;
@@ -3833,7 +3897,7 @@ async function runQuickSourceProbeAndClean(removeDead = false) {
     (u, o) => NovaLocal.fetchText(u, o),
     {
       concurrency: 8,
-      timeoutMs: 3800,
+      timeoutMs: 7500,
       autoDisableDead: true,
       onProgress: (done, total) => {
         if (done % 6 === 0 || done === total) {

@@ -500,26 +500,97 @@
   }
 
   /**
-   * 首页多源并发智能推荐流（内置 IndexedDB 缓存 + 分页 + 分类过滤）
+   * 拉取单个苹果 CMS 源的原生分类列表（优先读取 ac=list 的 class 字段，若缺失则回退 ac=detail 并按 18+ 规则过滤）。
+   */
+  async function fetchVodSourceCategories(src, options) {
+    if (!src || !src.api) return [];
+    const opts = options || {};
+    const allowAdult = !!opts.allowAdult;
+    const forceRefresh = !!opts.forceRefresh;
+    const cacheKey = `vod_cats:${src.id}:${allowAdult ? 1 : 0}`;
+    if (!forceRefresh) {
+      const cached = await NovaCache.get(cacheKey);
+      if (Array.isArray(cached) && cached.length > 0) return cached;
+    }
+
+    const sep = src.api.includes("?") ? "&" : "?";
+    const timeoutMs = Math.max(6500, opts.timeoutMs || 7000);
+    let data = null;
+    try {
+      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs });
+    } catch {}
+    if (!data || !Array.isArray(data.class) || !data.class.length) {
+      try {
+        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs });
+      } catch {}
+    }
+    const rawCats = (data && Array.isArray(data.class)) ? data.class : [];
+    const cats = [];
+    const seen = new Set();
+    for (const c of rawCats) {
+      if (!c) continue;
+      const id = String(c.type_id !== undefined ? c.type_id : (c.id || "")).trim();
+      const name = String(c.type_name || c.name || "").trim();
+      if (!id || !name || seen.has(id)) continue;
+      if (!allowAdult && Importer.isAdultCategory(name)) continue;
+      seen.add(id);
+      cats.push({
+        id,
+        name,
+        section: classifyVodSection(name, ""),
+      });
+    }
+    if (cats.length > 0) {
+      await NovaCache.set(cacheKey, cats, 2 * 3600 * 1000, "vod");
+    }
+    return cats;
+  }
+
+  /** 为多源聚合的大类筛选在各源原生分类中选择最贴合的主分类 ID */
+  function pickPrimaryTypeIdForSection(cats, section) {
+    if (!Array.isArray(cats) || !cats.length || !section || section === "all") return "";
+    const exactPrefer = {
+      tv: /^(?:电视剧|连续剧|国产剧|内地剧|陆剧)$/,
+      movie: /^(?:电影|电影片|动作片|剧情片|喜剧片)$/,
+      anime: /^(?:动漫|动画|国产动漫|日本动漫|动漫电影|番剧)$/,
+      variety: /^(?:综艺|内地综艺|日韩综艺|欧美综艺|真人秀)$/,
+      short: /^(?:短剧|爽剧|微短剧|热门短剧|现代都市)$/,
+    }[section];
+    if (exactPrefer) {
+      const exact = cats.find((c) => exactPrefer.test(c.name));
+      if (exact) return exact.id;
+    }
+    const matched = cats.find((c) => c.section === section);
+    return matched ? matched.id : "";
+  }
+
+  /**
+   * 首页多源并发或单源推荐流：
+   * - 单源传 typeId 时直接请求 `&t=<typeId>` 拉取真实原生分类，不再内存误过滤；
+   * - 多源聚合选择大类时自动匹配各源真实 `type_id` 带着 `&t=` 并发拉取。
    */
   async function fetchVodHomeFeed(options) {
     const opts = options || {};
     const allowAdult = !!opts.allowAdult;
     const section = opts.section || "all";
+    const rawTypeId = String(opts.typeId || "").trim();
+    const typeId = rawTypeId && rawTypeId !== "all" ? rawTypeId : "";
     const page = Math.max(1, opts.page || 1);
     const forceRefresh = !!opts.forceRefresh;
     const preferredSrcId = opts.sourceId || "";
+    const reqTimeout = Math.max(6500, opts.timeoutMs || 6500);
 
     let activeSources = selectActiveVodSources(opts.sources || [], allowAdult);
-    if (preferredSrcId && preferredSrcId !== "all") {
+    const isSingleSource = !!(preferredSrcId && preferredSrcId !== "all");
+    if (isSingleSource) {
       const pinned = resolveVodSource(preferredSrcId, activeSources);
       if (pinned) activeSources = [pinned];
     }
-    if (!activeSources.length) return { items: [], hasMore: false, usedSources: [] };
+    if (!activeSources.length) return { items: [], hasMore: false, usedSources: [], sourceOkCount: 0 };
 
-    const pickCount = preferredSrcId && preferredSrcId !== "all" ? 1 : Math.min(5, activeSources.length);
+    const pickCount = isSingleSource ? 1 : Math.min(5, activeSources.length);
     const picked = activeSources.slice(0, pickCount);
-    const cacheKey = `vod_home:${allowAdult ? 1 : 0}:${preferredSrcId || "auto"}:${section}:p${page}:${picked.map((s) => s.id).join(",")}`;
+    const cacheKey = `vod_home_v2:${allowAdult ? 1 : 0}:${preferredSrcId || "auto"}:${typeId || section}:p${page}:${picked.map((s) => s.id).join(",")}`;
 
     if (!forceRefresh) {
       const cached = await NovaCache.get(cacheKey);
@@ -529,28 +600,102 @@
     }
 
     const collected = [];
-    await Promise.all(
-      picked.map(async (src) => {
-        try {
-          const sep = src.api.includes("?") ? "&" : "?";
-          const data = await fetchJson(`${src.api}${sep}ac=detail&pg=${page}`, { timeoutMs: opts.timeoutMs || 5500 });
-          const rawList = Array.isArray(data.list) ? data.list : [];
-          for (const rawVod of rawList) {
+    let sourceOkCount = 0;
+
+    if (isSingleSource) {
+      const src = picked[0];
+      try {
+        const sep = src.api.includes("?") ? "&" : "?";
+        const tParam = typeId ? `&t=${encodeURIComponent(typeId)}` : "";
+        const data = await fetchJson(`${src.api}${sep}ac=detail${tParam}&pg=${page}`, { timeoutMs: reqTimeout });
+        if (data && Array.isArray(data.list)) {
+          sourceOkCount = 1;
+          for (const rawVod of data.list) {
             const card = normalizeMacVodItem(rawVod, src);
             if (!card) continue;
             if (!allowAdult && Importer.isAdultItem(card)) continue;
-            if (section !== "all" && card.section !== section) continue;
             collected.push(card);
           }
-        } catch {}
-      })
-    );
+        }
+      } catch {}
+    } else if (section === "all") {
+      await Promise.all(
+        picked.map(async (src) => {
+          try {
+            const sep = src.api.includes("?") ? "&" : "?";
+            const data = await fetchJson(`${src.api}${sep}ac=detail&pg=${page}`, { timeoutMs: reqTimeout });
+            if (data && Array.isArray(data.list)) {
+              sourceOkCount++;
+              for (const rawVod of data.list) {
+                const card = normalizeMacVodItem(rawVod, src);
+                if (!card) continue;
+                if (!allowAdult && Importer.isAdultItem(card)) continue;
+                collected.push(card);
+              }
+            }
+          } catch {}
+        })
+      );
+    } else {
+      // 多源聚合按大类浏览：先读取各源原生分类映射出真实 type_id 再并发拉取
+      const catPairs = await Promise.all(
+        picked.map(async (src) => {
+          try {
+            const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout });
+            return { src, typeId: pickPrimaryTypeIdForSection(cats, section) };
+          } catch {
+            return { src, typeId: "" };
+          }
+        })
+      );
+      const matchedPairs = catPairs.filter((p) => p.typeId);
+      if (matchedPairs.length > 0) {
+        await Promise.all(
+          matchedPairs.map(async ({ src, typeId: matchedTid }) => {
+            try {
+              const sep = src.api.includes("?") ? "&" : "?";
+              const data = await fetchJson(`${src.api}${sep}ac=detail&t=${encodeURIComponent(matchedTid)}&pg=${page}`, { timeoutMs: reqTimeout });
+              if (data && Array.isArray(data.list)) {
+                sourceOkCount++;
+                for (const rawVod of data.list) {
+                  const card = normalizeMacVodItem(rawVod, src);
+                  if (!card) continue;
+                  if (!allowAdult && Importer.isAdultItem(card)) continue;
+                  collected.push(card);
+                }
+              }
+            } catch {}
+          })
+        );
+      } else {
+        // 所有源均未提供原生分类时回退到首页分页 + 客户端分类过滤
+        await Promise.all(
+          picked.map(async (src) => {
+            try {
+              const sep = src.api.includes("?") ? "&" : "?";
+              const data = await fetchJson(`${src.api}${sep}ac=detail&pg=${page}`, { timeoutMs: reqTimeout });
+              if (data && Array.isArray(data.list)) {
+                sourceOkCount++;
+                for (const rawVod of data.list) {
+                  const card = normalizeMacVodItem(rawVod, src);
+                  if (!card) continue;
+                  if (!allowAdult && Importer.isAdultItem(card)) continue;
+                  if (card.section !== section) continue;
+                  collected.push(card);
+                }
+              }
+            } catch {}
+          })
+        );
+      }
+    }
 
     const merged = mergeVodCards(collected);
     const payload = {
       items: merged,
-      hasMore: collected.length >= 12,
+      hasMore: isSingleSource ? collected.length >= 16 : collected.length >= 12,
       usedSources: picked.map((s) => ({ id: s.id, name: s.name })),
+      sourceOkCount,
     };
     if (merged.length > 0) {
       await NovaCache.set(cacheKey, payload, 20 * 60 * 1000, "vod");
@@ -1382,6 +1527,7 @@
     mergeVodCards,
     parseVodPlayGroups,
     selectActiveVodSources,
+    fetchVodSourceCategories,
     fetchVodHomeFeed,
     searchVodMulti,
     fetchVodDetail,

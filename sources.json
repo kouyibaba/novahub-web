@@ -1,15 +1,15 @@
 [
   {
-    "id": "jyzy",
-    "name": "金鹰资源",
-    "api": "https://jyzyapi.com/provide/vod/",
+    "id": "hhzy",
+    "name": "豪华资源",
+    "api": "https://hhzyapi.com/api.php/provide/vod/",
     "type": "mac",
     "enabled": true
   },
   {
-    "id": "jszy",
-    "name": "极速资源",
-    "api": "https://jszyapi.com/api.php/provide/vod/",
+    "id": "yayazy",
+    "name": "丫丫资源",
+    "api": "https://cj.yayazy.net/api.php/provide/vod/",
     "type": "mac",
     "enabled": true
   },
@@ -21,23 +21,16 @@
     "enabled": true
   },
   {
+    "id": "jszy",
+    "name": "极速资源",
+    "api": "https://jszyapi.com/api.php/provide/vod/",
+    "type": "mac",
+    "enabled": true
+  },
+  {
     "id": "360zy",
     "name": "360资源",
     "api": "https://360zy.com/api.php/provide/vod/",
-    "type": "mac",
-    "enabled": true
-  },
-  {
-    "id": "hhzy",
-    "name": "豪华资源",
-    "api": "https://hhzyapi.com/api.php/provide/vod/",
-    "type": "mac",
-    "enabled": true
-  },
-  {
-    "id": "yayazy",
-    "name": "丫丫资源",
-    "api": "https://cj.yayazy.net/api.php/provide/vod/",
     "type": "mac",
     "enabled": true
   },
@@ -171,6 +164,13 @@
     "id": "suoni",
     "name": "索尼资源",
     "api": "https://suoniapi.com/api.php/provide/vod/",
+    "type": "mac",
+    "enabled": true
+  },
+  {
+    "id": "jyzy",
+    "name": "金鹰资源",
+    "api": "https://jyzyapi.com/provide/vod/",
     "type": "mac",
     "enabled": true
   }
