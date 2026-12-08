@@ -6,22 +6,29 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.os.Build;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
-import java.util.Set;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** System-scheduled fallback. Foreground and background share delivery state and one poll. */
+/**
+ * 纯本地无后台巡检服务（由 Android JobScheduler 定时唤醒）：
+ * 1. 直连 GitHub Pages apk-version.json 检测 App 新版本并投递系统状态栏提醒；
+ * 2. 直连用户收藏在追剧集的采集源 API 检测新集数更新并投递系统状态栏提醒。
+ */
 public class UpdatePollService extends JobService {
     private static final int JOB_ID = 2047;
-    private static final long POLL_INTERVAL_MS = 15 * 60_000L;
-    private static final String ENDPOINT_PRIMARY = "https://kouyibaba.github.io/novahub-web/endpoint.json";
+    private static final long POLL_INTERVAL_MS = 30 * 60_000L;
+    private static final long MIN_FOREGROUND_GAP_MS = 20 * 60_000L;
+    private static final String APK_VERSION_URL = "https://kouyibaba.github.io/novahub-web/apk-version.json";
+    private static final String PREF_WATCH = "novahub_watchlist_v3";
     private static final Object POLL_LOCK = new Object();
     private static Work active;
     private Work jobWork;
@@ -32,10 +39,24 @@ public class UpdatePollService extends JobService {
         volatile HttpURLConnection connection;
         volatile Thread thread;
         final long deadline;
-        Work(long deadline) { this.deadline = deadline; }
-        boolean shouldFinishJob() { return !stoppedByScheduler; }
-        void stopJob() { stoppedByScheduler = true; cancel(); }
-        boolean cancelled() { return cancelled || Thread.currentThread().isInterrupted() || System.currentTimeMillis() >= deadline; }
+
+        Work(long deadline) {
+            this.deadline = deadline;
+        }
+
+        boolean shouldFinishJob() {
+            return !stoppedByScheduler;
+        }
+
+        void stopJob() {
+            stoppedByScheduler = true;
+            cancel();
+        }
+
+        boolean cancelled() {
+            return cancelled || Thread.currentThread().isInterrupted() || System.currentTimeMillis() >= deadline;
+        }
+
         void cancel() {
             cancelled = true;
             HttpURLConnection current = connection;
@@ -51,142 +72,224 @@ public class UpdatePollService extends JobService {
             JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
             if (scheduler == null) return;
             for (JobInfo job : scheduler.getAllPendingJobs()) {
-                if (job.getId() == JOB_ID && job.getIntervalMillis() == POLL_INTERVAL_MS && job.isPersisted()) return;
+                if (job.getId() == JOB_ID && job.getIntervalMillis() == POLL_INTERVAL_MS && job.isPersisted()) {
+                    return;
+                }
             }
             scheduler.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(ctx, UpdatePollService.class))
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(POLL_INTERVAL_MS).setPersisted(true).build());
-        } catch (RuntimeException ignored) { }
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(POLL_INTERVAL_MS)
+                    .setPersisted(true)
+                    .build());
+        } catch (RuntimeException ignored) {}
     }
 
-    public static void pollOnceAsync(Context ctx) { if (ctx != null) start(ctx.getApplicationContext(), null); }
-    public static void showNotificationNow(Context ctx, String title, String content) { NotificationCenter.legacy(ctx, title, content); }
+    /** 保存前端同步的收藏追更剧集清单 */
+    public static void saveWatchList(Context ctx, String watchListJson) {
+        if (ctx == null || watchListJson == null || watchListJson.length() > 500_000) return;
+        try {
+            JSONArray arr = new JSONArray(watchListJson);
+            JSONArray sanitized = new JSONArray();
+            int limit = Math.min(arr.length(), 25);
+            for (int i = 0; i < limit; i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String api = item.optString("api", "").trim();
+                String vodId = item.optString("vodId", "").trim();
+                String name = item.optString("name", "").trim();
+                if (!NativeHttpPolicy.isAllowedTargetUrl(api) || vodId.isEmpty() || name.isEmpty()) continue;
+                JSONObject clean = new JSONObject();
+                clean.put("key", item.optString("key", api + "#" + vodId));
+                clean.put("srcId", item.optString("srcId", ""));
+                clean.put("api", api);
+                clean.put("vodId", vodId);
+                clean.put("name", name);
+                clean.put("count", Math.max(0, item.optInt("count", 0)));
+                clean.put("remark", item.optString("remark", ""));
+                sanitized.put(clean);
+            }
+            ctx.getSharedPreferences(PREF_WATCH, Context.MODE_PRIVATE)
+                    .edit().putString("items", sanitized.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static void pollOnceAsync(Context ctx) {
+        if (ctx == null) return;
+        SharedPreferences sp = ctx.getSharedPreferences(PREF_WATCH, Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        long last = sp.getLong("last_poll_at", 0L);
+        if (now >= last && now - last < MIN_FOREGROUND_GAP_MS) return;
+        start(ctx.getApplicationContext(), null);
+    }
+
+    public static void showNotificationNow(Context ctx, String title, String content) {
+        NotificationCenter.postNow(ctx, "novahub.local:manual", title, content, "");
+    }
 
     private static Work start(Context ctx, Runnable completion) {
         synchronized (POLL_LOCK) {
             if (active != null) return null;
-            Work work = new Work(Long.MAX_VALUE);
+            Work work = new Work(System.currentTimeMillis() + 45_000L);
             active = work;
             work.thread = new Thread(() -> {
-                try { poll(ctx, work); }
-                finally {
-                    synchronized (POLL_LOCK) { if (active == work) active = null; }
+                try {
+                    poll(ctx, work);
+                } finally {
+                    synchronized (POLL_LOCK) {
+                        if (active == work) active = null;
+                    }
                     if (work.shouldFinishJob() && completion != null) completion.run();
                 }
-            }, "NovaHub-notification-poll");
+            }, "NovaHub-local-poll");
             work.thread.start();
             return work;
         }
     }
+
     static void cancelActive() {
         synchronized (POLL_LOCK) {
             if (active != null) active.cancel();
             active = null;
         }
     }
-    @Override public boolean onStartJob(JobParameters params) {
+
+    @Override
+    public boolean onStartJob(JobParameters params) {
         jobWork = start(getApplicationContext(), () -> jobFinished(params, false));
         return jobWork != null;
     }
-    @Override public boolean onStopJob(JobParameters params) {
+
+    @Override
+    public boolean onStopJob(JobParameters params) {
         if (jobWork != null) jobWork.stopJob();
         jobWork = null;
         return true;
     }
 
-    private static boolean sameSession(Context ctx, JSONObject session) {
-        JSONObject current = new SessionStore(ctx).read();
-        return !session.optString("token").isEmpty() && session.optString("token").equals(current.optString("token"))
-                && NotificationCenter.account(session).equals(NotificationCenter.account(current));
-    }
     private static void poll(Context ctx, Work work) {
         try {
             if (!NotificationCenter.status(ctx).optBoolean("enabled")) return;
-            JSONObject session = new SessionStore(ctx).read();
-            if (session.optString("token").isEmpty()) return;
-            String base = primaryBase(work);
-            String cursor = "", source = null;
-            Set<String> cursors = new HashSet<>();
-            do {
-                if (work.cancelled() || !sameSession(ctx, session)) return;
-                String path = "/api/notifications?unread=1&limit=50";
-                if (!cursor.isEmpty()) path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
-                JSONObject response = request(base + path, session.optString("token"), null, work);
-                String pageSource = response.optString("source_id", "legacy-primary");
-                if (source != null && !source.equals(pageSource)) return;
-                source = pageSource;
-                synchronized (NotificationCenter.LOCK) {
-                    if (work.cancelled() || !sameSession(ctx, session)) return;
-                    NotificationCenter.publish(ctx, response);
-                }
-                if (!response.optBoolean("has_more")) return;
-                cursor = response.optString("next_cursor", "");
-            } while (!cursor.isEmpty() && cursors.add(cursor));
-        } catch (Exception ignored) { /* Retry from page one next time; delivered events are individually recorded. */ }
+            SharedPreferences sp = ctx.getSharedPreferences(PREF_WATCH, Context.MODE_PRIVATE);
+            sp.edit().putLong("last_poll_at", System.currentTimeMillis()).apply();
+            checkApkVersionNotification(ctx, sp, work);
+            if (!work.cancelled()) {
+                checkWatchedEpisodes(ctx, sp, work);
+            }
+        } catch (Exception ignored) {}
     }
 
-    static boolean markRead(Context ctx, String account, String source, long id, long revision, Work work) {
+    private static void checkApkVersionNotification(Context ctx, SharedPreferences sp, Work work) {
         try {
-            if (id <= 0 || revision <= 0 || !NotificationCenter.matches(ctx, account, source)) return false;
-            JSONObject session = new SessionStore(ctx).read();
-            String base = primaryBase(work);
-            // Verify the primary database identity before a write after endpoint changes.
-            JSONObject identity = request(base + "/api/notifications?limit=1", session.optString("token"), null, work);
-            if (!source.equals(identity.optString("source_id", "legacy-primary"))
-                    || !account.equals(identity.optString("user_id", account))) return false;
-            if (!sameSession(ctx, session) || !NotificationCenter.matches(ctx, account, source)) return false;
-            JSONObject response = request(base + "/api/notifications/read", session.optString("token"),
-                    new JSONObject().put("id", id).put("revision", revision).toString(), work);
-            if (response.has("applied") && !response.optBoolean("applied")) { pollOnceAsync(ctx); return false; }
-            if (response.has("ok") && !response.optBoolean("ok")) return false;
-            synchronized (NotificationCenter.LOCK) {
-                if (sameSession(ctx, session) && NotificationCenter.matches(ctx, account, source)) {
-                    NotificationCenter.clearMessage(ctx, account, source, id, revision);
+            JSONObject obj = fetchJson(APK_VERSION_URL + "?t=" + System.currentTimeMillis(), work, 7000);
+            int remoteCode = obj.optInt("versionCode", 0);
+            String remoteName = obj.optString("versionName", "");
+            String notes = obj.optString("notes", "性能优化与体验升级");
+            int localCode = localVersionCode(ctx);
+            int notifiedCode = sp.getInt("notified_apk_code", 0);
+            if (remoteCode > localCode && remoteCode > notifiedCode) {
+                String title = "发现新版本 NovaHub v" + (remoteName.isEmpty() ? remoteCode : remoteName);
+                String firstLine = notes.split("\\r?\\n")[0].trim();
+                boolean sent = NotificationCenter.notifyDeduplicated(
+                        ctx, 900000L + remoteCode, remoteCode,
+                        "apk:" + remoteCode, title,
+                        firstLine.isEmpty() ? "点击打开应用一键下载升级" : firstLine,
+                        "apk_update");
+                if (sent) {
+                    sp.edit().putInt("notified_apk_code", remoteCode).apply();
                 }
             }
-            pollOnceAsync(ctx);
-            return true;
-        } catch (Exception ignored) { return false; }
+        } catch (Exception ignored) {}
     }
 
-    private static String primaryBase(Work work) throws Exception {
-        JSONObject endpoint = request(ENDPOINT_PRIMARY + "?t=" + System.currentTimeMillis(), null, null, work);
-        String base = endpoint.optString("url", "").replaceAll("/+$", "");
-        URL parsed = new URL(base);
-        if ((!"https".equals(parsed.getProtocol()) && !"http".equals(parsed.getProtocol())) || parsed.getHost().isEmpty()) {
-            throw new IllegalArgumentException("Invalid primary endpoint");
-        }
-        return base;
+    private static void checkWatchedEpisodes(Context ctx, SharedPreferences sp, Work work) {
+        try {
+            String raw = sp.getString("items", "[]");
+            JSONArray items = new JSONArray(raw);
+            if (items.length() == 0) return;
+            boolean changed = false;
+            int checkMax = Math.min(items.length(), 15);
+            for (int i = 0; i < checkMax; i++) {
+                if (work.cancelled()) break;
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String api = item.optString("api", "");
+                String vodId = item.optString("vodId", "");
+                String name = item.optString("name", "");
+                String srcId = item.optString("srcId", "");
+                int oldCount = item.optInt("count", 0);
+                if (!NativeHttpPolicy.isAllowedTargetUrl(api) || vodId.isEmpty()) continue;
+                try {
+                    String sep = api.contains("?") ? "&" : "?";
+                    String detailUrl = api + sep + "ac=detail&ids=" + URLEncoder.encode(vodId, "UTF-8");
+                    JSONObject resp = fetchJson(detailUrl, work, 6000);
+                    JSONArray list = resp.optJSONArray("list");
+                    if (list == null || list.length() == 0) continue;
+                    JSONObject vod = list.optJSONObject(0);
+                    if (vod == null) continue;
+                    int newCount = NativeHttpPolicy.countEpisodes(vod.optString("vod_play_url", ""));
+                    String newRemark = vod.optString("vod_remarks", "").trim();
+                    if (oldCount > 0 && newCount > oldCount) {
+                        long hashId = Math.abs((long) (api + "#" + vodId).hashCode()) + 1000L;
+                        String title = "《" + name + "》有新剧集更新";
+                        String body = !newRemark.isEmpty()
+                                ? ("已更新至 " + newRemark + "（共 " + newCount + " 集），点击立即观看")
+                                : ("剧集已更新至第 " + newCount + " 集，点击立即观看");
+                        String target = "vod:" + srcId + ":" + vodId;
+                        NotificationCenter.notifyDeduplicated(
+                                ctx, hashId, newCount,
+                                "vod:" + hashId + ":" + newCount, title, body, target);
+                    }
+                    if (newCount > 0 && newCount != oldCount) {
+                        item.put("count", newCount);
+                        if (!newRemark.isEmpty()) item.put("remark", newRemark);
+                        changed = true;
+                    }
+                } catch (Exception ignoredItem) {}
+            }
+            if (changed) {
+                sp.edit().putString("items", items.toString()).apply();
+            }
+        } catch (Exception ignored) {}
     }
-    private static JSONObject request(String target, String token, String body, Work work) throws Exception {
+
+    private static int localVersionCode(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= 28) return (int) pi.getLongVersionCode();
+            return pi.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static JSONObject fetchJson(String target, Work work, int maxTimeoutMs) throws Exception {
         if (work.cancelled()) throw new InterruptedException();
         HttpURLConnection connection = (HttpURLConnection) new URL(target).openConnection();
         work.connection = connection;
         try {
-            int timeout = (int) Math.max(1, Math.min(8000L, work.deadline - System.currentTimeMillis()));
+            int timeout = (int) Math.max(1000L, Math.min((long) maxTimeoutMs, work.deadline - System.currentTimeMillis()));
             connection.setConnectTimeout(timeout);
             connection.setReadTimeout(timeout);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("User-Agent", "NovaHub-Android-Poll");
-            if (token != null && !token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
-            if (body != null) {
-                connection.setRequestMethod("POST");
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                try (OutputStream out = connection.getOutputStream()) { out.write(body.getBytes(StandardCharsets.UTF_8)); }
-            }
+            connection.setInstanceFollowRedirects(true);
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) NovaHub/3.0");
             if (work.cancelled()) throw new InterruptedException();
-            if (connection.getResponseCode() != 200) throw new IllegalStateException("Primary endpoint failed");
+            if (connection.getResponseCode() != 200) {
+                throw new IllegalStateException("HTTP " + connection.getResponseCode());
+            }
             StringBuilder text = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (work.cancelled()) throw new InterruptedException();
                     text.append(line);
-                    if (text.length() > 2_000_000) throw new IllegalArgumentException("Response too large");
+                    if (text.length() > 1_500_000) throw new IllegalArgumentException("Response too large");
                 }
             }
-            if (work.cancelled()) throw new InterruptedException();
             return new JSONObject(text.toString());
-        } finally { connection.disconnect(); work.connection = null; }
+        } finally {
+            connection.disconnect();
+            work.connection = null;
+        }
     }
 }

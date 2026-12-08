@@ -10,12 +10,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-    </queries>
-
     <application
         android:allowBackup="true"
         android:hardwareAccelerated="true"
@@ -45,8 +39,6 @@
             android:name=".UpdatePollService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-
-        <receiver android:name=".NotificationReadReceiver" android:exported="false" />
 
         <provider
             android:name=".ApkFileProvider"

@@ -8,27 +8,16 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="icon.svg">
 <title>NovaHub · 星隅</title>
-<script src="api_routing.js?v=20261207-v263"></script>
 <script>
-NovaApiRouting.install(window);
 (function(){
-  // 开屏防卡死兜底：4.5 秒后自动移除遮罩；若主视图仍未渲染则显示可视重试提示（避免纯黑屏）
   setTimeout(function() {
     var s = document.getElementById('nhSplash');
     if (s) s.remove();
-    var v = document.getElementById('view');
-    if (v && !v.innerHTML.trim()) {
-      v.innerHTML = '<div style="padding:72px 24px;text-align:center;color:#d6d2c8;font-size:14px;line-height:1.8">'
-        + '<div style="font-size:16px;font-weight:600;color:#f3d285;margin-bottom:8px">网络较慢，正在重连星隅…</div>'
-        + '<div style="color:#8c8996;margin-bottom:18px">若长时间未加载完成，请点击下方按钮重新载入</div>'
-        + '<button onclick="location.reload()" style="padding:10px 26px;border-radius:99px;border:1px solid rgba(231,198,107,.5);background:rgba(231,198,107,.16);color:#f7ead1;font-size:14px">重新加载</button>'
-        + '</div>';
-    }
-  }, 4500);
+  }, 2500);
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=20261207-v263">
+<link rel="stylesheet" href="style.css?v=20261208-v300">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -60,9 +49,10 @@ NovaApiRouting.install(window);
     </svg>
   </div>
   <div class="nh-splash-brand">Nova<span>.</span>Hub</div>
-  <div class="nh-splash-sub">星隅 · 私人视听空间</div>
+  <div class="nh-splash-sub">星隅 · 纯本地私人视听空间</div>
   <div class="nh-splash-bar"><i></i></div>
 </div>
+
 <!-- 顶栏 -->
 <header class="topbar">
   <div class="logo" id="brandLogo"></div>
@@ -72,9 +62,9 @@ NovaApiRouting.install(window);
     <button id="searchClear" class="search-clear hidden" type="button" aria-label="清空搜索">×</button>
     <button id="searchBtn" class="search-submit" aria-label="搜索">搜索</button>
   </div>
-  <button id="btnNotif" class="notif-btn hidden" type="button" aria-label="更新提醒">
-    <span id="notifIco"></span>
-    <span id="notifBadge" class="notif-badge hidden">0</span>
+  <button id="btnQuickImport" class="quick-import-btn" type="button" aria-label="万能导源">
+    <span id="quickImportIco"></span>
+    <span>导源</span>
   </button>
 </header>
 <div id="topProgress" class="top-progress hidden" aria-hidden="true"></div>
@@ -86,17 +76,16 @@ NovaApiRouting.install(window);
 <!-- 悬浮 Mini 音乐播放条 -->
 <div id="miniBar" class="mini-bar hidden"></div>
 
-<!-- 全局三模块悬浮切换器 -->
+<!-- 全局双模块悬浮切换器（兼容横屏与备用切换） -->
 <div id="modeFab" class="mode-fab">
   <div id="fabMenu" class="fab-menu hidden">
     <button class="fab-item" data-mode="vod"></button>
     <button class="fab-item" data-mode="music"></button>
-    <button class="fab-item" data-mode="novel"></button>
   </div>
   <button id="fabBtn" class="fab-btn" aria-label="切换模块"></button>
 </div>
 
-<!-- 底部 Dock（影视/音乐/小说模式动态切换） -->
+<!-- 底部 Dock（影视/音乐双模式动态切换） -->
 <nav id="tabbar" class="tabbar"></nav>
 
 <!-- 视频播放器全屏浮层 -->
@@ -154,73 +143,6 @@ NovaApiRouting.install(window);
   <div id="epList" class="ep-list"></div>
 </div>
 
-<!-- 小说沉浸阅读器全屏浮层 -->
-<div id="readerLayer" class="reader-layer hidden" data-rtheme="dark">
-  <div id="readerHead" class="reader-head">
-    <button id="readerBack" class="nav-back" type="button" aria-label="返回上一页"></button>
-    <div class="reader-meta">
-      <div id="readerBookTitle" class="reader-book-title"></div>
-      <div id="readerChSub" class="reader-ch-sub"></div>
-    </div>
-    <button id="readerFsBtn" class="btn-back" aria-label="全屏"></button>
-    <button id="readerShelfBtn" class="btn-back"></button>
-  </div>
-
-  <div id="readerScroll" class="reader-scroll">
-    <article id="readerArticle" class="reader-article"></article>
-    <div id="readerCurlFx" class="reader-curl-fx" aria-hidden="true"></div>
-    <canvas id="readerSimCanvas" class="reader-sim-canvas hidden" aria-hidden="true"></canvas>
-    <div class="reader-inline-nav" id="readerInlineNav">
-      <button id="rPrevInline" class="btn ghost">上一章</button>
-      <button id="rTocInline" class="btn ghost">目录</button>
-      <button id="rNextInline" class="btn primary">下一章</button>
-    </div>
-  </div>
-
-  <div id="readerPageHud" class="reader-page-hud hidden"></div>
-
-  <div id="readerFoot" class="reader-foot">
-    <div class="reader-cfg-row">
-      <div class="reader-font-box">
-        <button id="rFontDec" class="r-pill" aria-label="减小字号">A-</button>
-        <span id="rFontVal" class="r-font-val">18</span>
-        <button id="rFontInc" class="r-pill" aria-label="增大字号">A+</button>
-      </div>
-      <div class="reader-mode-box">
-        <button class="r-pill r-pmode" data-pmode="scroll">上下</button>
-        <button class="r-pill r-pmode" data-pmode="slide">平滑</button>
-        <button class="r-pill r-pmode" data-pmode="sim">仿真</button>
-        <button class="r-pill r-pmode" data-pmode="none">无动</button>
-      </div>
-      <div class="reader-themes">
-        <button class="r-swatch dark" data-theme="dark" title="曜石暗夜">暗夜</button>
-        <button class="r-swatch sepia" data-theme="sepia" title="暖羊皮纸">羊皮</button>
-        <button class="r-swatch sage" data-theme="sage" title="松霜护眼">护眼</button>
-      </div>
-    </div>
-    <div class="reader-nav-row">
-      <button id="rPrevBtn" class="r-nav-btn">上一章</button>
-      <button id="rTocBtn" class="r-nav-btn"></button>
-      <button id="rTtsBtn" class="r-nav-btn"></button>
-      <button id="rNextBtn" class="r-nav-btn primary">下一章</button>
-    </div>
-  </div>
-
-  <div id="tocMask" class="toc-mask hidden">
-    <div class="toc-sheet">
-      <div class="toc-head">
-        <span id="tocTitle" class="toc-head-title">目录</span>
-        <button id="tocReverseBtn" class="btn ghost" style="padding:4px 10px;font-size:12px">倒序</button>
-      </div>
-      <div id="tocRangeChips" class="m-chips" style="padding:8px 14px 4px;margin:0"></div>
-      <div id="tocList" class="toc-list"></div>
-    </div>
-  </div>
-</div>
-
-<!-- 全屏强门禁锁屏层（未登录 / 体验期已结束未兑换卡密时接管界面） -->
-<div id="accessGateLayer" class="access-gate-layer hidden" role="dialog" aria-modal="true" aria-label="账号登录与卡密解锁"></div>
-
 <!-- 弹窗 -->
 <div id="modal" class="modal hidden">
   <div class="modal-card">
@@ -233,21 +155,15 @@ NovaApiRouting.install(window);
   </div>
 </div>
 
+<!-- 隐藏全局文件选择器（供万能导源中心读取 .json / .txt / .m3u 文件） -->
+<input type="file" id="globalSourceFileIn" accept=".json,.txt,.m3u,.m3u8,application/json,text/plain,*/*" style="display:none">
+
 <div id="toast" class="toast hidden"></div>
 
-<!-- 管理员免登录内嵌星隅控制台 -->
-<div id="adminEmbeddedMask" class="admin-embed-mask hidden" role="dialog" aria-modal="true" aria-label="星隅管理后台">
-  <header class="admin-embed-bar">
-    <button id="adminEmbedBack" class="nav-back" type="button" aria-label="关闭管理后台"></button>
-    <span class="admin-embed-title">星隅 · 管理控制台</span>
-    <span class="badge">管理员免登录</span>
-  </header>
-  <iframe id="adminEmbedFrame" class="admin-embed-frame" title="星隅管理后台"></iframe>
-</div>
-
-<script src="history_state.js?v=20261207-v263"></script>
-<script src="vod_client.js?v=20261207-v263"></script>
-<script src="auth_session.js?v=20261207-v263"></script>
-<script src="app.js?v=20261207-v263"></script>
+<script src="history_state.js?v=20261208-v300"></script>
+<script src="seed_data.js?v=20261208-v300"></script>
+<script src="source_importer.js?v=20261208-v300"></script>
+<script src="local_engine.js?v=20261208-v300"></script>
+<script src="app.js?v=20261208-v300"></script>
 </body>
 </html>

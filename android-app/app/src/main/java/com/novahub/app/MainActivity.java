@@ -2,6 +2,7 @@ package com.novahub.app;
 
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -21,23 +22,30 @@ import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.lang.ref.WeakReference;
-import java.util.UUID;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * NovaHub · 星隅 客户端主界面（支持原生全屏、歌词与进度通知栏、硬件亮度音量控制与自动更新）
+ * NovaHub · 星隅 v3.0.0 纯本地双核旗舰主界面：
+ * - 同源本地资产拦截秒开（100% 保留 https://kouyibaba.github.io localStorage 与 IndexedDB 数据）
+ * - 原生无跨域 HTTP / WebDAV 请求桥（影视多源并发、酷我无损直连、WebDAV 自动备份）
+ * - 手机本地文件选择器支持（导入 .json / .txt / .m3u 片源与音乐源）
+ * - 富媒体歌词通知栏、全屏手势亮度音量、DLNA 投屏、应用自动更新与本地追剧系统通知
  */
 public class MainActivity extends Activity {
     private static final String ENTRY_URL = "https://kouyibaba.github.io/novahub-web/";
+    private static final int REQ_PICK_FILE = 202;
     private static WeakReference<MainActivity> activeRef;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -45,24 +53,14 @@ public class MainActivity extends Activity {
     private View customView;
     private FrameLayout fullscreenContainer;
     private WebChromeClient.CustomViewCallback customViewCallback;
+    private ValueCallback<Uri[]> fileChooserCallback;
     private boolean jsFullscreen = false;
     private long lastBackTime = 0;
     private boolean backNavigationPending;
     private android.window.OnBackInvokedCallback systemBackCallback;
-    private NovelTtsController novelTts;
     private DlnaCastManager dlnaCastManager;
-    private SessionStore sessionStore;
-    private final Object sessionLock = new Object();
-    private String sessionNonce = "";
-    private int sessionSequence = -1;
-    private boolean sessionInjected;
-    private final PendingNotificationRoute notificationRoute = new PendingNotificationRoute();
-    private String notificationAccount = "";
-    private String notificationSource = "";
-    private boolean notificationLoginOpened;
-    private boolean routeEvaluationPending;
-    private boolean resumed;
-    private final Runnable notificationRouteRetry = this::dispatchPendingNotification;
+    private String pendingWatchTarget = "";
+    private boolean resumed = false;
     private volatile boolean trustedMainPage = false;
 
     /** 供 MediaNotifyService 回调网页端控制播放状态 */
@@ -93,13 +91,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         activeRef = new WeakReference<>(this);
-        sessionStore = new SessionStore(this);
+        WebAssetManager.ensureVersionSync(this, AppUpdater.getCurrentVersionCode(this));
         dlnaCastManager = new DlnaCastManager(this);
-        captureNotificationIntent(getIntent());
-        if (savedInstanceState != null && savedInstanceState.getLong("notification_id", -1) >= 0) {
-            notificationRoute.offer(savedInstanceState.getLong("notification_id"));
-            notificationAccount = savedInstanceState.getString("notification_account", "");
-            notificationSource = savedInstanceState.getString("notification_source", "");
+        captureWatchIntent(getIntent());
+        if (savedInstanceState != null) {
+            String savedTarget = savedInstanceState.getString("watch_target", "");
+            if (savedTarget != null && !savedTarget.isEmpty()) pendingWatchTarget = savedTarget;
         }
 
         Window window = getWindow();
@@ -114,66 +111,48 @@ public class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, systemBackCallback);
         }
-        novelTts = new NovelTtsController(this, (id, event, detail) -> {
-            if (!isFinishing() && isTrustedNovelPage()) {
-                webView.evaluateJavascript("window.__nhNovelTtsEvent && window.__nhNovelTtsEvent("
-                        + JSONObject.quote(id) + "," + JSONObject.quote(event) + "," + JSONObject.quote(detail) + ")", null);
-            }
-        });
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        // 静态 JS/CSS 允许磁盘缓存加速冷启动，入口 HTML 通过时间戳实时热更新
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
         webView.addJavascriptInterface(new NovaBridge(), "NovaNative");
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            if (isTrustedNovelPage() && enqueueSystemDownload(url, android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType))) {
+            if (isTrustedMainWebView() && enqueueSystemDownload(url,
+                    android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType))) {
                 Toast.makeText(MainActivity.this, "已加入系统下载队列", Toast.LENGTH_SHORT).show();
             }
         });
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse localResp = WebAssetManager.intercept(MainActivity.this, request);
+                if (localResp != null) return localResp;
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                boolean trusted = isTrustedPageUrl(url);
-                trustedMainPage = trusted;
-                routeEvaluationPending = false;
-                NotificationCenter.resetRouteIdentity();
-                synchronized (sessionLock) {
-                    sessionNonce = trusted ? UUID.randomUUID().toString() : "";
-                    sessionSequence = -1;
-                    sessionInjected = false;
-                }
-                if (novelTts != null) novelTts.stop();
+                trustedMainPage = isTrustedPageUrl(url);
                 super.onPageStarted(view, url, favicon);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (!isTrustedPageUrl(url) || !url.equals(view.getUrl())) return;
-                String nonce;
-                synchronized (sessionLock) {
-                    if (sessionInjected) return;
-                    nonce = sessionNonce;
-                    sessionInjected = true;
-                }
-                if (nonce.isEmpty()) return;
-                // Values enter only the trusted main frame via evaluateJavascript;
-                // no native getter exposes credentials to arbitrary subframes.
-                String saved = sessionStore.read().toString();
-                view.evaluateJavascript("(function(){var sequence=0;var nonce=" + JSONObject.quote(nonce)
-                        + ";var saved=JSON.parse(" + JSONObject.quote(saved) + ");"
-                        + "if(typeof window.__nhNativeSessionReady==='function')window.__nhNativeSessionReady(saved,"
-                        + "function(value){NovaNative.saveSession(nonce,++sequence,JSON.stringify(value));});"
-                        + "})()", result -> dispatchPendingNotification());
+                if (!isTrustedPageUrl(url)) return;
+                trustedMainPage = true;
+                dispatchPendingWatchTarget();
+                autoCheckHotfixIfDue();
             }
 
             @Override
@@ -206,6 +185,26 @@ public class MainActivity extends Activity {
                     Log.e("NovaWebView", cm.message() + " (" + cm.sourceId() + ":" + cm.lineNumber() + ")");
                 }
                 return super.onConsoleMessage(cm);
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback,
+                                             FileChooserParams fileChooserParams) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                }
+                fileChooserCallback = filePathCallback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    startActivityForResult(Intent.createChooser(intent, "选择片源 / 音乐源 / 备份文件"), REQ_PICK_FILE);
+                    return true;
+                } catch (Throwable e) {
+                    fileChooserCallback = null;
+                    Toast.makeText(MainActivity.this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
             }
 
             @Override
@@ -252,36 +251,77 @@ public class MainActivity extends Activity {
         AppUpdater.cleanupOldApks(this);
     }
 
-    private void loadEntryUrl() {
-        if (webView != null) {
-            webView.loadUrl(ENTRY_URL + "?t=" + System.currentTimeMillis());
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_FILE) {
+            if (fileChooserCallback == null) return;
+            Uri[] results = null;
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                if (data.getData() != null) {
+                    results = new Uri[]{data.getData()};
+                } else if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                    int cnt = data.getClipData().getItemCount();
+                    results = new Uri[cnt];
+                    for (int i = 0; i < cnt; i++) {
+                        results[i] = data.getClipData().getItemAt(i).getUri();
+                    }
+                }
+            }
+            fileChooserCallback.onReceiveValue(results);
+            fileChooserCallback = null;
         }
     }
 
-    private boolean isTrustedNovelPage() {
+    private void loadEntryUrl() {
+        if (webView != null) {
+            webView.loadUrl(ENTRY_URL);
+        }
+    }
+
+    private boolean isTrustedMainWebView() {
         return webView != null && isTrustedPageUrl(webView.getUrl());
     }
 
     private boolean isTrustedPageUrl(String url) {
         if (url == null) return false;
         Uri uri = Uri.parse(url);
-        return "https".equals(uri.getScheme()) && "kouyibaba.github.io".equals(uri.getHost())
+        return "https".equals(uri.getScheme()) && NativeHttpPolicy.ORIGIN_HOST.equals(uri.getHost())
                 && (uri.getPort() == -1 || uri.getPort() == 443)
-                && uri.getPath() != null && uri.getPath().startsWith("/novahub-web/");
+                && uri.getPath() != null
+                && ("/novahub-web".equals(uri.getPath()) || uri.getPath().startsWith(NativeHttpPolicy.BASE_PATH));
     }
 
-    /** 主文档加载失败时呈现可视暗黑重试页，避免纯黑屏 */
+    private void autoCheckHotfixIfDue() {
+        SharedPreferences sp = getSharedPreferences("novahub_prefs", MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        long last = sp.getLong("last_hotfix_check", 0L);
+        if (now >= last && now - last < 30 * 60_000L) return;
+        sp.edit().putLong("last_hotfix_check", now).apply();
+        WebAssetManager.checkHotfixAsync(getApplicationContext(), res -> {
+            if (res != null && res.optBoolean("updated", false)) {
+                final String json = res.toString();
+                mainHandler.post(() -> {
+                    if (!isFinishing() && webView != null && trustedMainPage) {
+                        webView.evaluateJavascript("window.__nhWebHotfixDone && window.__nhWebHotfixDone(" + json + ")", null);
+                    }
+                });
+            }
+        });
+    }
+
+    /** 主文档异常时的暗黑重试页兜底 */
     private void showErrorFallback(WebView view, String reason) {
         String safeReason = reason.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
         String html = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='margin:0;background:#090A0D;color:#E6E1D6;font-family:sans-serif;"
                 + "display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;padding:24px;box-sizing:border-box;text-align:center'>"
-                + "<div style='font-size:18px;font-weight:700;color:#E7C66B;margin-bottom:10px'>连接 NovaHub 失败</div>"
+                + "<div style='font-size:18px;font-weight:700;color:#E7C66B;margin-bottom:10px'>页面加载遇到问题</div>"
                 + "<div style='font-size:13px;color:#8C8996;margin-bottom:22px;max-width:300px;line-height:1.6'>" + safeReason + "</div>"
-                + "<button onclick=\"location.replace('" + ENTRY_URL + "?t=' + Date.now())\" "
+                + "<button onclick=\"location.replace('" + ENTRY_URL + "')\" "
                 + "style='padding:11px 28px;border-radius:99px;border:1px solid rgba(231,198,107,0.5);"
-                + "background:rgba(231,198,107,0.16);color:#F7EAD1;font-size:14px'>点击重试</button>"
+                + "background:rgba(231,198,107,0.16);color:#F7EAD1;font-size:14px'>重新载入</button>"
                 + "</body></html>";
         view.loadDataWithBaseURL(ENTRY_URL, html, "text/html", "utf-8", null);
     }
@@ -315,52 +355,51 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 提供给前端网页的原生控制桥（全屏、富媒体通知栏、硬件亮度、系统音量、自动更新） */
+    /** 提供给前端网页的原生控制桥 */
     public class NovaBridge {
         @JavascriptInterface
-        public void saveSession(String nonce, int sequence, String payload) {
-            synchronized (sessionLock) {
-                if (sessionNonce.isEmpty() || !sessionNonce.equals(nonce) || sequence <= sessionSequence) return;
-                try {
-                    boolean changed;
-                    synchronized (NotificationCenter.LOCK) {
-                        JSONObject previous = sessionStore.read();
-                        sessionStore.save(payload);
-                        JSONObject current = sessionStore.read();
-                        changed = !previous.optString("token").equals(current.optString("token"));
-                        if (changed) {
-                            UpdatePollService.cancelActive();
-                            NotificationCenter.resetRouteIdentity();
-                            if (!NotificationCenter.account(previous).equals(NotificationCenter.account(current))
-                                    || current.optString("token").isEmpty()) NotificationCenter.clearAll(MainActivity.this);
-                        }
+        public void httpRequest(final String reqId, final String url, final String method,
+                                final String headersJson, final String body, final int timeoutMs) {
+            if (!trustedMainPage || reqId == null || reqId.isEmpty()) return;
+            NativeHttpBridge.executeAsync(url, method, headersJson, body, timeoutMs, res -> {
+                final String json = res.toString();
+                final String safeReqId = JSONObject.quote(reqId);
+                mainHandler.post(() -> {
+                    if (!isFinishing() && webView != null && trustedMainPage) {
+                        webView.evaluateJavascript(
+                                "window.__nhNativeHttpDone && window.__nhNativeHttpDone(" + safeReqId + "," + json + ")",
+                                null);
                     }
-                    sessionSequence = sequence;
-                    if (changed) UpdatePollService.pollOnceAsync(MainActivity.this);
-                    mainHandler.post(() -> dispatchPendingNotification());
-                } catch (Exception error) {
-                    Log.w("NovaSession", "Session persistence unavailable");
-                }
-            }
-        }
-
-        @JavascriptInterface
-        public void speakNovel(final String text, final String id, final float rate, final float pitch) {
-            runOnUiThread(() -> {
-                if (novelTts != null && isTrustedNovelPage()) novelTts.speak(text, id, rate, pitch);
+                });
             });
         }
 
         @JavascriptInterface
-        public void stopNovelSpeech() {
-            runOnUiThread(() -> { if (novelTts != null) novelTts.stop(); });
+        public void syncWatchList(final String watchJson) {
+            if (!trustedMainPage) return;
+            UpdatePollService.saveWatchList(getApplicationContext(), watchJson);
         }
 
         @JavascriptInterface
-        public void openTtsSettings() {
-            runOnUiThread(() -> {
-                if (novelTts != null && isTrustedNovelPage()) novelTts.openSettings();
+        public void checkWebHotfix(final boolean manual) {
+            if (!trustedMainPage) return;
+            WebAssetManager.checkHotfixAsync(getApplicationContext(), res -> {
+                try {
+                    res.put("manual", manual);
+                } catch (Throwable ignored) {}
+                final String json = res.toString();
+                mainHandler.post(() -> {
+                    if (!isFinishing() && webView != null && trustedMainPage) {
+                        webView.evaluateJavascript("window.__nhWebHotfixDone && window.__nhWebHotfixDone(" + json + ")", null);
+                    }
+                });
             });
+        }
+
+        @JavascriptInterface
+        public String getWebAssetVersion() {
+            if (!trustedMainPage) return "{}";
+            return WebAssetManager.currentVersionInfo(getApplicationContext()).toString();
         }
 
         @JavascriptInterface
@@ -396,25 +435,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void showLocalNotification(final String title, final String content) {
             if (!trustedMainPage) return;
-            final String safeTitle = title != null && !title.trim().isEmpty() ? title.trim() : "NovaHub 新消息";
+            final String safeTitle = title != null && !title.trim().isEmpty() ? title.trim() : "NovaHub 提醒";
             final String safeBody = content != null ? content.trim() : "";
             runOnUiThread(() -> UpdatePollService.showNotificationNow(MainActivity.this, safeTitle, safeBody));
-        }
-
-        @JavascriptInterface
-        public void publishNotifications(String json) {
-            if (!trustedMainPage || json == null || json.length() > 2_000_000) return;
-            try {
-                NotificationCenter.publish(MainActivity.this, new JSONObject(json));
-                mainHandler.post(() -> dispatchPendingNotification());
-            } catch (Exception ignored) { }
-        }
-
-        @JavascriptInterface
-        public void clearNotifications(String json) {
-            if (!trustedMainPage || json == null || json.length() > 100_000) return;
-            try { NotificationCenter.clear(MainActivity.this, new JSONObject(json)); }
-            catch (Exception ignored) { }
         }
 
         @JavascriptInterface
@@ -426,8 +449,11 @@ public class MainActivity extends Activity {
         public void openNotificationSettings() {
             if (!trustedMainPage) return;
             runOnUiThread(() -> {
-                try { NotificationCenter.openSettings(MainActivity.this); }
-                catch (RuntimeException error) { Toast.makeText(MainActivity.this, "无法打开通知设置", Toast.LENGTH_SHORT).show(); }
+                try {
+                    NotificationCenter.openSettings(MainActivity.this);
+                } catch (RuntimeException error) {
+                    Toast.makeText(MainActivity.this, "无法打开通知设置", Toast.LENGTH_SHORT).show();
+                }
             });
         }
 
@@ -486,31 +512,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String getDeviceFingerprint() {
-            if (!trustedMainPage) return "";
-            try {
-                String aid = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (aid == null || aid.trim().isEmpty()) return "";
-                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-                byte[] digest = md.digest((aid.trim() + ":novahub-v1").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder("and_");
-                for (int i = 0; i < 12 && i < digest.length; i++) {
-                    sb.append(String.format(java.util.Locale.US, "%02x", digest[i] & 0xff));
-                }
-                return sb.toString();
-            } catch (Throwable ignored) {
-                return "";
-            }
-        }
-
-        @JavascriptInterface
         public void checkUpdate() {
             runOnUiThread(() -> AppUpdater.check(MainActivity.this, true));
         }
 
         @JavascriptInterface
         public boolean downloadMedia(final String url, final String filename) {
-            // @JavascriptInterface 运行在 JavaBridge 后台线程，禁止直接调用 webView.getUrl()
             if (!trustedMainPage) return false;
             try {
                 return enqueueSystemDownload(url, filename);
@@ -532,12 +539,12 @@ public class MainActivity extends Activity {
                 JSONObject res = new JSONObject();
                 try {
                     res.put("ok", error == null);
-                    res.put("devices", devices != null ? devices : new org.json.JSONArray());
+                    res.put("devices", devices != null ? devices : new JSONArray());
                     if (error != null) res.put("error", error);
                 } catch (Throwable ignored) {}
                 final String json = res.toString();
                 mainHandler.post(() -> {
-                    if (!isFinishing() && webView != null && isTrustedNovelPage()) {
+                    if (!isFinishing() && isTrustedMainWebView()) {
                         webView.evaluateJavascript("window.__nhDlnaDevices && window.__nhDlnaDevices(" + json + ")", null);
                     }
                 });
@@ -561,10 +568,10 @@ public class MainActivity extends Activity {
             if (!trustedMainPage) return false;
             runOnUiThread(() -> {
                 try {
-                    startActivity(new android.content.Intent(Settings.ACTION_CAST_SETTINGS));
+                    startActivity(new Intent(Settings.ACTION_CAST_SETTINGS));
                 } catch (Throwable ignored) {
                     try {
-                        startActivity(new android.content.Intent(Settings.ACTION_DISPLAY_SETTINGS));
+                        startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
                     } catch (Throwable e2) {
                         Toast.makeText(MainActivity.this, "请在系统设置中打开无线投屏", Toast.LENGTH_SHORT).show();
                     }
@@ -580,10 +587,10 @@ public class MainActivity extends Activity {
             }
             runOnUiThread(() -> {
                 try {
-                    android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
                     intent.setDataAndType(Uri.parse(url), "video/*");
                     if (title != null && !title.isEmpty()) intent.putExtra("title", title);
-                    startActivity(android.content.Intent.createChooser(intent, "选择外部播放器播放/投屏"));
+                    startActivity(Intent.createChooser(intent, "选择外部播放器播放/投屏"));
                 } catch (Throwable e) {
                     Toast.makeText(MainActivity.this, "未找到可用的外部播放器", Toast.LENGTH_SHORT).show();
                 }
@@ -601,7 +608,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
         final String json = res.toString();
         mainHandler.post(() -> {
-            if (!isFinishing() && webView != null && isTrustedNovelPage()) {
+            if (!isFinishing() && isTrustedMainWebView()) {
                 webView.evaluateJavascript("window.__nhDlnaResult && window.__nhDlnaResult(" + json + ")", null);
             }
         });
@@ -637,108 +644,75 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onNewIntent(android.content.Intent intent) {
+    protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        captureNotificationIntent(intent);
-        dispatchPendingNotification();
+        captureWatchIntent(intent);
+        dispatchPendingWatchTarget();
     }
 
-    private void captureNotificationIntent(android.content.Intent intent) {
-        if (intent == null || !intent.getBooleanExtra("open_notifications", false)) return;
-        notificationRoute.offer(Math.max(0, intent.getLongExtra("notification_id", 0)));
-        notificationAccount = intent.getStringExtra("notification_account");
-        notificationSource = intent.getStringExtra("notification_source");
-        if (notificationAccount == null) notificationAccount = "";
-        if (notificationSource == null) notificationSource = "";
-        notificationLoginOpened = false;
-    }
-
-    private void dispatchPendingNotification() {
-        mainHandler.removeCallbacks(notificationRouteRetry);
-        long id = notificationRoute.peek();
-        long generation = notificationRoute.generation();
-        if (id < 0 || !resumed || isFinishing()) return;
-        if (webView == null || !trustedMainPage || !sessionInjected || routeEvaluationPending) {
-            mainHandler.postDelayed(notificationRouteRetry, 1000); return;
-        }
-        String currentAccount = NotificationCenter.account(sessionStore.read());
-        boolean needsLogin = !notificationAccount.isEmpty() && currentAccount.isEmpty();
-        boolean needsSource = false;
-        if (!notificationAccount.isEmpty() && !currentAccount.isEmpty() && !notificationAccount.equals(currentAccount)) {
-            Toast.makeText(this, "该消息属于另一个账号，请切换账号后在消息中心查看", Toast.LENGTH_LONG).show();
-            consumeNotificationRoute(id, generation); return;
-        }
-        if (!needsLogin && !notificationSource.isEmpty()
-                && !notificationSource.equals(NotificationCenter.routeSource(currentAccount))) {
-            String currentSource = NotificationCenter.routeSource(currentAccount);
-            if (!currentSource.isEmpty()) {
-                Toast.makeText(this, "消息所属数据节点已切换，请在消息中心查看当前消息", Toast.LENGTH_LONG).show();
-                notificationRoute.offer(0);
-                notificationSource = "";
-                mainHandler.postDelayed(notificationRouteRetry, 1000); return;
-            }
-            // Show the center's loading/error state while retaining the exact target for a verified digest.
-            needsSource = true;
-        }
-        final boolean deferTarget = needsLogin || needsSource;
-        if (deferTarget && notificationLoginOpened) {
-            mainHandler.postDelayed(notificationRouteRetry, 1000); return;
-        }
-        if (customView != null && webView.getWebChromeClient() != null) webView.getWebChromeClient().onHideCustomView();
-        jsFullscreen = false;
-        applyImmersive(false);
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        long target = deferTarget ? 0 : id;
-        String expectedNonce = sessionNonce;
-        routeEvaluationPending = true;
-        webView.evaluateJavascript("(function(){if(window.__nhNotificationsReady!==true || typeof window.__nhOpenNotifications!=='function')return false;"
-                + "if(window.__nhExitFs)window.__nhExitFs();return window.__nhOpenNotifications(" + target + ")===true;})()", result -> {
-            routeEvaluationPending = false;
-            if ("true".equals(result) && expectedNonce.equals(sessionNonce) && trustedMainPage) {
-                if (deferTarget) notificationLoginOpened = true;
-                else consumeNotificationRoute(id, generation);
-            }
-            if (notificationRoute.peek() >= 0 && resumed) mainHandler.postDelayed(notificationRouteRetry, 1000);
-        });
-    }
-
-    private void consumeNotificationRoute(long id, long generation) {
-        notificationRoute.acknowledge(id, generation, true);
-        if (notificationRoute.peek() < 0 && getIntent() != null) {
-            getIntent().removeExtra("open_notifications");
-            getIntent().removeExtra("notification_id");
+    private void captureWatchIntent(Intent intent) {
+        if (intent == null) return;
+        String target = intent.getStringExtra("watch_target");
+        if (target != null && !target.trim().isEmpty()) {
+            pendingWatchTarget = target.trim();
         }
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) {
-        state.putLong("notification_id", notificationRoute.peek());
-        state.putString("notification_account", notificationAccount);
-        state.putString("notification_source", notificationSource);
+    private void dispatchPendingWatchTarget() {
+        if (pendingWatchTarget == null || pendingWatchTarget.isEmpty() || !resumed || isFinishing()) return;
+        if ("apk_update".equals(pendingWatchTarget)) {
+            pendingWatchTarget = "";
+            if (getIntent() != null) getIntent().removeExtra("watch_target");
+            AppUpdater.check(this, true);
+            return;
+        }
+        if (webView == null || !trustedMainPage) return;
+        final String target = pendingWatchTarget;
+        webView.evaluateJavascript(
+                "(function(){if(typeof window.__nhOpenWatchTarget!=='function')return false;"
+                        + "return window.__nhOpenWatchTarget(" + JSONObject.quote(target) + ")===true;})()",
+                result -> {
+                    if ("true".equals(result)) {
+                        pendingWatchTarget = "";
+                        if (getIntent() != null) getIntent().removeExtra("watch_target");
+                    }
+                });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putString("watch_target", pendingWatchTarget);
         super.onSaveInstanceState(state);
     }
 
-    @Override protected void onResume() {
+    @Override
+    protected void onResume() {
         super.onResume();
         resumed = true;
         AppUpdater.resumePendingInstall(this);
         AppUpdater.check(this, false);
         UpdatePollService.pollOnceAsync(this);
-        dispatchPendingNotification();
-        if (webView != null && trustedMainPage) webView.evaluateJavascript("window.dispatchEvent(new Event('nh-notification-status'))", null);
+        dispatchPendingWatchTarget();
+        if (webView != null && trustedMainPage) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('nh-notification-status'))", null);
+        }
     }
 
-    @Override protected void onPause() {
+    @Override
+    protected void onPause() {
         resumed = false;
-        mainHandler.removeCallbacks(notificationRouteRetry);
         super.onPause();
     }
 
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(requestCode, permissions, grants);
         if (requestCode == 101) {
             UpdatePollService.pollOnceAsync(this);
-            if (webView != null && trustedMainPage) webView.evaluateJavascript("window.dispatchEvent(new Event('nh-notification-status'))", null);
+            if (webView != null && trustedMainPage) {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('nh-notification-status'))", null);
+            }
         }
     }
 
@@ -760,7 +734,7 @@ public class MainActivity extends Activity {
             webView.evaluateJavascript("window.__nhExitFs && window.__nhExitFs()", null);
             return;
         }
-        if (isTrustedNovelPage()) {
+        if (isTrustedMainWebView()) {
             backNavigationPending = true;
             webView.evaluateJavascript("(function(){if(typeof window.__nhHandleBack!=='function')return 'legacy';"
                     + "return window.__nhHandleBack()?'handled':'root';})()", result -> {
@@ -799,11 +773,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        mainHandler.removeCallbacks(notificationRouteRetry);
         if (Build.VERSION.SDK_INT >= 33 && systemBackCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBackCallback);
         }
-        if (novelTts != null) novelTts.shutdown();
         if (dlnaCastManager != null) dlnaCastManager.shutdown();
         MediaNotifyService.clear(this);
         super.onDestroy();

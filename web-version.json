@@ -1,0 +1,17 @@
+{
+  "version": "v3.0.0",
+  "build": 2026120801,
+  "notes": "升级至 v3.0.0 纯本地无后台双核旗舰版（万能导源中心 + 长片名季数角标 + 多音源无损音乐）",
+  "files": [
+    "index.html",
+    "style.css",
+    "app.js",
+    "sources.json",
+    "seed_data.js",
+    "source_importer.js",
+    "local_engine.js",
+    "history_state.js",
+    "icon.svg",
+    "manifest.json"
+  ]
+}

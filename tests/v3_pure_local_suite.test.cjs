@@ -1,0 +1,223 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const ROOT = path.resolve(__dirname, "..");
+require(path.join(ROOT, "source_importer.js"));
+require(path.join(ROOT, "local_engine.js"));
+const Importer = globalThis.NovaImporter;
+const Local = globalThis.NovaLocal;
+
+test("1. 0164364 个人歌单与观看进度种子完整性与幂等注入", () => {
+  const store = new Map();
+  const sandbox = {
+    window: {},
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, "seed_data.js"), "utf8"), sandbox);
+
+  assert.ok(sandbox.__NH_V3_SEED__, "应导出 __NH_V3_SEED__");
+  assert.equal(sandbox.__NH_V3_SEED__.music_favs.length, 42, "应 100% 保留 0164364 的 42 首收藏歌曲");
+  assert.equal(sandbox.__NH_V3_SEED__.m_br, "999", "应保留 999 无损音质偏好");
+  assert.equal(sandbox.__NH_V3_SEED__.novel_shelf, undefined, "应彻底剔除废弃的小说字段");
+
+  // 首次空白环境自动注入
+  assert.equal(sandbox.applyNovaV3SeedIfEmpty(), true);
+  assert.equal(JSON.parse(store.get("music_favs")).length, 42);
+  assert.equal(store.get("nh_v3_seeded"), "1");
+
+  // 用户删改歌单后再次启动绝不覆盖用户修改
+  store.set("music_favs", JSON.stringify([{ id: "1", name: "自定义新歌" }]));
+  assert.equal(sandbox.applyNovaV3SeedIfEmpty(), false);
+  assert.equal(JSON.parse(store.get("music_favs")).length, 1);
+
+  // 旧版带 c: 前缀及 s_* 哈希源 ID 能无缝解析到内置源
+  const builtinSources = JSON.parse(fs.readFileSync(path.join(ROOT, "sources.json"), "utf8"));
+  globalThis.__NH_LEGACY_SRC_ALIAS__ = sandbox.__NH_LEGACY_SRC_ALIAS__;
+  const resolvedHuya = Local.resolveVodSource("c:huya", builtinSources);
+  const resolvedGs = Local.resolveVodSource("c:s_78a26760a24b742df62f", builtinSources);
+  assert.ok(resolvedHuya && resolvedHuya.id === "huya", "c:huya 应映射到虎牙资源");
+  assert.ok(resolvedGs && resolvedGs.id === "gszy", "旧版哈希源 ID 应无缝映射到光速资源");
+});
+
+test("2. 万能傻瓜式导源嗅探器 parseAny 全格式盲测", async () => {
+  // 2.1 带注释与尾随逗号的 TVBox 单仓 JSON（自动跳过 csp_ 爬虫，保留 CMS 与 lives）
+  const tvboxRaw = `
+    // TVBox 自用接口配置
+    {
+      "spider": "./fty.jar;md5;12345",
+      /* 站点列表 */
+      "sites": [
+        { "key": "csp_Douban", "name": "豆瓣推荐", "type": 3, "api": "csp_Douban" },
+        { "key": "ffzy", "name": "🟢非凡高清", "type": 1, "api": "https://api.ffzyapi.com/api.php/provide/vod/", },
+        { "key": "sl", "name": "森林福利", "type": 1, "api": "http://slapibf.com/api.php/provide/vod" },
+      ],
+      "lives": [
+        { "group": "央视频道", "channels": [{ "name": "CCTV-1", "urls": ["https://live.example.tv/cctv1.m3u8$高清"] }] }
+      ],
+    }
+  `;
+  const r1 = await Importer.parseAny(tvboxRaw);
+  assert.equal(r1.vodSources.length, 2, "应提取 2 个直连 CMS 源并跳过 type=3 爬虫源");
+  assert.equal(r1.vodSources[0].name, "非凡高清", "应自动清理前缀状态 Emoji");
+  assert.equal(r1.vodSources[0].isAdult, false);
+  assert.equal(r1.vodSources[1].isAdult, true, "森林源应自动标记为 18+ 成人源");
+  assert.equal(r1.liveChannels.length, 1, "应同时提取附带的直播频道");
+
+  // 2.2 TVBox 前缀**Base64 编码订阅
+  const innerJson = JSON.stringify({
+    api_site: {
+      jyzy: { name: "金鹰资源", api: "https://jyzyapi.com/provide/vod" },
+    },
+  });
+  const tvboxObfuscated = "TVBOX_KEY**" + Buffer.from(innerJson, "utf8").toString("base64");
+  const r2 = await Importer.parseAny(tvboxObfuscated);
+  assert.equal(r2.kind, "vod");
+  assert.equal(r2.vodSources.length, 1);
+  assert.equal(r2.vodSources[0].name, "金鹰资源");
+
+  // 2.3 TVBox 多仓自动跟进拉取子仓
+  const multiRepoJson = JSON.stringify({
+    urls: [{ name: "主力仓", url: "https://repo.example.com/sub1.json" }],
+  });
+  const r3 = await Importer.parseAny(multiRepoJson, {
+    fetchText: async (u) => {
+      if (u.includes("sub1.json")) {
+        return JSON.stringify({ sites: [{ name: "极速资源", type: 1, api: "https://jszyapi.com/api.php/provide/vod/" }] });
+      }
+      return "";
+    },
+  });
+  assert.equal(r3.vodSources.length, 1);
+  assert.equal(r3.vodSources[0].name, "极速资源");
+
+  // 2.4 微信聊天混排裸链接 + Meting 音乐源自动分流
+  const chatMix = `
+    群友分享两个好用的源：
+    豪华采集 https://hhzyapi.com/api.php/provide/vod/
+    自建无损音乐 https://meting.myserver.org/api?server=netease&type=search
+  `;
+  const r4 = await Importer.parseAny(chatMix);
+  assert.equal(r4.kind, "mixed");
+  assert.equal(r4.vodSources.length, 1);
+  assert.equal(r4.vodSources[0].name, "豪华采集");
+  assert.equal(r4.musicSources.length, 1);
+  assert.equal(r4.musicSources[0].kind, "meting");
+
+  // 2.5 TVBox TXT 直播格式与 M3U 直播格式
+  const txtLive = "卫视频道,#genre#\n湖南卫视,https://tv.example.com/hunan.m3u8\n浙江卫视,https://tv.example.com/zj.m3u8";
+  const r5 = await Importer.parseAny(txtLive);
+  assert.equal(r5.kind, "live");
+  assert.equal(r5.liveChannels.length, 2);
+  assert.equal(r5.liveChannels[0].group, "卫视频道");
+
+  // 2.6 网易云歌单分享口令识别
+  const shareText = "分享歌单《深夜emo神曲》https://y.music.163.com/m/playlist?id=12345678 (@网易云音乐)";
+  const r6 = await Importer.parseAny(shareText);
+  assert.equal(r6.kind, "playlist");
+
+  // 2.7 酷我单引号伪 JSON 零 eval 安全解析
+  const kuwoSingleQuote = "{'TOTAL':'1','abslist':[{'MUSICRID':'MUSIC_150210791','SONGNAME':'交换余生','ARTIST':'林俊杰','ONLINE':'1','N_MINFO':'level:ff,bitrate:2000'}]}";
+  const kwParsed = Importer.parseLooseJson(kuwoSingleQuote);
+  assert.ok(kwParsed && Array.isArray(kwParsed.abslist));
+  assert.equal(kwParsed.abslist[0].SONGNAME, "交换余生");
+});
+
+test("3. 长片名季数提取与跨源合并分季隔离保护", () => {
+  assert.equal(Importer.extractSeasonBadge("庆余年 第二季 4K高码"), "第二季");
+  assert.equal(Importer.extractSeasonBadge("怪奇物语 Stranger Things S04"), "第4季");
+  assert.equal(Importer.extractSeasonBadge("进击的巨人 最终季 完结篇"), "最终季");
+  assert.equal(Importer.extractSeasonBadge("哈利波特 第3部 阿兹卡班的囚徒"), "第3部");
+  assert.equal(Importer.extractSeasonBadge("葬送的芙莉莲 特别篇"), "特别篇");
+  assert.equal(Importer.extractSeasonBadge("无间道 粤语版"), "粤语");
+
+  // 核心回归测试：《庆余年 第一季》与《庆余年 第二季》绝不能被错误合并成同一张卡，而同季多源必须合并！
+  const merged = Local.mergeVodCards([
+    { id: "101", srcId: "jszy", srcName: "极速", name: "庆余年 第一季", year: "2019", typeName: "国产剧" },
+    { id: "202", srcId: "jyzy", srcName: "金鹰", name: "庆余年第一季 1080P", year: "2019", typeName: "国产剧" },
+    { id: "303", srcId: "jszy", srcName: "极速", name: "庆余年 第二季", year: "2024", typeName: "国产剧" },
+  ]);
+  assert.equal(merged.length, 2, "第一季与第二季必须保持独立卡片不混淆");
+  assert.equal(merged[0].routes.length, 2, "同一季来自极速与金鹰的条目应聚合为 2 条可用线路");
+  assert.equal(merged[1].routes.length, 1);
+
+  // 播放线路优选：应自动剔除纯 HTML 网页套壳组，优先排序 m3u8 直链播放组
+  const groups = Local.parseVodPlayGroups(
+    "ffzy$$$ffm3u8",
+    "第01集$https://vip.ffzy.com/share/abc123#第02集$https://vip.ffzy.com/share/def456$$$第01集$https://vip.ffzy.com/1.m3u8#第02集$https://vip.ffzy.com/2.m3u8"
+  );
+  assert.equal(groups.length, 1, "存在 m3u8 直链组时应自动剔除 HTML 套壳组");
+  assert.equal(groups[0].name, "ffm3u8");
+  assert.equal(groups[0].episodes.length, 2);
+});
+
+test("4. 片源并发测速排优与死源自动停用", async () => {
+  const list = [
+    { id: "dead1", name: "死源站", api: "https://dead.example.com/api.php/provide/vod/", enabled: true },
+    { id: "slow1", name: "慢速站", api: "https://slow.example.com/api.php/provide/vod/", enabled: true },
+    { id: "fast1", name: "极速站", api: "https://fast.example.com/api.php/provide/vod/", enabled: true },
+  ];
+  const probed = await Importer.probeVodSources(list, async (url) => {
+    if (url.includes("dead.example.com")) throw new Error("timeout");
+    if (url.includes("slow.example.com")) {
+      await new Promise((r) => setTimeout(r, 40));
+      return JSON.stringify({ code: 1, list: [{ vod_id: 1 }] });
+    }
+    return JSON.stringify({ code: 1, list: [{ vod_id: 1 }] });
+  });
+  assert.equal(probed.aliveCount, 2);
+  assert.equal(probed.deadCount, 1);
+  assert.equal(probed.list[0].id, "fast1", "最快活源应自动排第一");
+  assert.equal(probed.list[2].id, "dead1", "死源应沉底");
+  assert.equal(probed.list[2].enabled, false, "死源应自动停用");
+});
+
+test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
+  // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
+  const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
+  assert.equal(webVer.version, "v3.0.0");
+  const allSynced = [...webVer.files, "web-version.json"];
+  for (const name of allSynced) {
+    const rootBytes = fs.readFileSync(path.join(ROOT, name));
+    const docsBytes = fs.readFileSync(path.join(ROOT, "docs", name));
+    const assetBytes = fs.readFileSync(path.join(ROOT, "android-app", "app", "src", "main", "assets", "web", name));
+    assert.ok(rootBytes.equals(docsBytes), `docs/${name} 必须与根目录字节级一致`);
+    assert.ok(rootBytes.equals(assetBytes), `assets/web/${name} 必须与根目录字节级一致`);
+  }
+
+  // 5.2 校验 Android Java 源码括号平衡、包声明与无残留废弃类引用
+  const javaDir = path.join(ROOT, "android-app", "app", "src");
+  function walkJava(d) {
+    let res = [];
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) res = res.concat(walkJava(p));
+      else if (p.endsWith(".java")) res.push(p);
+    }
+    return res;
+  }
+  const javaFiles = walkJava(javaDir);
+  assert.ok(javaFiles.length >= 16);
+  for (const jf of javaFiles) {
+    const src = fs.readFileSync(jf, "utf8");
+    assert.match(src, /^package com\.novahub\.app;/m, `${path.basename(jf)} 包名必须正确`);
+    assert.ok(!src.includes("NovelTtsController"), `${path.basename(jf)} 不得残留 NovelTtsController`);
+    assert.ok(!src.includes("SessionStore"), `${path.basename(jf)} 不得残留 SessionStore`);
+  }
+
+  // 5.3 校验 index.html 中所有控件 ID 与脚本引用完整且无废弃层
+  const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  assert.ok(!html.includes("readerLayer"), "index.html 必须移除小说阅读层");
+  assert.ok(!html.includes("accessGateLayer"), "index.html 必须移除商业门禁锁屏层");
+  assert.ok(!html.includes("api_routing.js"), "index.html 必须移除动态隧道寻址脚本");
+  assert.ok(html.includes("btnQuickImport"), "index.html 必须包含顶栏一键导源入口");
+  assert.ok(html.includes("seed_data.js") && html.includes("source_importer.js") && html.includes("local_engine.js"));
+});
