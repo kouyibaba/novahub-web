@@ -17,7 +17,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=20261208-v301">
+<link rel="stylesheet" href="style.css?v=20261208-v302">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -55,17 +55,19 @@
 
 <!-- 顶栏 -->
 <header class="topbar">
-  <div class="logo" id="brandLogo"></div>
+  <div class="topbar-brand-row">
+    <div class="logo" id="brandLogo"></div>
+    <button id="btnQuickImport" class="quick-import-btn" type="button" aria-label="万能导源">
+      <span id="quickImportIco"></span>
+      <span>导源</span>
+    </button>
+  </div>
   <div class="search-box">
     <span class="search-ico" id="topSearchIco"></span>
-    <input id="searchInput" class="search" type="search" placeholder="搜索影片或演员">
+    <input id="searchInput" class="search" type="search" placeholder="搜索剧名、电影或第几季">
     <button id="searchClear" class="search-clear hidden" type="button" aria-label="清空搜索">×</button>
     <button id="searchBtn" class="search-submit" aria-label="搜索">搜索</button>
   </div>
-  <button id="btnQuickImport" class="quick-import-btn" type="button" aria-label="万能导源">
-    <span id="quickImportIco"></span>
-    <span>导源</span>
-  </button>
 </header>
 <div id="topProgress" class="top-progress hidden" aria-hidden="true"></div>
 <div id="searchHistPop" class="search-hist-pop hidden"></div>
@@ -99,6 +101,12 @@
   <div class="player-box">
     <video id="video" playsinline webkit-playsinline x-webkit-airplay="allow" x5-video-player-type="h5"></video>
     <div id="playerDimmer" class="player-dimmer" aria-hidden="true"></div>
+    <div id="playerLoading" class="player-loading hidden" role="status" aria-live="polite">
+      <div class="pl-spinner" aria-hidden="true"></div>
+      <div class="pl-load-title" id="playerLoadingText">正在缓冲…</div>
+      <div class="pl-load-speed" id="playerLoadingSpeed">当前网速：测速中…</div>
+      <button type="button" id="btnLoadingSwitchRoute" class="pl-load-switch hidden">太卡？一键换源</button>
+    </div>
     <div id="playerTip" class="player-tip"></div>
     <div id="playerGestureToast" class="player-gesture-toast hidden" aria-hidden="true"></div>
     <div id="playerHud" class="player-hud hidden" aria-hidden="true"></div>
@@ -128,6 +136,7 @@
           <option value="2">2.0x</option>
         </select>
         <select id="qualitySel"><option>自动</option></select>
+        <button id="btnSwitchRoute" class="player-tool-btn hidden" type="button" aria-label="切换片源线路">换源</button>
         <button id="btnFwd30" class="player-tool-btn" type="button" aria-label="快进30秒">+30s</button>
         <button id="btnFwd60" class="player-tool-btn" type="button" aria-label="快进1分钟">+1m</button>
         <button id="btnNextEp" class="player-tool-btn hidden" type="button" aria-label="下一集">下一集</button>
@@ -160,10 +169,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=20261208-v301"></script>
-<script src="seed_data.js?v=20261208-v301"></script>
-<script src="source_importer.js?v=20261208-v301"></script>
-<script src="local_engine.js?v=20261208-v301"></script>
-<script src="app.js?v=20261208-v301"></script>
+<script src="history_state.js?v=20261208-v302"></script>
+<script src="seed_data.js?v=20261208-v302"></script>
+<script src="source_importer.js?v=20261208-v302"></script>
+<script src="local_engine.js?v=20261208-v302"></script>
+<script src="app.js?v=20261208-v302"></script>
 </body>
 </html>

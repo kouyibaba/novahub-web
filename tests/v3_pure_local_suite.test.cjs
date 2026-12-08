@@ -253,7 +253,7 @@ test("4.5 原生分类解析与真实 type_id 分流请求不误判失效", asyn
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.1");
+  assert.equal(webVer.version, "v3.0.2");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));
@@ -289,5 +289,23 @@ test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致�
   assert.ok(!html.includes("accessGateLayer"), "index.html 必须移除商业门禁锁屏层");
   assert.ok(!html.includes("api_routing.js"), "index.html 必须移除动态隧道寻址脚本");
   assert.ok(html.includes("btnQuickImport"), "index.html 必须包含顶栏一键导源入口");
+  assert.ok(html.includes("topbar-brand-row"), "index.html 必须使用品牌与搜索框两行独占布局");
+  assert.ok(html.includes("btnSwitchRoute"), "index.html 必须包含播放中换源按钮");
+  assert.ok(html.includes("playerLoading") && html.includes("playerLoadingSpeed"), "index.html 必须包含居中缓冲与实时网速显示");
   assert.ok(html.includes("seed_data.js") && html.includes("source_importer.js") && html.includes("local_engine.js"));
+
+  const css = fs.readFileSync(path.join(ROOT, "style.css"), "utf8");
+  assert.ok(css.includes(".topbar-brand-row") && css.includes("flex-direction: column"), "style.css 顶栏必须设为两行纵向排布");
+  assert.ok(css.includes(".player-loading") && css.includes(".route-switch-item"));
+
+  // 5.4 提取并校验网速格式化逻辑
+  const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+  const fnMatch = appSrc.match(/function formatNetSpeed\(bytesPerSec\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "app.js 必须定义 formatNetSpeed");
+  const speedBox = {};
+  vm.runInNewContext(fnMatch[0], speedBox);
+  assert.equal(speedBox.formatNetSpeed(0), "测速中…");
+  assert.equal(speedBox.formatNetSpeed(512), "512 B/s");
+  assert.equal(speedBox.formatNetSpeed(350 * 1024), "350 KB/s");
+  assert.equal(speedBox.formatNetSpeed(2.5 * 1048576), "2.50 MB/s");
 });

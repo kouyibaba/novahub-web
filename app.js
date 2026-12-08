@@ -1,7 +1,7 @@
 /* NovaHub · 星隅 v3.0.0 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 万能傻瓜式导源中心） */
 "use strict";
 
-const WEB_VERSION = "v3.0.1";
+const WEB_VERSION = "v3.0.2";
 
 /* ============ 0. 首次启动自动载入个人歌单与观看种子数据 ============ */
 if (typeof window !== "undefined" && typeof window.applyNovaV3SeedIfEmpty === "function") {
@@ -2253,7 +2253,10 @@ async function openDetail(v, _fromBack) {
       if (!eps[idx]) return toast("暂无可用播放剧集");
       const backupGroups = detail.groups.filter((_, gi) => gi !== activeGroupIdx);
       const managedCtx = {
-        item: { name: detail.name, year: detail.year, typeName: detail.typeName },
+        item: { name: detail.name, year: detail.year, typeName: detail.typeName, pic: detail.pic },
+        allGroups: detail.groups.slice(),
+        activeGroupIdx,
+        routes: routesList.slice(),
         backupGroups: backupGroups.slice(),
         attempts: 0,
         tried: new Set([detail.srcId + ":" + detail.id]),
@@ -2474,7 +2477,77 @@ async function doSearch(q, _fromBack) {
 }
 
 /* ============ 视频播放器 ============ */
-const P = { hls: null, flv: null, eps: [], idx: 0, title: "", vodKey: "", isLive: false, _epState: null };
+const P = {
+  hls: null,
+  flv: null,
+  eps: [],
+  idx: 0,
+  title: "",
+  vodKey: "",
+  isLive: false,
+  _epState: null,
+  _net: { bps: 0, visible: false, stallTimer: null, lastProgressTime: -1, fragLoadedMap: new Map() },
+};
+
+/** 格式化视频实时下载速率（供缓冲加载层与测试复用） */
+function formatNetSpeed(bytesPerSec) {
+  const bps = Number(bytesPerSec) || 0;
+  if (!isFinite(bps) || bps <= 0) return "测速中…";
+  if (bps < 1024) return `${Math.round(bps)} B/s`;
+  if (bps < 1048576) return `${Math.round(bps / 1024)} KB/s`;
+  return `${(bps / 1048576).toFixed(2)} MB/s`;
+}
+if (typeof window !== "undefined") window.__nhFormatSpeed = formatNetSpeed;
+
+function resolveDisplaySpeedText() {
+  let bps = P._net.bps || 0;
+  if (bps <= 0 && P.hls && P.hls.bandwidthEstimate > 0) {
+    bps = P.hls.bandwidthEstimate / 8;
+  }
+  if (bps > 0) return "当前网速：" + formatNetSpeed(bps);
+  if (typeof navigator !== "undefined" && navigator.connection && navigator.connection.downlink > 0) {
+    return `网络估计：${(navigator.connection.downlink * 0.125).toFixed(1)} MB/s`;
+  }
+  return "当前网速：测速中…";
+}
+
+function showPlayerLoading(label = "正在缓冲…") {
+  const el = $("#playerLoading");
+  if (!el) return;
+  const txt = $("#playerLoadingText");
+  const spd = $("#playerLoadingSpeed");
+  const swBtn = $("#btnLoadingSwitchRoute");
+  if (txt) txt.textContent = label || "正在缓冲…";
+  if (spd) spd.textContent = resolveDisplaySpeedText();
+  el.classList.remove("hidden");
+  P._net.visible = true;
+  if (swBtn) swBtn.classList.add("hidden");
+  clearTimeout(P._net.stallTimer);
+  if (!P.isLive) {
+    P._net.stallTimer = setTimeout(() => {
+      if (P._net.visible && !$("#playerLayer")?.classList.contains("hidden")) {
+        $("#btnLoadingSwitchRoute")?.classList.remove("hidden");
+      }
+    }, 4000);
+  }
+}
+
+function updatePlayerLoadingSpeed(bps) {
+  if (!isFinite(bps) || bps <= 0) return;
+  P._net.bps = P._net.bps > 0 ? (P._net.bps * 0.45 + bps * 0.55) : bps;
+  if (P._net.visible) {
+    const spd = $("#playerLoadingSpeed");
+    if (spd) spd.textContent = "当前网速：" + formatNetSpeed(P._net.bps);
+  }
+}
+
+function hidePlayerLoading() {
+  clearTimeout(P._net.stallTimer);
+  P._net.stallTimer = null;
+  P._net.visible = false;
+  $("#playerLoading")?.classList.add("hidden");
+  $("#btnLoadingSwitchRoute")?.classList.add("hidden");
+}
 function getSkipCfg(vodKey) {
   if (!vodKey) return null;
   const map = get("skip_cfg", {});
@@ -2578,6 +2651,12 @@ function syncVodToolButtons() {
   $("#btnFwd60")?.classList.toggle("hidden", isLive);
   $("#btnSkipCfg")?.classList.toggle("hidden", isLive || !P.vodKey);
   $("#btnSkipCfg")?.classList.toggle("active", skipOn);
+  const swBtn = $("#btnSwitchRoute");
+  if (swBtn) {
+    swBtn.classList.toggle("hidden", isLive);
+    const gLen = P.managed?.allGroups?.length || 0;
+    swBtn.textContent = gLen > 1 ? `换源 (${gLen})` : "换源";
+  }
   $("#btnVodDownload")?.classList.toggle("hidden", isLive);
   $("#btnNextEp")?.classList.toggle("hidden", !hasNext);
   $("#btnFsEp")?.classList.toggle("hidden", !hasMulti);
@@ -2826,6 +2905,12 @@ function destroyPlayers() {
   P.mountToken = (P.mountToken || 0) + 1;
   abortVodPrefetch();
   if (P._prefetchTimer) { clearTimeout(P._prefetchTimer); P._prefetchTimer = null; }
+  if (P._net) {
+    hidePlayerLoading();
+    P._net.bps = 0;
+    P._net.lastProgressTime = -1;
+    P._net.fragLoadedMap?.clear?.();
+  }
   if (P.hls) { P.hls.destroy(); P.hls = null; }
   if (P.flv) { P.flv.destroy(); P.flv = null; }
   const v = $("#video"); v.removeAttribute("src"); v.load();
@@ -2835,10 +2920,146 @@ function destroyPlayers() {
   if (!curSong) clearNativeMedia();
 }
 function tip(msg, isHtml = false) {
+  if (msg) hidePlayerLoading();
   const el = $("#playerTip");
   if (isHtml) el.innerHTML = msg || "";
   else el.textContent = msg || "";
   el.style.display = msg ? "flex" : "none";
+}
+
+/** 播放器内无缝切换到指定线路分组（保留当前集数与播放进度） */
+function switchToPlayerGroup(groupIdx) {
+  const ctx = P.managed;
+  if (!ctx || !Array.isArray(ctx.allGroups) || !ctx.allGroups[groupIdx]) return false;
+  const grp = ctx.allGroups[groupIdx];
+  const eps = grp.episodes || [];
+  if (!eps.length) return toast("该线路暂无可用分集");
+  const curEpName = String(P.eps[P.idx]?.name || "").trim();
+  let targetIdx = curEpName ? eps.findIndex((e) => String(e.name).trim() === curEpName) : -1;
+  if (targetIdx < 0) targetIdx = Math.min(P.idx || 0, eps.length - 1);
+  const v = $("#video");
+  const resumeSec = (v && isFinite(v.currentTime) && v.currentTime > 1) ? v.currentTime : (getProgress(P.vodKey)?.time || 0);
+
+  ctx.activeGroupIdx = groupIdx;
+  if (ctx.generation !== undefined) ctx.generation++;
+  P.eps = eps;
+  P.idx = targetIdx;
+  syncVodToolButtons();
+  renderEpisodes();
+  const baseTitle = (P.title || "").split(" · ")[0] || ctx.item?.name || "影片";
+  P.title = `${baseTitle} · ${eps[targetIdx].name}`;
+  $("#playerTitle").textContent = P.title;
+  mountSource(eps[targetIdx].url, resumeSec);
+  toast(`已切换至「${grp.name}」并保留进度`, 2000);
+  return true;
+}
+
+/** 播放过程中弹出片源/线路切换面板（支持切换已聚合线路 + 全网搜备用源无缝续播） */
+async function openPlayerRouteSwitcher() {
+  if (P.isLive) return toast("直播模式请直接在下方频道列表中切换");
+  const ctx = P.managed;
+  const vodName = (ctx?.item?.name || (P.title || "").split(" · ")[0] || "").trim();
+  const groups = Array.isArray(ctx?.allGroups) ? ctx.allGroups : [];
+  const activeIdx = ctx?.activeGroupIdx ?? 0;
+
+  const groupsHtml = groups.length
+    ? groups.map((g, gi) => `
+        <button type="button" class="route-switch-item ${gi === activeIdx ? "active" : ""}" data-sw-group="${gi}">
+          <span>${esc(g.name)} (${g.episodes.length}集)</span>
+          <span class="rs-badge">${gi === activeIdx ? "● 当前播放" : "点击切换"}</span>
+        </button>`).join("")
+    : `<div class="hint" style="margin-bottom:8px">当前仅加载了单一播放地址，点击下方按钮可检索其他片源。</div>`;
+
+  const p = modal(`切换片源 / 线路 · ${vodName}`, `
+    <div style="text-align:left">
+      <div class="hint" style="margin:0 0 6px">切换线路将尽量匹配同一集并从当前进度无缝续播：</div>
+      <div class="route-switch-list" id="swExistingList">${groupsHtml}</div>
+      ${vodName ? `
+        <button type="button" class="btn primary block" id="btnSwSearchMore" style="margin-top:6px">${ico("search")} 搜索全网更多备用片源</button>
+        <div id="swExtraBox" style="margin-top:8px"></div>` : ""}
+    </div>`);
+
+  if ($("#modalCancel")) $("#modalCancel").style.display = "none";
+  if ($("#modalOk")) $("#modalOk").textContent = "关闭";
+
+  setTimeout(() => {
+    $("#swExistingList")?.querySelectorAll("[data-sw-group]").forEach((btn) => {
+      btn.onclick = () => {
+        const gi = Number(btn.dataset.swGroup);
+        $("#modal")?.classList.add("hidden");
+        switchToPlayerGroup(gi);
+      };
+    });
+
+    $("#btnSwSearchMore")?.addEventListener("click", async () => {
+      const btn = $("#btnSwSearchMore");
+      const extraBox = $("#swExtraBox");
+      if (!btn || !extraBox || !vodName) return;
+      btn.disabled = true;
+      btn.textContent = "正在检索全网可用片源…";
+      extraBox.innerHTML = `<div class="hint">正在并发搜索「${esc(vodName)}」其他片源…</div>`;
+      try {
+        const cards = await NovaLocal.searchVodMulti(vodName, {
+          sources: getVodSources(),
+          allowAdult: isAdultAllowed(),
+          concurrency: getVodConcurrency(),
+          timeoutMs: getVodTimeoutMs(),
+        });
+        const allRoutes = [];
+        const seenR = new Set();
+        for (const c of cards) {
+          for (const r of (c.routes || [])) {
+            const k = `${r.srcId}:${r.id}`;
+            if (seenR.has(k)) continue;
+            seenR.add(k);
+            allRoutes.push({ ...r, vodTitle: c.name, remark: r.remark || c.remark || "" });
+          }
+        }
+        if (!allRoutes.length) {
+          extraBox.innerHTML = `<div class="hint">未搜索到其他片源</div>`;
+          btn.disabled = false;
+          btn.textContent = "重新搜索全网备用片源";
+          return;
+        }
+        extraBox.innerHTML = `<div class="route-switch-list" style="max-height:28vh">${allRoutes.map((rt, ri) => `
+          <button type="button" class="route-switch-item" data-sw-remote="${ri}">
+            <span>${esc(rt.srcName || rt.srcId)} · ${esc(rt.vodTitle)}${rt.remark ? ` (${esc(rt.remark)})` : ""}</span>
+            <span class="rs-badge">载入并播放</span>
+          </button>`).join("")}</div>`;
+
+        extraBox.querySelectorAll("[data-sw-remote]").forEach((rBtn) => {
+          rBtn.onclick = async () => {
+            const rt = allRoutes[Number(rBtn.dataset.swRemote)];
+            if (!rt) return;
+            rBtn.disabled = true;
+            rBtn.querySelector(".rs-badge").textContent = "获取中…";
+            try {
+              const d = await NovaLocal.fetchVodDetail(rt.srcId, rt.id, getVodSources(), []);
+              if (!d || !d.groups || !d.groups.length) throw new Error("该源暂无有效视频流");
+              if (!P.managed) {
+                P.managed = { item: { name: vodName }, allGroups: [], activeGroupIdx: 0, attempts: 0, tried: new Set(), generation: 0 };
+              }
+              const startOffset = P.managed.allGroups.length;
+              P.managed.allGroups.push(...d.groups);
+              $("#modal")?.classList.add("hidden");
+              switchToPlayerGroup(startOffset);
+            } catch (err) {
+              toast("该源加载失败：" + (err.message || "网络异常"));
+              rBtn.disabled = false;
+              rBtn.querySelector(".rs-badge").textContent = "重试";
+            }
+          };
+        });
+        btn.textContent = `已找到 ${allRoutes.length} 路候选源`;
+      } catch (err) {
+        extraBox.innerHTML = `<div class="hint">搜索失败：${esc(err.message || "网络异常")}</div>`;
+        btn.disabled = false;
+        btn.textContent = "搜索全网更多备用片源";
+      }
+    });
+  }, 0);
+
+  await p;
 }
 async function ensureHlsReady() {
   if (window.Hls) return true;
@@ -2875,7 +3096,8 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
   const isMp4 = /\.(mp4|mkv|webm|ts)(\?|$)/i.test(url);
   $("#qualitySel").innerHTML = "<option>自动</option>";
   paintRange($("#seek"), 0, 0);
-  tip("正在缓冲视频流…");
+  tip("");
+  showPlayerLoading("正在连接视频流…");
   if (isHls) await ensureHlsReady();
   if (mountToken !== P.mountToken) return;
   if (isHls && window.Hls && Hls.isSupported()) {
@@ -2895,9 +3117,44 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
     P.hls = new Hls(hlsCfg);
     let softMediaRecovered = false;
     let softNetRetried = false;
+    P.hls.on(Hls.Events.FRAG_LOAD_PROGRESS, (_e, data) => {
+      if (mountToken !== P.mountToken || !data) return;
+      const stats = data.stats || data.frag?.stats;
+      const loaded = Number(stats?.loaded || 0);
+      if (loaded <= 0) return;
+      const key = String(data.frag?.sn ?? "0") + "_" + String(data.frag?.level ?? 0);
+      const now = performance.now();
+      const prev = P._net.fragLoadedMap.get(key);
+      if (prev && now > prev.t) {
+        const dt = (now - prev.t) / 1000;
+        const delta = loaded - prev.bytes;
+        if (delta > 0 && dt >= 0.08) {
+          updatePlayerLoadingSpeed(delta / dt);
+          P._net.fragLoadedMap.set(key, { bytes: loaded, t: now });
+        }
+      } else {
+        P._net.fragLoadedMap.set(key, { bytes: loaded, t: now });
+        if (P._net.fragLoadedMap.size > 20) {
+          const fk = P._net.fragLoadedMap.keys().next().value;
+          if (fk) P._net.fragLoadedMap.delete(fk);
+        }
+      }
+    });
+    P.hls.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+      if (mountToken !== P.mountToken || !data) return;
+      const stats = data.stats || data.frag?.stats;
+      const loaded = Number(stats?.loaded || 0);
+      const tStart = stats?.loading?.start ?? stats?.trequest ?? 0;
+      const tEnd = stats?.loading?.end ?? stats?.tload ?? performance.now();
+      if (loaded > 0 && tEnd > tStart) {
+        updatePlayerLoadingSpeed((loaded * 1000) / Math.max(10, tEnd - tStart));
+      }
+    });
     P.hls.loadSource(url); P.hls.attachMedia(v);
     P.hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      tip(""); v.play().catch(() => {});
+      tip("");
+      showPlayerLoading("正在缓冲首帧…");
+      v.play().catch(() => {});
       const lv = P.hls.levels || [];
       $("#qualitySel").innerHTML = "<option value='-1'>自动</option>" + lv.map((l, i) => `<option value="${i}">${Math.round((l.height || l.bitrate / 1000))}P</option>`).join("");
       if (!P.isLive && P.eps && P.idx + 1 < P.eps.length && P.eps[P.idx + 1]?.url) {
@@ -2918,7 +3175,7 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
       }
       if (!P.isLive && d.type === Hls.ErrorTypes.NETWORK_ERROR && !softNetRetried && P.hls) {
         softNetRetried = true;
-        tip("首帧连接较慢，正在重连…");
+        showPlayerLoading("首帧连接较慢，正在重连…");
         setTimeout(() => {
           if (mountToken === P.mountToken && P.hls) P.hls.startLoad();
         }, 450);
@@ -3227,6 +3484,8 @@ $("#btnFwd60")?.addEventListener("click", () => seekByDelta(60));
 $("#btnNextEp")?.addEventListener("click", playNextEpisode);
 $("#btnFsEp")?.addEventListener("click", () => openFsEpDrawer());
 $("#btnSkipCfg")?.addEventListener("click", openSkipCfgModal);
+$("#btnSwitchRoute")?.addEventListener("click", openPlayerRouteSwitcher);
+$("#btnLoadingSwitchRoute")?.addEventListener("click", openPlayerRouteSwitcher);
 $("#fsEpClose")?.addEventListener("click", () => openFsEpDrawer(false));
 $("#btnVodDownload")?.addEventListener("click", () => {
   const ep = (P.eps && P.eps[P.idx]) || null;
@@ -3443,13 +3702,35 @@ async function openCastModal() {
   const v = $("#video");
   if (!v) return;
   v.addEventListener("play", () => { stopMusicForVideo(); syncVideoMediaSession(); showFsControls(true); });
+  v.addEventListener("playing", () => { hidePlayerLoading(); tip(""); });
+  v.addEventListener("canplay", () => { if (!v.paused && v.readyState >= 3) hidePlayerLoading(); });
+  v.addEventListener("waiting", () => {
+    if (!$("#playerLayer")?.classList.contains("hidden") && (v.currentSrc || P.hls || P.flv)) {
+      showPlayerLoading("视频缓冲中…");
+    }
+  });
+  v.addEventListener("stalled", () => {
+    if (!$("#playerLayer")?.classList.contains("hidden") && !v.paused && (v.currentSrc || P.hls || P.flv)) {
+      showPlayerLoading("网络较慢，正在缓冲…");
+    }
+  });
+  v.addEventListener("seeking", () => {
+    if (!$("#playerLayer")?.classList.contains("hidden") && (v.currentSrc || P.hls || P.flv)) {
+      showPlayerLoading("正在定位缓冲…");
+    }
+  });
+  v.addEventListener("seeked", () => {
+    syncVideoMediaSession();
+    if (!v.paused && v.readyState >= 3) hidePlayerLoading();
+  });
   v.addEventListener("pause", () => {
+    hidePlayerLoading();
     syncVideoMediaSession();
     showFsControls(false);
     if (P.vodKey && !P.isLive && v.currentTime > 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
   });
+  v.addEventListener("ended", hidePlayerLoading);
   v.addEventListener("loadedmetadata", syncVideoMediaSession);
-  v.addEventListener("seeked", syncVideoMediaSession);
 })();
 $("#seek").addEventListener("input", (e) => {
   const v = $("#video");
@@ -3467,6 +3748,12 @@ setInterval(() => {
     $("#btnPlay").innerHTML = ico(v.paused ? "play" : "pause");
   }
   if (!v.duration || !isFinite(v.duration) || P.isLive) return;
+  if (!v.paused && v.readyState >= 3 && P._net.visible) {
+    if (P._net.lastProgressTime >= 0 && v.currentTime > P._net.lastProgressTime + 0.05) {
+      hidePlayerLoading();
+    }
+  }
+  P._net.lastProgressTime = v.currentTime;
   const pct = (v.currentTime / v.duration) * 100;
   const sk = $("#seek");
   if (sk) {
