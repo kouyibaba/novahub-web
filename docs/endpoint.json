@@ -1,4 +1,6 @@
 {
-  "url": "https://mysterious-ftp-flight-hitting.trycloudflare.com",
-  "updated_at": "2026-12-08T01:16:08+08:00"
+  "url": "",
+  "updated": "",
+  "disabled": true,
+  "note": "Retired in NovaHub v3.0.0 pure-local architecture"
 }
