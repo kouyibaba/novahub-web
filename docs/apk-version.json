@@ -3,8 +3,8 @@
   "versionName": "3.0.0",
   "force": false,
   "notes": "1. 架构焕新：升级为 v3.0.0 纯本地无后台旗舰版（影视 + 无损音乐双核），同源离线 0.05 秒瞬时启动，完整继承原有歌单与观看进度\n2. 傻瓜式万能导源中心：支持单框一键粘贴、选手机本地文件（.json/.txt/.m3u）自动识别 TVBox 单多仓、LibreTV、苹果 CMS 裸链、直播源与 Meting 音乐源并自动测速去死源\n3. 搜索长片名与季数增强：海报自动提取「第X季 / 剧场版 / 4K」醒目角标，双行完整片名 + 网格/列表一键切换\n4. 纯本地追剧与更新通知：后台直连片源与静态清单，收藏剧集出新集或有新版本自动推送手机状态栏提醒，支持 WebDAV 自动备份同步",
-  "sha256": "28e524f7da2f7aa7cfcc565939adeea29acc07502dc0a75e20195bf6a0080e54",
-  "size": 192841,
+  "sha256": "7f981c4b66733547e0eab5ed839a6278975d69950e5ef26e2d202a64052581f9",
+  "size": 193073,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
   "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.0.0/NovaHub-v3.0.0.apk"
 }
