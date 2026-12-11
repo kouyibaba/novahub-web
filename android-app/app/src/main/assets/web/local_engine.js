@@ -1074,7 +1074,7 @@
       out.push({
         id: rid,
         name: decodeHtmlEntities(it.SONGNAME || it.NAME),
-        artist: decodeHtmlEntities(it.ARTIST).replace(/\\u0026|&/g, " / ").trim(),
+        artist: decodeHtmlEntities(it.ARTIST).replace(/\\u0026|\\&|\\\/|&/g, " / ").replace(/\s*\/\s*/g, " / ").replace(/^\/+|\/+$/g, "").trim(),
         album: decodeHtmlEntities(it.ALBUM) || "单曲收录",
         source: "kuwo",
         pic,

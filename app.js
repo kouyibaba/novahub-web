@@ -1327,7 +1327,7 @@ function paintMusicList(container, list) {
   list.forEach((m, i) => {
     const active = curSong && songKey(curSong) === songKey(m);
     const fav = isMusicFav(m);
-    const sub = [m.artist || "未知歌手", m.album ? `《${m.album}》` : ""].filter(Boolean).join(" · ");
+    const sub = [cleanArtistText(m.artist) || "未知歌手", m.album ? `《${m.album}》` : ""].filter(Boolean).join(" · ");
     const row = document.createElement("div");
     row.className = "m-row" + (active ? " active" : "");
     row.innerHTML = `
@@ -1361,12 +1361,22 @@ function paintMusicList(container, list) {
   applyStagger(container);
 }
 
+/** 清洗歌手文本中的转义反斜杠（如酷我历史数据残留的 "陈小春\\ / 李昊" 或 "陈小春\\/李昊"） */
+function cleanArtistText(raw) {
+  return String(raw || "")
+    .replace(/\\u0026|\\&|\\\/|&/g, " / ")
+    .replace(/\\+/g, "")
+    .replace(/\s*\/\s*/g, " / ")
+    .replace(/^\/\s*|\s*\/$/g, "")
+    .trim();
+}
+
 /** 从曲目列表提取独立歌手名并按出现频次降序排列 */
 function extractArtistsFromSongs(songs, limit = 10) {
   const counts = new Map();
   (songs || []).forEach((s) => {
-    String(s?.artist || "").split(/[\/,&、]+/).forEach((part) => {
-      const name = part.replace(/\u00a0/g, " ").trim();
+    cleanArtistText(s?.artist).split(/[\/\\,&、;；]+/).forEach((part) => {
+      const name = part.replace(/[\u00a0\\\/]+/g, " ").trim();
       if (!name || name === "未知歌手" || name === "群星" || name.length > 24) return;
       counts.set(name, (counts.get(name) || 0) + 1);
     });

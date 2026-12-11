@@ -1990,6 +1990,8 @@ body.in-mplayer > .mode-pills {
   overflow-x: auto;
   scrollbar-width: none;
   padding: 2px 0 10px;
+  flex-shrink: 0;
+  min-height: 34px;
 }
 .m-artist-bar::-webkit-scrollbar { display: none; }
 .m-artist-bar-lbl {
@@ -2075,6 +2077,11 @@ body.in-mplayer > .mode-pills {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
+}
+.m-queue-sheet .m-artist-bar {
+  padding: 2px 0 4px !important;
+  min-height: 34px;
 }
 .m-q-tabs {
   display: flex;

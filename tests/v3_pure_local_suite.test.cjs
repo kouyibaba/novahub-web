@@ -368,12 +368,26 @@ test("4.7 电影普通话/粤语线路与分集进度记忆、歌词精准匹配
     { name: "HD普通话", url: "https://a/2.m3u8" },
   ];
   assert.equal(vodBox.resolveSavedEpisodeIdx(mixedEps, { idx: 0, epName: "HD国语" }, 0, ""), 1, "分集顺序变化时按语种/名称仍应锁定普通话而非退回粤语");
+
+  // 4) 校验合作歌手反斜杠清洗与提取（如酷我 "陈小春\\ / 李昊" / "郑伊健\\/陈小春"）
+  const artistStart = appSrc.indexOf("function cleanArtistText(raw)");
+  const artistEnd = appSrc.indexOf("function paintAlbumList(");
+  assert.ok(artistStart >= 0 && artistEnd > artistStart, "app.js 必须定义 cleanArtistText 与 extractArtistsFromSongs");
+  const artBox = {};
+  vm.runInNewContext(appSrc.slice(artistStart, artistEnd), artBox);
+  assert.equal(artBox.cleanArtistText("陈小春\\ / 李昊"), "陈小春 / 李昊");
+  const extracted = artBox.extractArtistsFromSongs([
+    { artist: "陈小春\\ / 李昊" },
+    { artist: "郑伊健\\/陈小春\\/谢天华" },
+  ], 10);
+  assert.equal(extracted[0], "陈小春", "提取的合作歌手不应残留反斜杠");
+  assert.ok(extracted.every((a) => !a.includes("\\") && !a.includes("/")), "所有提取歌手名不得含反斜杠或斜杠");
 });
 
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.4");
+  assert.equal(webVer.version, "v3.0.5");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));
