@@ -250,10 +250,130 @@ test("4.5 原生分类解析与真实 type_id 分流请求不误判失效", asyn
   }
 });
 
+test("4.6 单源默认无参返回空或父分类空壳时自动回退至该源真实可用原生分类", async () => {
+  const seenUrls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    seenUrls.push(u);
+    if (u.includes("ac=list")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          class: [
+            { type_id: 1, type_pid: 0, type_name: "电影" },
+            { type_id: 6, type_pid: 1, type_name: "动作片" },
+            { type_id: 19, type_pid: 0, type_name: "福利伦理" },
+          ],
+        }),
+      };
+    }
+    if (u.includes("ac=detail&t=6")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          list: [
+            { vod_id: 601, vod_name: "功夫", type_name: "动作片", vod_pic: "https://img/kf.jpg", vod_remarks: "HD国语" },
+          ],
+        }),
+      };
+    }
+    // 模拟无参首页或父分类 t=1 返回空列表
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ list: [] }),
+    };
+  };
+  try {
+    const mockSrc = { id: "mock_empty_root_src", name: "空首页源", api: "https://mock-empty-root.example.com/api.php/provide/vod/", type: "mac", enabled: true };
+    const res = await Local.fetchVodHomeFeed({
+      sources: [mockSrc],
+      sourceId: mockSrc.id,
+      typeId: "",
+      allowAdult: false,
+      forceRefresh: true,
+    });
+    assert.equal(res.items.length, 1, "单源无参返回空时应自动回退至真实非空子分类");
+    assert.equal(res.resolvedTypeId, "6", "应返回实际生效的真实原生分类 ID");
+    assert.equal(res.resolvedTypeName, "动作片");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("4.7 电影普通话/粤语线路与分集进度记忆、歌词精准匹配与偏移解析校验", async () => {
+  // 1) 校验歌词严格匹配：拒绝不相关首条与 Live/伴奏/不同歌手误配
+  const badCands = [
+    { id: "999", name: "无关热歌", artist: "某歌手" },
+    { id: "888", name: "晴天 (Live)", artist: "翻唱达人" },
+    { id: "777", name: "晴天 (伴奏)", artist: "周杰伦" },
+  ];
+  assert.equal(Local.pickBestTrackMatch(badCands, "晴天", "周杰伦"), null, "无合格匹配时必须返回 null，绝不盲目返回 candidates[0]");
+
+  const mixedCands = [
+    { id: "101", name: "晴天 (Live)", artist: "周杰伦" },
+    { id: "102", name: "晴天", artist: "周杰伦" },
+  ];
+  const picked = Local.pickBestTrackMatch(mixedCands, "晴天", "周杰伦");
+  assert.equal(picked && picked.id, "102", "应优先命中原版而非 Live 版本");
+
+  // 2) 校验 gd:netease 曲目直取真实 ID 歌词，不走关键词盲搜
+  const lyricUrls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    lyricUrls.push(u);
+    if (u.includes("music.163.com/api/song/lyric?id=186016")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ lrc: { lyric: "[offset:500]\n[00:10.00]故事的小黄花\n[00:15.50]从出生那年就飘着" } }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({}) };
+  };
+  try {
+    const lrc = await Local.fetchMusicLyric({ source: "gd:netease", id: "186016", name: "晴天", artist: "周杰伦" });
+    assert.ok(lrc.includes("故事的小黄花"));
+    assert.ok(lyricUrls.every((u) => !u.includes("/search/")), "已有网易云真实 ID 时不应触发关键词搜索");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 3) 校验 app.js 中 parseLrc 偏移解析与电影多语种线路/分集恢复函数
+  const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+  const parseLrcMatch = appSrc.match(/function parseLrc\(raw\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(parseLrcMatch, "app.js 必须定义 parseLrc");
+  const lrcBox = {};
+  vm.runInNewContext(parseLrcMatch[0], lrcBox);
+  const parsed = lrcBox.parseLrc("[offset:500]\n[00:10.00]故事的小黄花\n[00:15.50]从出生那年就飘着");
+  assert.equal(parsed[0].t, 9.5, "正 offset 应使歌词提前 0.5s");
+  assert.equal(parsed[1].t, 15, "正 offset 应正确应用到后续时间轴");
+
+  const vodHelperStart = appSrc.indexOf("function detectVodLangTag(text)");
+  const vodHelperEnd = appSrc.indexOf("function saveProgress(");
+  assert.ok(vodHelperStart >= 0 && vodHelperEnd > vodHelperStart, "app.js 必须包含线路与语种恢复辅助函数");
+  const vodBox = {};
+  vm.runInNewContext(appSrc.slice(vodHelperStart, vodHelperEnd), vodBox);
+  const groups = [
+    { name: "极速m3u8 · 粤语", episodes: [{ name: "HD粤语", url: "https://a/yue.m3u8" }] },
+    { name: "极速m3u8 · 国语", episodes: [{ name: "HD普通话", url: "https://a/guo.m3u8" }] },
+  ];
+  assert.equal(vodBox.resolveSavedGroupIdx(groups, { groupIdx: 1, groupName: "极速m3u8 · 国语", epName: "HD普通话" }), 1);
+  const mixedEps = [
+    { name: "HD粤语", url: "https://a/1.m3u8" },
+    { name: "HD普通话", url: "https://a/2.m3u8" },
+  ];
+  assert.equal(vodBox.resolveSavedEpisodeIdx(mixedEps, { idx: 0, epName: "HD国语" }, 0, ""), 1, "分集顺序变化时按语种/名称仍应锁定普通话而非退回粤语");
+});
+
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.3");
+  assert.equal(webVer.version, "v3.0.4");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));

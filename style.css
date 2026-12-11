@@ -1726,6 +1726,138 @@ body.in-mplayer > .mode-pills {
 }
 
 /* ============ v2.3.3 影视搜索与首页节点/分类筛选条 ============ */
+.vod-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+  position: relative;
+  z-index: 12;
+}
+.vod-dd {
+  position: static;
+  min-width: 0;
+}
+.vod-dd-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card, rgba(255, 255, 255, .04));
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease;
+  text-align: left;
+}
+.vod-dd.open .vod-dd-trigger,
+.vod-dd-trigger:hover {
+  border-color: rgba(212, 175, 55, .55);
+  background: rgba(212, 175, 55, .08);
+}
+.vod-dd-k {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.vod-dd-v {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text);
+}
+.vod-dd-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, .06);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.vod-dd-caret {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform .18s ease;
+}
+.vod-dd-caret .svg-ico { width: 14px; height: 14px; }
+.vod-dd.open .vod-dd-caret { transform: rotate(180deg); color: var(--accent, #e7c66b); }
+.vod-dd-panel {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(212, 175, 55, .32);
+  background: rgba(16, 17, 23, .97);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, .55);
+}
+.vod-dd.open .vod-dd-panel { display: block; }
+.vod-dd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 7px;
+}
+.vod-dd-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(255, 255, 255, .03);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: border-color .15s ease, background .15s ease;
+}
+.vod-dd-opt:hover {
+  border-color: rgba(212, 175, 55, .45);
+  background: rgba(212, 175, 55, .08);
+}
+.vod-dd-opt.active {
+  border-color: rgba(231, 198, 107, .75);
+  background: linear-gradient(135deg, rgba(231, 198, 107, .22), rgba(182, 137, 40, .14));
+  color: #f6e09e;
+  font-weight: 600;
+}
+.vod-dd-opt-name {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vod-dd-opt-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.vod-dd-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+#detailGroupBar.vod-source-bar {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
 .vod-source-bar,
 .vod-cat-bar {
   display: flex;

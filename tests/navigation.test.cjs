@@ -159,10 +159,17 @@ test('dual-module back returns from music search -> music home -> vod home -> ex
   assert.equal(s.context.requestAppBack(), true);
   assert.equal(wentTo, 'm_discover');
 
-  // 搜歌状态退回曲库推荐
-  s.run('mIsSearch = true');
+  // 搜歌后点歌进入 m_player 播放，按返回应先回到搜索结果页并保留 mIsSearch 与 discoverList
+  s.run('currentRoute = "m_player"; mIsSearch = true; discoverList = [{ id: "1", name: "晴天" }];');
+  assert.equal(s.context.requestAppBack(), true);
+  assert.equal(wentTo, 'm_discover');
+  assert.equal(s.run('mIsSearch'), true);
+  assert.equal(s.run('discoverList.length'), 1);
+
+  // 在搜索结果页再次按返回，才清空搜索状态退回曲库推荐
   assert.equal(s.context.requestAppBack(), true);
   assert.equal(s.run('mIsSearch'), false);
+  assert.equal(s.run('discoverList.length'), 0);
 
   // 音乐首屏退回影视首屏，再按返回触发双按退出
   assert.equal(s.context.requestAppBack(), true);

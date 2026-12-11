@@ -534,8 +534,10 @@
       if (!id || !name || seen.has(id)) continue;
       if (!allowAdult && Importer.isAdultCategory(name)) continue;
       seen.add(id);
+      const pid = String(c.type_pid !== undefined ? c.type_pid : (c.pid !== undefined ? c.pid : "")).trim();
       cats.push({
         id,
+        pid,
         name,
         section: classifyVodSection(name, ""),
       });
@@ -546,9 +548,9 @@
     return cats;
   }
 
-  /** 为多源聚合的大类筛选在各源原生分类中选择最贴合的主分类 ID */
-  function pickPrimaryTypeIdForSection(cats, section) {
-    if (!Array.isArray(cats) || !cats.length || !section || section === "all") return "";
+  /** 为多源聚合的大类筛选在各源原生分类中生成按优先级排序的候选分类 ID 列表（防止父分类为空壳时加载失败） */
+  function pickCandidateTypeIdsForSection(cats, section) {
+    if (!Array.isArray(cats) || !cats.length || !section || section === "all") return [];
     const exactPrefer = {
       tv: /^(?:电视剧|连续剧|国产剧|内地剧|陆剧)$/,
       movie: /^(?:电影|电影片|动作片|剧情片|喜剧片)$/,
@@ -556,12 +558,25 @@
       variety: /^(?:综艺|内地综艺|日韩综艺|欧美综艺|真人秀)$/,
       short: /^(?:短剧|爽剧|微短剧|热门短剧|现代都市)$/,
     }[section];
+    const out = [];
+    const pushId = (id) => {
+      if (id && !out.includes(id)) out.push(id);
+    };
     if (exactPrefer) {
-      const exact = cats.find((c) => exactPrefer.test(c.name));
-      if (exact) return exact.id;
+      for (const c of cats) {
+        if (exactPrefer.test(c.name)) pushId(c.id);
+      }
     }
-    const matched = cats.find((c) => c.section === section);
-    return matched ? matched.id : "";
+    for (const c of cats) {
+      if (c.section === section) pushId(c.id);
+    }
+    return out.slice(0, 4);
+  }
+
+  /** 为多源聚合的大类筛选在各源原生分类中选择最贴合的主分类 ID */
+  function pickPrimaryTypeIdForSection(cats, section) {
+    const list = pickCandidateTypeIdsForSection(cats, section);
+    return list[0] || "";
   }
 
   /**
@@ -601,20 +616,62 @@
 
     const collected = [];
     let sourceOkCount = 0;
+    let resolvedTypeId = typeId;
+    let resolvedTypeName = "";
+
+    const pullSourceList = async (src, tid, pg) => {
+      const sep = src.api.includes("?") ? "&" : "?";
+      const tParam = tid ? `&t=${encodeURIComponent(tid)}` : "";
+      const data = await fetchJson(`${src.api}${sep}ac=detail${tParam}&pg=${pg}`, { timeoutMs: reqTimeout });
+      if (!data || !Array.isArray(data.list)) return { ok: false, items: [] };
+      const items = [];
+      for (const rawVod of data.list) {
+        const card = normalizeMacVodItem(rawVod, src);
+        if (!card) continue;
+        if (!allowAdult && Importer.isAdultItem(card)) continue;
+        items.push(card);
+      }
+      return { ok: true, items };
+    };
 
     if (isSingleSource) {
       const src = picked[0];
       try {
-        const sep = src.api.includes("?") ? "&" : "?";
-        const tParam = typeId ? `&t=${encodeURIComponent(typeId)}` : "";
-        const data = await fetchJson(`${src.api}${sep}ac=detail${tParam}&pg=${page}`, { timeoutMs: reqTimeout });
-        if (data && Array.isArray(data.list)) {
-          sourceOkCount = 1;
-          for (const rawVod of data.list) {
-            const card = normalizeMacVodItem(rawVod, src);
-            if (!card) continue;
-            if (!allowAdult && Importer.isAdultItem(card)) continue;
-            collected.push(card);
+        const firstTry = await pullSourceList(src, typeId, page);
+        if (firstTry.ok) sourceOkCount = 1;
+        if (firstTry.items.length > 0) {
+          collected.push(...firstTry.items);
+        } else if (page === 1) {
+          // 默认无参或所选父分类返回为空（如首页被 18+ 过滤清空或父级为空壳）→ 自动读取该源真实原生分类并兜底拉取首个非空分类
+          const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout }).catch(() => []);
+          if (cats.length > 0) {
+            let candidates = [];
+            if (typeId) {
+              const curCat = cats.find((c) => c.id === typeId);
+              const children = cats.filter((c) => c.pid && c.pid === typeId && c.id !== typeId);
+              const sameSec = curCat ? cats.filter((c) => c.section === curCat.section && c.id !== typeId) : [];
+              candidates = [...children, ...sameSec];
+            } else {
+              // 优先尝试含具体影视内容的子分类（非纯父级容器），再回退全部分类
+              const parentIds = new Set(cats.map((c) => c.pid).filter((p) => p && p !== "0"));
+              const leafCats = cats.filter((c) => !parentIds.has(c.id));
+              candidates = leafCats.length ? [...leafCats, ...cats.filter((c) => parentIds.has(c.id))] : cats;
+            }
+            const tried = new Set(typeId ? [typeId] : []);
+            for (const cand of candidates.slice(0, 5)) {
+              if (!cand || !cand.id || tried.has(cand.id)) continue;
+              tried.add(cand.id);
+              try {
+                const retry = await pullSourceList(src, cand.id, 1);
+                if (retry.ok) sourceOkCount = 1;
+                if (retry.items.length > 0) {
+                  collected.push(...retry.items);
+                  resolvedTypeId = cand.id;
+                  resolvedTypeName = cand.name || "";
+                  break;
+                }
+              } catch {}
+            }
           }
         }
       } catch {}
@@ -622,49 +679,48 @@
       await Promise.all(
         picked.map(async (src) => {
           try {
-            const sep = src.api.includes("?") ? "&" : "?";
-            const data = await fetchJson(`${src.api}${sep}ac=detail&pg=${page}`, { timeoutMs: reqTimeout });
-            if (data && Array.isArray(data.list)) {
-              sourceOkCount++;
-              for (const rawVod of data.list) {
-                const card = normalizeMacVodItem(rawVod, src);
-                if (!card) continue;
-                if (!allowAdult && Importer.isAdultItem(card)) continue;
-                collected.push(card);
+            const res = await pullSourceList(src, "", page);
+            if (res.ok) sourceOkCount++;
+            if (res.items.length > 0) {
+              collected.push(...res.items);
+            } else if (page === 1) {
+              const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout }).catch(() => []);
+              if (cats.length > 0) {
+                const retry = await pullSourceList(src, cats[0].id, 1).catch(() => ({ ok: false, items: [] }));
+                if (retry.ok && !res.ok) sourceOkCount++;
+                if (retry.items.length > 0) collected.push(...retry.items);
               }
             }
           } catch {}
         })
       );
     } else {
-      // 多源聚合按大类浏览：先读取各源原生分类映射出真实 type_id 再并发拉取
+      // 多源聚合按大类浏览：先读取各源原生分类映射出候选 type_id 列表，主分类为空时自动尝试同大类子分类
       const catPairs = await Promise.all(
         picked.map(async (src) => {
           try {
             const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout });
-            return { src, typeId: pickPrimaryTypeIdForSection(cats, section) };
+            return { src, typeIds: pickCandidateTypeIdsForSection(cats, section) };
           } catch {
-            return { src, typeId: "" };
+            return { src, typeIds: [] };
           }
         })
       );
-      const matchedPairs = catPairs.filter((p) => p.typeId);
+      const matchedPairs = catPairs.filter((p) => p.typeIds.length > 0);
       if (matchedPairs.length > 0) {
         await Promise.all(
-          matchedPairs.map(async ({ src, typeId: matchedTid }) => {
-            try {
-              const sep = src.api.includes("?") ? "&" : "?";
-              const data = await fetchJson(`${src.api}${sep}ac=detail&t=${encodeURIComponent(matchedTid)}&pg=${page}`, { timeoutMs: reqTimeout });
-              if (data && Array.isArray(data.list)) {
-                sourceOkCount++;
-                for (const rawVod of data.list) {
-                  const card = normalizeMacVodItem(rawVod, src);
-                  if (!card) continue;
-                  if (!allowAdult && Importer.isAdultItem(card)) continue;
-                  collected.push(card);
+          matchedPairs.map(async ({ src, typeIds }) => {
+            let okOnce = false;
+            for (const tid of typeIds.slice(0, 2)) {
+              try {
+                const res = await pullSourceList(src, tid, page);
+                if (res.ok && !okOnce) { okOnce = true; sourceOkCount++; }
+                if (res.items.length > 0) {
+                  collected.push(...res.items);
+                  break;
                 }
-              }
-            } catch {}
+              } catch {}
+            }
           })
         );
       } else {
@@ -672,17 +728,11 @@
         await Promise.all(
           picked.map(async (src) => {
             try {
-              const sep = src.api.includes("?") ? "&" : "?";
-              const data = await fetchJson(`${src.api}${sep}ac=detail&pg=${page}`, { timeoutMs: reqTimeout });
-              if (data && Array.isArray(data.list)) {
-                sourceOkCount++;
-                for (const rawVod of data.list) {
-                  const card = normalizeMacVodItem(rawVod, src);
-                  if (!card) continue;
-                  if (!allowAdult && Importer.isAdultItem(card)) continue;
-                  if (card.section !== section) continue;
-                  collected.push(card);
-                }
+              const res = await pullSourceList(src, "", page);
+              if (res.ok) sourceOkCount++;
+              for (const card of res.items) {
+                if (card.section !== section) continue;
+                collected.push(card);
               }
             } catch {}
           })
@@ -696,6 +746,8 @@
       hasMore: isSingleSource ? collected.length >= 16 : collected.length >= 12,
       usedSources: picked.map((s) => ({ id: s.id, name: s.name })),
       sourceOkCount,
+      resolvedTypeId,
+      resolvedTypeName,
     };
     if (merged.length > 0) {
       await NovaCache.set(cacheKey, payload, 20 * 60 * 1000, "vod");
@@ -1174,17 +1226,74 @@
     };
   }
 
+  /** 严格评分匹配同曲目（区分 Live/伴奏/DJ/翻唱版本，绝不盲目兜底返回无关首条） */
   function pickBestTrackMatch(candidates, wantName, wantArtist) {
     if (!Array.isArray(candidates) || !candidates.length) return null;
-    const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, "");
-    const wn = norm(wantName);
-    const wa = norm(wantArtist);
+    const rawNorm = (s) => toSimp(String(s || "")).toLowerCase().replace(/[\s\-_·.,，。'"!！?？:：]+/g, "");
+    const stripParen = (s) => toSimp(String(s || ""))
+      .replace(/[\(\[（【][^)\]）】]*[\)\]）】]/g, "")
+      .toLowerCase()
+      .replace(/[\s\-_·.,，。'"!！?？:：]+/g, "");
+    const splitArtists = (s) => toSimp(String(s || ""))
+      .toLowerCase()
+      .split(/[\/&、,，;；\s]+|feat\.?|ft\.?/i)
+      .map((x) => x.replace(/[\s\-_·.]+/g, ""))
+      .filter((x) => x.length >= 1);
+    const hardExcludeRe = /(伴奏|纯音乐|instrumental|karaoke|dj|remix|翻唱|cover|慢摇|加速版|0\.8x|1\.2x|铃声|片段)/i;
+    const liveRe = /(live|现场|演唱会)/i;
+
+    const wnRaw = rawNorm(wantName);
+    const wnBase = stripParen(wantName) || wnRaw;
+    if (!wnBase) return null;
+    const wantHasHard = hardExcludeRe.test(String(wantName || ""));
+    const wantHasLive = liveRe.test(String(wantName || ""));
+    const wantArtists = splitArtists(wantArtist);
+
+    let bestItem = null;
+    let bestScore = -1;
+
     for (const c of candidates) {
-      const cn = norm(c.name);
-      const ca = norm(c.artist);
-      if (wn && cn === wn && (!wa || ca.includes(wa) || wa.includes(ca))) return c;
+      if (!c || !c.name) continue;
+      // 硬性版本冲突：原曲不是伴奏/DJ/翻唱/纯音乐，绝不误配这些非原唱版本
+      if (!wantHasHard && hardExcludeRe.test(String(c.name || ""))) continue;
+
+      const cnRaw = rawNorm(c.name);
+      const cnBase = stripParen(c.name) || cnRaw;
+      if (!cnBase) continue;
+
+      let nameScore = 0;
+      if (cnRaw === wnRaw) nameScore = 100;
+      else if (cnBase === wnBase) nameScore = 90;
+      else if (cnBase.includes(wnBase) || wnBase.includes(cnBase)) {
+        const ratio = Math.min(cnBase.length, wnBase.length) / Math.max(cnBase.length, wnBase.length);
+        if (ratio >= 0.65) nameScore = Math.round(70 * ratio);
+      }
+      if (nameScore <= 0) continue;
+
+      // Live 版本与录音室版时间轴差异大：原曲非 Live 时大幅降权
+      if (!wantHasLive && liveRe.test(String(c.name || ""))) {
+        nameScore -= 60;
+      }
+
+      let artistScore = 0;
+      const candArtists = splitArtists(c.artist);
+      if (wantArtists.length > 0) {
+        if (candArtists.length > 0) {
+          const hit = wantArtists.some((wa) => candArtists.some((ca) => ca === wa || (wa.length >= 2 && ca.includes(wa)) || (ca.length >= 2 && wa.includes(ca))));
+          if (hit) artistScore = 60;
+          else artistScore = -80; // 明确提供了歌手但完全不匹配，拒绝误配同名不同人的歌
+        }
+      }
+
+      const total = nameScore + artistScore;
+      if (total > bestScore) {
+        bestScore = total;
+        bestItem = c;
+      }
     }
-    return candidates[0];
+
+    // 最低置信度门槛：必须歌名匹配且未发生歌手/版本严重冲突，宁缺毋滥
+    return bestScore >= 60 ? bestItem : null;
   }
 
   /**
@@ -1225,29 +1334,33 @@
         if (!best) continue;
         if (b.kind === "kuwo") {
           const r = await resolveKuwoUrl(best.id, br);
-          if (r.url) return { ...r, pic: track.pic || best.pic, fallbackSource: b.name };
+          if (r.url) return { ...r, pic: track.pic || best.pic, fallbackSource: b.name, fallbackTrack: best };
         } else if (b.kind === "gdstudio") {
           const r = await resolveGdStudioUrl(best, br);
-          if (r.url) return { ...r, pic: track.pic || r.pic, fallbackSource: b.name };
+          if (r.url) return { ...r, pic: track.pic || r.pic, fallbackSource: b.name, fallbackTrack: best };
         } else if (best.url) {
-          return { url: best.url, br: 320, pic: track.pic || best.pic, fallbackSource: b.name };
+          return { url: best.url, br: 320, pic: track.pic || best.pic, fallbackSource: b.name, fallbackTrack: best };
         }
       } catch {}
     }
     return { url: "", br: 0 };
   }
 
-  /** 三级低延迟歌词获取（IndexedDB 缓存 -> 酷我移动端 -> 网易云直连 -> GDStudio 兜底） */
+  /** 多级精准歌词获取（优先按原曲目真实 ID 直取，避免按关键词盲搜导致歌词错歌或不同步） */
   async function fetchMusicLyric(track) {
     if (!track) return "";
     if (track.lrc && track.lrc.includes("[")) return track.lrc;
-    const cacheKey = `music_lrc:${track.source || "kw"}:${track.id}:${(track.name || "").toLowerCase()}`;
+    const srcTag = String(track.source || "kuwo");
+    const rawId = String(track.lyricId || track.id || "").trim();
+    const cacheKey = `music_lrc_v2:${srcTag}:${rawId}:${(track.name || "").toLowerCase()}:${(track.artist || "").toLowerCase()}`;
     const cached = await NovaCache.get(cacheKey);
     if (typeof cached === "string" && cached.length > 10) return cached;
 
     let lrcText = "";
-    // 1. 酷我曲目直取移动端时间轴歌词
-    if ((track.source === "kuwo" || !track.source) && track.id && track.id !== "0") {
+    const hasTimeline = (txt) => typeof txt === "string" && /\[\d{1,3}:\d{2}/.test(txt);
+
+    // 1. 优先按曲目原属音源 + 真实 ID 直取（与音频流 100% 同版本同时间轴）
+    if ((srcTag === "kuwo" || !track.source) && track.id && track.id !== "0") {
       try {
         const u = `http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(track.id)}`;
         const d = await fetchJson(u, { headers: { "User-Agent": UA_MOBILE }, timeoutMs: 3500 });
@@ -1260,16 +1373,39 @@
           const txt = decodeHtmlEntities(item.lineLyric || "");
           if (txt) lines.push(`[${mm}:${ss}]${txt}`);
         }
-        lrcText = lines.join("\n");
+        if (lines.length) lrcText = lines.join("\n");
       } catch {}
+    } else if (srcTag.startsWith("gd:") && rawId) {
+      const server = srcTag.split(":")[1] || "netease";
+      // 1a. 网易云数字 ID 直连官方歌词接口（低延迟且精确匹配原曲版本）
+      if (server === "netease" && /^\d+$/.test(rawId)) {
+        try {
+          const hdr = { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" };
+          const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(rawId)}&lv=1&kv=1&tv=-1`;
+          const ld = await fetchJson(lu, { headers: hdr, timeoutMs: 4000 });
+          const cand = String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+          if (hasTimeline(cand)) lrcText = cand;
+        } catch {}
+      }
+      // 1b. GDStudio 按原音源与原 lyricId/id 直取歌词
+      if (!lrcText) {
+        try {
+          const apiBase = track.apiBase || "https://music-api.gdstudio.xyz/api.php";
+          const sep = apiBase.includes("?") ? "&" : "?";
+          const lu = `${apiBase}${sep}types=lyric&source=${encodeURIComponent(server)}&id=${encodeURIComponent(rawId)}`;
+          const ld = await fetchJson(lu, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5000 });
+          const cand = String((ld && (ld.lyric || ld.tlyric)) || "").trim();
+          if (hasTimeline(cand)) lrcText = cand;
+        } catch {}
+      }
     }
 
-    // 2. 网易云官方公开接口低延迟检索 LRC
+    // 2. 网易云官方公开接口严格按「歌名 + 歌手」检索 LRC（不匹配绝不兜底错歌）
     if (!lrcText && track.name) {
       try {
         const qStr = `${track.name} ${track.artist || ""}`.trim();
         const hdr = { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" };
-        const su = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(qStr)}&type=1&limit=5`;
+        const su = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(qStr)}&type=1&limit=8`;
         const sd = await fetchJson(su, { headers: hdr, timeoutMs: 4000 });
         const songs = (sd && sd.result && Array.isArray(sd.result.songs)) ? sd.result.songs : [];
         if (songs.length > 0) {
@@ -1282,17 +1418,18 @@
           if (best && best.id) {
             const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(best.id)}&lv=1&kv=1&tv=-1`;
             const ld = await fetchJson(lu, { headers: hdr, timeoutMs: 4000 });
-            lrcText = String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+            const cand = String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+            if (hasTimeline(cand)) lrcText = cand;
           }
         }
       } catch {}
     }
 
-    // 3. GDStudio 歌词接口兜底
+    // 3. GDStudio 严格匹配兜底
     if (!lrcText && track.name) {
       try {
         const qStr = `${track.name} ${track.artist || ""}`.trim();
-        const su = `https://music-api.gdstudio.xyz/api.php?types=search&source=netease&name=${encodeURIComponent(qStr)}&count=5&pages=1`;
+        const su = `https://music-api.gdstudio.xyz/api.php?types=search&source=netease&name=${encodeURIComponent(qStr)}&count=8&pages=1`;
         const items = await fetchJson(su, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5500 });
         if (Array.isArray(items) && items.length > 0) {
           const normItems = items.map((it) => ({
@@ -1304,7 +1441,8 @@
           if (best && best.id) {
             const lu = `https://music-api.gdstudio.xyz/api.php?types=lyric&source=netease&id=${encodeURIComponent(best.id)}`;
             const ld = await fetchJson(lu, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5500 });
-            lrcText = String((ld && (ld.lyric || ld.tlyric)) || "").trim();
+            const cand = String((ld && (ld.lyric || ld.tlyric)) || "").trim();
+            if (hasTimeline(cand)) lrcText = cand;
           }
         }
       } catch {}
@@ -1528,6 +1666,7 @@
     parseVodPlayGroups,
     selectActiveVodSources,
     fetchVodSourceCategories,
+    pickCandidateTypeIdsForSection,
     fetchVodHomeFeed,
     searchVodMulti,
     fetchVodDetail,
@@ -1537,6 +1676,7 @@
     saveMusicSources,
     addCustomMusicSources,
     searchMusicTracks,
+    pickBestTrackMatch,
     resolveMusicTrackUrl,
     fetchMusicLyric,
     importExternalPlaylist,
