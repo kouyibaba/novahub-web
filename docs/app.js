@@ -567,6 +567,53 @@ function renderSearchHistPop() {
     };
   });
 }
+let _sugTimer = null;
+let _sugToken = 0;
+function renderSearchSuggestPop(q, items) {
+  const pop = $("#searchHistPop");
+  if (!pop) return;
+  if (!Array.isArray(items) || !items.length) {
+    if (!q) renderSearchHistPop();
+    else pop.classList.add("hidden");
+    return;
+  }
+  pop.innerHTML = `
+    <div class="sh-head"><span>猜你想搜</span><span style="font-size:11px;color:var(--muted)">点击直搜</span></div>
+    <div class="sh-sug-list">${items.map((it) => `
+      <button class="sh-sug-item" type="button" data-kw="${esc(it.text)}">
+        <span class="sh-sug-t">${ico("search")} ${esc(it.text)}</span>
+        ${it.sub ? `<span class="sh-sug-s">${esc(it.sub)}</span>` : ""}
+      </button>`).join("")}
+    </div>`;
+  pop.classList.remove("hidden");
+  pop.querySelectorAll(".sh-sug-item").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      $("#searchInput").value = b.dataset.kw;
+      syncSearchClear();
+      triggerSearch();
+    };
+  });
+}
+function scheduleSearchSuggest() {
+  clearTimeout(_sugTimer);
+  const inp = $("#searchInput");
+  const q = inp ? inp.value.trim() : "";
+  if (q.length < 2) {
+    if (!q && document.activeElement === inp) renderSearchHistPop();
+    else hideSearchHistPop();
+    return;
+  }
+  const tk = ++_sugToken;
+  const modeAtReq = appMode;
+  _sugTimer = setTimeout(async () => {
+    try {
+      const list = await NovaLocal.fetchSearchSuggestions(q, modeAtReq);
+      if (tk !== _sugToken || $("#searchInput")?.value.trim() !== q) return;
+      renderSearchSuggestPop(q, list);
+    } catch {}
+  }, 260);
+}
 function syncSearchClear() {
   const inp = $("#searchInput"), clr = $("#searchClear");
   if (inp && clr) clr.classList.toggle("hidden", !inp.value.trim());
@@ -653,8 +700,15 @@ document.addEventListener("click", (e) => {
 $("#searchInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); triggerSearch(); }
 });
-$("#searchInput").addEventListener("input", syncSearchClear);
-$("#searchInput").addEventListener("focus", renderSearchHistPop);
+$("#searchInput").addEventListener("input", () => {
+  syncSearchClear();
+  scheduleSearchSuggest();
+});
+$("#searchInput").addEventListener("focus", () => {
+  const q = $("#searchInput")?.value.trim() || "";
+  if (q.length >= 2) scheduleSearchSuggest();
+  else renderSearchHistPop();
+});
 if ($("#searchClear")) {
   $("#searchClear").addEventListener("click", () => {
     $("#searchInput").value = "";
@@ -937,17 +991,218 @@ async function resolveSongUrl(song, brOverride = null) {
   return ensureHttpsAudio(res?.url || song?.url || "");
 }
 
+const MUSIC_OFFLINE_CACHE = "novahub-music-offline-v1";
+const getLyricOffset = (song) => {
+  if (!song) return 0;
+  const map = get("m_lrc_offsets", {});
+  return Number(map[songKey(song)]) || 0;
+};
+function saveLyricOffset(song, sec) {
+  if (!song) return;
+  const map = get("m_lrc_offsets", {});
+  const v = Number((Number(sec) || 0).toFixed(2));
+  if (Math.abs(v) < 0.01) delete map[songKey(song)];
+  else map[songKey(song)] = v;
+  set("m_lrc_offsets", map);
+}
+const getCustomLyric = (song) => (song ? (get("m_lrc_custom", {})[songKey(song)] || "") : "");
+function saveCustomLyric(song, lrcRaw) {
+  if (!song) return;
+  const map = get("m_lrc_custom", {});
+  const k = songKey(song);
+  if (!lrcRaw) delete map[k];
+  else map[k] = String(lrcRaw);
+  // 控制本地存储体积，最多保留最近 30 首自定义歌词
+  const keys = Object.keys(map);
+  if (keys.length > 30) delete map[keys[0]];
+  set("m_lrc_custom", map);
+}
+
+let _curOfflineBlobUrl = "";
+async function getOfflineMusicBlobUrl(song) {
+  if (!song || typeof caches === "undefined") return "";
+  try {
+    const cache = await caches.open(MUSIC_OFFLINE_CACHE);
+    const keyReq = new Request("https://offline.novahub.local/track/" + encodeURIComponent(songKey(song)));
+    const resp = await cache.match(keyReq);
+    if (!resp) return "";
+    const blob = await resp.blob();
+    if (!blob || blob.size < 4096) return "";
+    if (_curOfflineBlobUrl) { try { URL.revokeObjectURL(_curOfflineBlobUrl); } catch {} }
+    _curOfflineBlobUrl = URL.createObjectURL(blob);
+    return _curOfflineBlobUrl;
+  } catch {
+    return "";
+  }
+}
+
+async function cacheSongOffline(song) {
+  if (!song || typeof caches === "undefined") return false;
+  try {
+    const cache = await caches.open(MUSIC_OFFLINE_CACHE);
+    const keyReq = new Request("https://offline.novahub.local/track/" + encodeURIComponent(songKey(song)));
+    if (await cache.match(keyReq)) return true;
+    const playUrl = await resolveSongUrl(song, "320");
+    if (!playUrl) return false;
+    const resp = await fetch(playUrl, { mode: "cors" });
+    if (!resp.ok) return false;
+    await cache.put(keyReq, resp.clone());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function syncLyricHighlightNow() {
+  if (!curLyrics.length) return;
+  const t = (audioEl.currentTime || 0) + getLyricOffset(curSong);
+  let ni = -1;
+  for (let i = 0; i < curLyrics.length; i++) {
+    if (t >= curLyrics[i].t) ni = i; else break;
+  }
+  activeLrcIdx = ni;
+  updateMiniBar();
+  syncMediaSessionTitle();
+  syncMediaSessionState();
+  drawPipLyrics();
+  if (currentRoute === "m_player") highlightLyric(ni);
+}
+
+async function openLyricAdjustModal() {
+  if (!curSong) return;
+  const targetSong = curSong;
+  const renderOffsetTxt = () => {
+    const off = getLyricOffset(targetSong);
+    return off === 0 ? "0.0s（默认）" : `${off > 0 ? "+" : ""}${off.toFixed(1)}s（${off > 0 ? "提前" : "延后"}）`;
+  };
+  const p = modal(`歌词微调与换词 · ${targetSong.name}`, `
+    <div style="text-align:left">
+      <div class="hint" style="margin:0 0 8px">时间轴偏移：<strong id="lrcOffVal">${renderOffsetTxt()}</strong></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        <button type="button" class="btn ghost" id="lrcOffMinus" style="flex:1">-0.5s 延后</button>
+        <button type="button" class="btn ghost" id="lrcOffReset">重置</button>
+        <button type="button" class="btn ghost" id="lrcOffPlus" style="flex:1">+0.5s 提前</button>
+      </div>
+      <div class="hint" style="margin:0 0 8px">若当前歌词不是这首歌或版本不对，可手动换一条：</div>
+      <button type="button" class="btn primary block" id="lrcSearchCandBtn">${ico("search")} 搜索更多版本歌词</button>
+      <div id="lrcCandBox" style="margin-top:8px"></div>
+    </div>`);
+  if ($("#modalCancel")) $("#modalCancel").style.display = "none";
+  if ($("#modalOk")) $("#modalOk").textContent = "完成";
+
+  setTimeout(() => {
+    const stepOff = (delta) => {
+      const next = delta === 0 ? 0 : Number((getLyricOffset(targetSong) + delta).toFixed(1));
+      saveLyricOffset(targetSong, next);
+      if ($("#lrcOffVal")) $("#lrcOffVal").textContent = renderOffsetTxt();
+      syncLyricHighlightNow();
+    };
+    $("#lrcOffMinus")?.addEventListener("click", () => stepOff(-0.5));
+    $("#lrcOffPlus")?.addEventListener("click", () => stepOff(0.5));
+    $("#lrcOffReset")?.addEventListener("click", () => stepOff(0));
+
+    $("#lrcSearchCandBtn")?.addEventListener("click", async () => {
+      const btn = $("#lrcSearchCandBtn");
+      const box = $("#lrcCandBox");
+      if (!btn || !box) return;
+      btn.disabled = true;
+      btn.textContent = "正在检索候选歌词…";
+      try {
+        const cands = await NovaLocal.searchMusicLyricCandidates(targetSong);
+        if (!cands.length) {
+          box.innerHTML = `<div class="hint">未找到更多候选歌词</div>`;
+          btn.disabled = false;
+          btn.textContent = "重新搜索候选歌词";
+          return;
+        }
+        box.innerHTML = `<div class="route-switch-list" style="max-height:28vh">${cands.map((c, i) => `
+          <button type="button" class="route-switch-item" data-lci="${i}">
+            <span>${esc(c.name)} · ${esc(c.artist || "未知歌手")}${c.album ? ` (${esc(c.album)})` : ""}</span>
+            <span class="rs-badge">${c.source === "kuwo" ? "酷我" : "网易云"}</span>
+          </button>`).join("")}</div>`;
+        box.querySelectorAll("[data-lci]").forEach((cb) => {
+          cb.onclick = async () => {
+            const c = cands[Number(cb.dataset.lci)];
+            if (!c) return;
+            cb.disabled = true;
+            cb.querySelector(".rs-badge").textContent = "载入中…";
+            const raw = await NovaLocal.fetchMusicLyricByCandidate(c);
+            const parsed = parseLrc(raw);
+            if (!parsed.length) {
+              toast("该候选暂无时间轴歌词，请试下一条");
+              cb.disabled = false;
+              cb.querySelector(".rs-badge").textContent = "无歌词";
+              return;
+            }
+            saveCustomLyric(targetSong, raw);
+            if (curSong && songKey(curSong) === songKey(targetSong)) {
+              curLyrics = parsed;
+              syncLyricHighlightNow();
+              if (currentRoute === "m_player") renderLyricsBox();
+            }
+            $("#modal")?.classList.add("hidden");
+            toast("已切换并记住该版本歌词");
+          };
+        });
+        btn.textContent = `找到 ${cands.length} 条候选歌词`;
+      } catch {
+        box.innerHTML = `<div class="hint">检索失败，请稍后重试</div>`;
+        btn.disabled = false;
+        btn.textContent = "搜索更多版本歌词";
+      }
+    });
+  }, 0);
+  await p;
+}
+
+/** 私人漫游无限电台：基于用户常听歌手与收藏风格生成混洗连播歌单 */
+async function startPersonalRoam() {
+  toast("正在为你调制专属私人漫游电台…", 1800);
+  const favs = getMusicFavs();
+  const hist = get("music_hist", []);
+  const pool = extractArtistsFromSongs([...favs, ...hist], 10);
+  DEFAULT_HOT_ARTISTS.forEach((a) => { if (pool.length < 8 && !pool.includes(a)) pool.push(a); });
+  const picked = pool.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+  try {
+    const batches = await Promise.all(
+      picked.map((art) => NovaLocal.searchMusicTracks(art, { limit: 15 }).catch(() => []))
+    );
+    const seen = new Set();
+    const roamList = [];
+    for (const list of batches) {
+      for (const s of list) {
+        if (!s || !s.name || isFakeCoverTrack(s.name, "")) continue;
+        const k = songKey(s);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        roamList.push(s);
+      }
+    }
+    if (!roamList.length) return toast("电台生成较慢，请稍后再试");
+    // Fisher-Yates 洗牌
+    for (let i = roamList.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [roamList[i], roamList[j]] = [roamList[j], roamList[i]];
+    }
+    toast(`私人漫游已开启（${picked.join(" / ")} 等 ${roamList.length} 首）`, 2000);
+    playSongFromList(roamList, 0, true);
+  } catch {
+    toast("私人漫游加载失败，请稍后再试");
+  }
+}
+
 async function loadSongLyrics(song, token, ownerSong = null) {
   const targetOwner = ownerSong || song;
   curLyrics = [];
   activeLrcIdx = -1;
   try {
-    const lrcRaw = await NovaLocal.fetchMusicLyric(song);
+    const customRaw = getCustomLyric(targetOwner);
+    const lrcRaw = customRaw || await NovaLocal.fetchMusicLyric(song);
     if (token !== mPlayToken) return;
     const parsed = parseLrc(lrcRaw);
     if (parsed.length && curSong && songKey(curSong) === songKey(targetOwner)) {
       curLyrics = parsed;
-      const t = audioEl.currentTime || 0;
+      const t = (audioEl.currentTime || 0) + getLyricOffset(curSong);
       let ni = -1;
       for (let i = 0; i < curLyrics.length; i++) {
         if (t >= curLyrics[i].t) ni = i; else break;
@@ -1007,8 +1262,9 @@ async function playSongFromList(list, idx, openPlayerView = false) {
     updateMiniBar();
     if (currentRoute.startsWith("m_")) routes[currentRoute]();
   }
-  // 先解析实际可播音频流（若发生跨音源换源则拿换源后的同源曲目拉歌词，保证时间轴精准同步）
-  const playUrl = ensureHttpsAudio(await resolveSongUrl(song));
+  // 优先检查本地离线缓存，未命中则解析在线直链（若发生跨音源换源则拿换源后同源曲目拉歌词）
+  const offlineUrl = await getOfflineMusicBlobUrl(song);
+  const playUrl = offlineUrl || ensureHttpsAudio(await resolveSongUrl(song));
   if (token !== mPlayToken) return;
   if (!playUrl) { handleMusicError(); return; }
   const lrcTrack = song._resolvedTrack || song;
@@ -1204,7 +1460,7 @@ audioEl.onplay = audioEl.onpause = () => {
 };
 audioEl.ontimeupdate = () => {
   if (curLyrics.length) {
-    const t = audioEl.currentTime;
+    const t = (audioEl.currentTime || 0) + getLyricOffset(curSong);
     let ni = -1;
     for (let i = 0; i < curLyrics.length; i++) {
       if (t >= curLyrics[i].t) ni = i; else break;
@@ -1441,7 +1697,10 @@ function renderMusicDiscover() {
   $("#view").innerHTML = `
     
     <div id="adminBannerSlot">${typeof renderAdminBannerHtml === "function" ? renderAdminBannerHtml(false) : ""}</div>
-    <div class="m-chips">${MUSIC_CHARTS.map((c) => `<button class="m-chip ${!mIsSearch && curChart === c.id ? "active" : ""}" data-id="${c.id}">${c.name}</button>`).join("")}</div>
+    <div class="m-chips">
+      <button class="m-chip m-roam-chip" id="mPersonalRoamBtn" type="button">✨ 私人漫游</button>
+      ${MUSIC_CHARTS.map((c) => `<button class="m-chip ${!mIsSearch && curChart === c.id ? "active" : ""}" data-id="${c.id}">${c.name}</button>`).join("")}
+    </div>
     ${mIsSearch ? `
       <div class="m-search-bar">
         <span>搜索「<strong>${esc(mSearchQuery || "")}</strong>」· 共 <strong>${filtered.length}</strong> 首</span>
@@ -1458,6 +1717,7 @@ function renderMusicDiscover() {
     </div>
     <div id="mListWrap"></div>`;
   $("#mBrSel").onchange = (e) => changeBr(e.target.value);
+  $("#mPersonalRoamBtn")?.addEventListener("click", startPersonalRoam);
   if (typeof bindAdminBanners === "function") bindAdminBanners($("#view"));
   document.querySelectorAll(".m-chip[data-id]").forEach((el) => el.onclick = () => { mIsSearch = false; discoverList = []; loadChart(el.dataset.id); });
   if (mIsSearch) {
@@ -1599,7 +1859,8 @@ function renderMusicPlayer() {
       <div id="lrcBox" class="lrc-box"></div>
       <div class="m-tools">
         <button id="mSleepBtn" class="m-tool-btn ${mSleepMode ? "active" : ""}">${ico("clock")} <span id="mSleepTxt">${sleepLabel()}</span></button>
-        <button id="mPipBtn" class="m-tool-btn ${pipActive ? "active" : ""}">${ico("pip")} 悬浮歌词</button>
+        <button id="mLrcToolBtn" class="m-tool-btn ${getLyricOffset(curSong) !== 0 ? "active" : ""}" type="button">词调</button>
+        <button id="mPipBtn" class="m-tool-btn ${pipActive ? "active" : ""}">${ico("pip")} 悬浮</button>
         <button id="mDownloadBtn" class="m-tool-btn">${ico("download")} 下载</button>
         ${brSelectHtml()}
       </div>
@@ -1625,6 +1886,7 @@ function renderMusicPlayer() {
     changeBr(e.target.value);
   };
   $("#mSleepBtn").onclick = cycleSleepTimer;
+  $("#mLrcToolBtn")?.addEventListener("click", openLyricAdjustModal);
   $("#mPipBtn").onclick = togglePipLyrics;
   $("#mDownloadBtn")?.addEventListener("click", () => downloadMusicTrack(curSong));
   $("#mPlayerFav").onclick = () => toggleMusicFav(curSong);
@@ -1696,9 +1958,13 @@ function renderMusicFav() {
       <button class="m-chip" id="addFavGroupBtn">+ 新建分组</button>
       <button class="m-chip" id="importPlaylistBtn">+ 导入歌单</button>
     </div>
-    <div class="section-title" style="justify-content:space-between">
+    <div class="section-title" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
       <span>${ico("heartFill")} ${esc(curMusicFavGroup)} (${shown.length})</span>
-      ${curMusicFavGroup !== "全部" && curMusicFavGroup !== "我喜欢的音乐" ? `<button class="btn ghost sm" id="delFavGroupBtn">删除分组</button>` : ""}
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${shown.length ? `<button class="btn ghost sm" id="batchCacheFavBtn" type="button">${ico("download")} 离线缓存</button>` : ""}
+        ${shown.length ? `<button class="btn ghost sm" id="exportFavTxtBtn" type="button">导出清单</button>` : ""}
+        ${curMusicFavGroup !== "全部" && curMusicFavGroup !== "我喜欢的音乐" ? `<button class="btn ghost sm" id="delFavGroupBtn">删除分组</button>` : ""}
+      </div>
     </div>
     <div class="group" id="mFavList"></div>
     <div class="section-title">${ico("clock")} 最近播放 (${hist.length})</div>
@@ -1707,6 +1973,30 @@ function renderMusicFav() {
     el.onclick = () => { curMusicFavGroup = el.dataset.fg; renderMusicFav(); };
   });
   $("#importPlaylistBtn")?.addEventListener("click", openPlaylistImportModal);
+  $("#exportFavTxtBtn")?.addEventListener("click", async () => {
+    const txt = shown.map((s) => `${s.name} - ${cleanArtistText(s.artist) || "未知歌手"}`).join("\n");
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast(`已复制 ${shown.length} 首歌曲清单到剪贴板`);
+    } catch {
+      modal(`导出歌单 · ${curMusicFavGroup}`, `<textarea style="width:100%;height:42vh;background:#0c0d11;color:#fff;border:1px solid var(--border);border-radius:10px;padding:10px;font-size:12.5px" readonly>${esc(txt)}</textarea>`);
+    }
+  });
+  $("#batchCacheFavBtn")?.addEventListener("click", async () => {
+    const btn = $("#batchCacheFavBtn");
+    if (!btn || btn.disabled) return;
+    if (typeof caches === "undefined") return toast("当前浏览器不支持离线音频缓存");
+    btn.disabled = true;
+    let ok = 0;
+    const total = Math.min(shown.length, 30);
+    for (let i = 0; i < total; i++) {
+      btn.textContent = `缓存中 ${i + 1}/${total}`;
+      if (await cacheSongOffline(shown[i])) ok++;
+    }
+    btn.disabled = false;
+    btn.innerHTML = `${ico("download")} 离线缓存`;
+    toast(`离线缓存完成：成功 ${ok}/${total} 首（弱网自动秒播）`, 2400);
+  });
   $("#addFavGroupBtn").onclick = () => {
     nhPrompt("新建歌单分组", "", (name) => {
       if (name === "全部") return;
@@ -1835,6 +2125,10 @@ const _homeState = {
   selectedSection: "all",
   selectedTypeId: "",
   openDropdown: "",
+  doubanTab: "movie_hot",
+  doubanCollapsed: false,
+  likesUpdateMap: {},
+  likesCheckedAt: 0,
   sourceCatsMap: new Map(),
   page: 1,
   hasMore: false,
@@ -1881,7 +2175,17 @@ function renderHome() {
 
   $("#view").innerHTML = `
     ${rows.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("clock")} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="grid" id="histGrid"></div>` : ""}
-    ${likes.length ? `<div class="section-title">${ico("heart")} 我的追剧收藏（自动监测更新）</div><div class="grid" id="likeGrid"></div>` : ""}
+    ${likes.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("heart")} 我的追剧收藏</span><span id="likeUpdateHint" class="hint" style="margin:0;font-size:11.5px"></span></div><div class="grid" id="likeGrid"></div>` : ""}
+    <div class="section-title" style="justify-content:space-between">
+      <span>${ico("bolt")} 豆瓣热门榜（点片直搜）</span>
+      <button class="btn ghost" id="toggleDoubanBtn" type="button" style="padding:3px 9px;font-size:11.5px">${_homeState.doubanCollapsed ? "展开" : "收起"}</button>
+    </div>
+    <div id="doubanWrap" class="${_homeState.doubanCollapsed ? "hidden" : ""}">
+      <div class="m-chips" id="doubanTabs">
+        ${(NovaLocal.DOUBAN_HOT_TABS || []).map((t) => `<button class="m-chip ${_homeState.doubanTab === t.id ? "active" : ""}" data-dbtab="${t.id}" type="button">${esc(t.name)}</button>`).join("")}
+      </div>
+      <div class="db-strip" id="doubanGrid"><div class="hint" style="padding:8px 2px">正在载入豆瓣高分热榜…</div></div>
+    </div>
     <div class="section-title" style="justify-content:space-between">
       <span id="homeSectionLabel">${ico("film")} ${_homeState.selectedSource ? "节点片库" : "多源聚合热映"}</span>
       <div style="display:flex;align-items:center;gap:6px">
@@ -1914,7 +2218,88 @@ function renderHome() {
       }
     };
   }
-  if (likes.length) paintGrid($("#likeGrid"), likes.slice(0, 12));
+  const paintLikesWithBadges = () => {
+    if (!likes.length || !$("#likeGrid")) return;
+    let newCnt = 0;
+    const mapped = likes.slice(0, 12).map((x) => {
+      const k = NovaHistory.key(x);
+      const upd = _homeState.likesUpdateMap[k];
+      if (upd && upd.hasNew) {
+        newCnt++;
+        return {
+          ...x,
+          remark: upd.latestRemark || x.remark,
+          _newBadge: upd.delta > 0 ? `新更 +${upd.delta}` : "有更新",
+        };
+      }
+      return x;
+    });
+    paintGrid($("#likeGrid"), mapped);
+    const hint = $("#likeUpdateHint");
+    if (hint) hint.textContent = newCnt > 0 ? `${newCnt} 部剧有新更新` : "自动监测更新";
+  };
+  if (likes.length) {
+    paintLikesWithBadges();
+    if (Date.now() - _homeState.likesCheckedAt > 30 * 60 * 1000) {
+      _homeState.likesCheckedAt = Date.now();
+      NovaLocal.checkVodLikesUpdate(likes.slice(0, 12), getVodSources()).then((res) => {
+        if (!res || !Object.keys(res).length) return;
+        _homeState.likesUpdateMap = { ..._homeState.likesUpdateMap, ...res };
+        if (mine === viewRequest && currentRoute === "home") paintLikesWithBadges();
+      }).catch(() => {});
+    }
+  }
+
+  const loadDoubanHot = async () => {
+    const grid = $("#doubanGrid");
+    if (!grid || _homeState.doubanCollapsed) return;
+    grid.innerHTML = `<div class="hint" style="padding:8px 2px">正在加载豆瓣高分热榜…</div>`;
+    try {
+      const items = await NovaLocal.fetchDoubanHotList(_homeState.doubanTab, { limit: 18 });
+      if (mine !== viewRequest || !$("#doubanGrid")) return;
+      if (!items.length) {
+        $("#doubanGrid").innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜暂未返回数据，可直接在下方浏览片源片库</div>`;
+        return;
+      }
+      $("#doubanGrid").innerHTML = items.map((it, idx) => `
+        <button class="db-card" data-dbi="${idx}" type="button" title="${esc(it.name)}">
+          <div class="db-poster-wrap">
+            ${it.pic ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(it.pic)}" onerror="_imgPh(this,'film','poster-ph')">` : `<div class="poster-ph">${ico("film")}</div>`}
+            ${it.rate ? `<span class="db-rate">★ ${esc(it.rate)}</span>` : ""}
+            ${it.isNew ? `<span class="db-new">新</span>` : ""}
+          </div>
+          <div class="db-name">${esc(it.name)}</div>
+        </button>`).join("");
+      $("#doubanGrid").querySelectorAll(".db-card").forEach((btn) => {
+        btn.onclick = () => {
+          const item = items[Number(btn.dataset.dbi)];
+          if (!item) return;
+          const inp = $("#searchInput");
+          if (inp) { inp.value = item.name; syncSearchClear(); }
+          doSearch(item.name);
+        };
+      });
+    } catch {
+      if (mine === viewRequest && $("#doubanGrid")) {
+        $("#doubanGrid").innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜连接较慢，可直接浏览下方片源片库</div>`;
+      }
+    }
+  };
+  $("#toggleDoubanBtn")?.addEventListener("click", () => {
+    _homeState.doubanCollapsed = !_homeState.doubanCollapsed;
+    $("#doubanWrap")?.classList.toggle("hidden", _homeState.doubanCollapsed);
+    $("#toggleDoubanBtn").textContent = _homeState.doubanCollapsed ? "展开" : "收起";
+    if (!_homeState.doubanCollapsed) loadDoubanHot();
+  });
+  $("#doubanTabs")?.querySelectorAll(".m-chip[data-dbtab]").forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.dbtab === _homeState.doubanTab) return;
+      _homeState.doubanTab = b.dataset.dbtab;
+      $("#doubanTabs").querySelectorAll(".m-chip").forEach((x) => x.classList.toggle("active", x.dataset.dbtab === _homeState.doubanTab));
+      loadDoubanHot();
+    };
+  });
+  if (!_homeState.doubanCollapsed) loadDoubanHot();
 
   bindHomeDropdownDismiss();
   _homeState.openDropdown = "";
@@ -2216,6 +2601,7 @@ function renderVodCardHtml(v) {
   const subParts = [v.year, v.typeName, routeCnt > 1 ? `${routeCnt}源可用` : (v.srcName || "")].filter(Boolean);
   return `
     <div class="card" data-pic="${esc(v.pic || "")}" data-name="${esc(v.name)}" title="${esc(v.name)}">
+      ${v._newBadge ? `<span class="vod-new-badge">${esc(v._newBadge)}</span>` : ""}
       ${badge ? `<span class="season-badge">${esc(badge)}</span>` : ""}
       ${v.pic ? `<img class="poster" loading="lazy" src="${esc(v.pic)}" onerror="_imgPh(this,'film','poster-ph')">` : `<div class="poster-ph">${ico("film")}</div>`}
       ${v.remark ? `<span class="tag">${esc(v.remark)}</span>` : ""}
@@ -2360,6 +2746,7 @@ async function openDetail(v, _fromBack) {
     if (isLiked && detail.episodeCount > 0) {
       likedList[likedIdx] = { ...likedList[likedIdx], episodeCount: detail.episodeCount, remark: detail.remark || likedList[likedIdx].remark };
       set(K.LIKE, likedList);
+      delete _homeState.likesUpdateMap[vodKey];
     }
 
     const badge = detail.seasonBadge || "";
@@ -3512,7 +3899,13 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
   };
   v.onplaying = () => { tip(""); };
   v.onloadedmetadata = () => {
-    const rate = parseFloat($("#rateSel")?.value || "1") || 1;
+    const savedRate = parseFloat(get("vod_rate", "1") || "1") || 1;
+    const sel = $("#rateSel");
+    if (sel && sel.value !== String(savedRate)) {
+      const opt = [...sel.options].find((o) => parseFloat(o.value) === savedRate);
+      if (opt) sel.value = opt.value;
+    }
+    const rate = parseFloat(sel?.value || String(savedRate) || "1") || 1;
     v.playbackRate = rate;
   };
   v.onended = () => {
@@ -3527,12 +3920,21 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
     }
   };
 }
+(function restoreSavedVodRate() {
+  const savedRate = parseFloat(get("vod_rate", "1") || "1") || 1;
+  const sel = $("#rateSel");
+  if (sel) {
+    const opt = [...sel.options].find((o) => parseFloat(o.value) === savedRate);
+    if (opt) sel.value = opt.value;
+  }
+})();
 $("#rateSel").addEventListener("change", (e) => {
   const v = $("#video");
   const r = parseFloat(e.target.value) || 1;
+  set("vod_rate", String(r));
   v.playbackRate = r;
   syncVideoMediaSession();
-  toast(`播放倍速：${r}x`);
+  toast(`已记忆播放倍速：${r}x`);
 });
 $("#qualitySel").addEventListener("change", (e) => {
   if (P.hls) { const i = +e.target.value; P.hls.currentLevel = i; P.hls.nextLevel = i; }

@@ -1650,9 +1650,234 @@
     return data;
   }
 
+  /* ============================================================================
+   * 6. v3.1.0 体验增强引擎：豆瓣热榜、实时搜索联想、歌词多候选与追剧更新监测
+   * ============================================================================ */
+
+  const DOUBAN_HOT_TABS = [
+    { id: "movie_hot", name: "热门电影", type: "movie", tag: "热门" },
+    { id: "tv_cn", name: "热门国产剧", type: "tv", tag: "国产剧" },
+    { id: "movie_top", name: "豆瓣高分", type: "movie", tag: "豆瓣高分" },
+    { id: "tv_us", name: "热门美剧", type: "tv", tag: "美剧" },
+    { id: "tv_anime", name: "热门动漫", type: "tv", tag: "日本动画" },
+    { id: "tv_variety", name: "热门综艺", type: "tv", tag: "综艺" },
+  ];
+
+  /** 拉取豆瓣公开热门影视榜单（6 小时本地缓存，点片即全网搜源播放） */
+  async function fetchDoubanHotList(tabId, options) {
+    const opts = options || {};
+    const tab = DOUBAN_HOT_TABS.find((t) => t.id === tabId) || DOUBAN_HOT_TABS[0];
+    const limit = Math.max(6, Math.min(30, Number(opts.limit) || 20));
+    const cacheKey = `douban_hot_v1:${tab.id}:${limit}`;
+    if (!opts.forceRefresh) {
+      const cached = await NovaCache.get(cacheKey);
+      if (Array.isArray(cached) && cached.length > 0) return cached;
+    }
+
+    const url = `https://movie.douban.com/j/search_subjects?type=${encodeURIComponent(tab.type)}&tag=${encodeURIComponent(tab.tag)}&sort=recommend&page_limit=${limit}&page_start=0`;
+    const data = await fetchJson(url, {
+      headers: {
+        "User-Agent": UA_DESKTOP,
+        "Referer": "https://movie.douban.com/",
+      },
+      timeoutMs: 6500,
+    });
+    const list = (data && Array.isArray(data.subjects)) ? data.subjects : [];
+    const out = list
+      .map((it) => {
+        const title = decodeHtmlEntities(it.title || "").trim();
+        if (!title) return null;
+        return {
+          id: String(it.id || title),
+          name: title,
+          rate: String(it.rate || "").trim(),
+          pic: upgradeHttps(it.cover || ""),
+          isNew: !!it.is_new,
+          tag: tab.name,
+          type: tab.type,
+        };
+      })
+      .filter(Boolean);
+
+    if (out.length > 0) {
+      await NovaCache.set(cacheKey, out, 6 * 3600 * 1000, "vod");
+    }
+    return out;
+  }
+
+  /** 顶栏实时搜索联想词（影视走豆瓣联想，音乐走网易云/酷我联想） */
+  async function fetchSearchSuggestions(keyword, mode) {
+    const q = String(keyword || "").trim();
+    if (q.length < 1) return [];
+    const m = mode === "music" ? "music" : "vod";
+    const cacheKey = `search_sug_v1:${m}:${q.toLowerCase()}`;
+    const cached = await NovaCache.get(cacheKey);
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+
+    const out = [];
+    const seen = new Set();
+    const pushSug = (text, sub = "") => {
+      const t = String(text || "").trim();
+      if (!t || seen.has(t.toLowerCase())) return;
+      seen.add(t.toLowerCase());
+      out.push({ text: t, sub: String(sub || "").trim() });
+    };
+
+    try {
+      if (m === "music") {
+        const u = `https://music.163.com/api/search/suggest/web?s=${encodeURIComponent(q)}`;
+        const d = await fetchJson(u, {
+          headers: { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" },
+          timeoutMs: 3000,
+        });
+        const res = d && d.result ? d.result : {};
+        for (const ar of (res.artists || []).slice(0, 3)) {
+          pushSug(ar.name, "歌手");
+        }
+        for (const s of (res.songs || []).slice(0, 6)) {
+          const arName = Array.isArray(s.artists) && s.artists[0] ? s.artists[0].name : "";
+          pushSug(s.name, arName ? `歌曲 · ${arName}` : "歌曲");
+        }
+      } else {
+        const u = `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(q)}`;
+        const arr = await fetchJson(u, {
+          headers: { "User-Agent": UA_DESKTOP, "Referer": "https://movie.douban.com/" },
+          timeoutMs: 3000,
+        });
+        if (Array.isArray(arr)) {
+          for (const it of arr.slice(0, 8)) {
+            if (!it || !it.title) continue;
+            pushSug(decodeHtmlEntities(it.title), [it.year, it.type === "movie" ? "电影" : it.type === "tv" ? "剧集" : ""].filter(Boolean).join(" · "));
+          }
+        }
+      }
+    } catch {}
+
+    const trimmed = out.slice(0, 8);
+    if (trimmed.length > 0) {
+      await NovaCache.set(cacheKey, trimmed, 15 * 60 * 1000, m === "music" ? "music" : "vod");
+    }
+    return trimmed;
+  }
+
+  /** 拉取歌曲的多条候选歌词（用于播放页手动换歌词） */
+  async function searchMusicLyricCandidates(track) {
+    if (!track || !track.name) return [];
+    const qStr = `${track.name} ${track.artist || ""}`.trim();
+    const out = [];
+    const seen = new Set();
+    try {
+      const hdr = { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" };
+      const su = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(qStr)}&type=1&limit=8`;
+      const sd = await fetchJson(su, { headers: hdr, timeoutMs: 4500 });
+      const songs = (sd && sd.result && Array.isArray(sd.result.songs)) ? sd.result.songs : [];
+      for (const s of songs) {
+        const id = String(s.id || "");
+        if (!id || seen.has("ne:" + id)) continue;
+        seen.add("ne:" + id);
+        out.push({
+          source: "netease",
+          id,
+          name: s.name || "",
+          artist: Array.isArray(s.artists) ? s.artists.map((a) => a.name).join(" / ") : "",
+          album: (s.album && s.album.name) || "",
+        });
+      }
+    } catch {}
+    try {
+      const kwList = await searchKuwoDirect(qStr, 6);
+      for (const k of kwList) {
+        if (!k.id || seen.has("kw:" + k.id)) continue;
+        seen.add("kw:" + k.id);
+        out.push({
+          source: "kuwo",
+          id: k.id,
+          name: k.name || "",
+          artist: k.artist || "",
+          album: k.album || "",
+        });
+      }
+    } catch {}
+    return out.slice(0, 12);
+  }
+
+  /** 按指定来源与 ID 拉取单条 LRC 歌词（供手动换歌词使用） */
+  async function fetchMusicLyricByCandidate(cand) {
+    if (!cand || !cand.id) return "";
+    if (cand.source === "kuwo") {
+      try {
+        const u = `http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(cand.id)}`;
+        const d = await fetchJson(u, { headers: { "User-Agent": UA_MOBILE }, timeoutMs: 4000 });
+        const lrclist = (d && d.data && Array.isArray(d.data.lrclist)) ? d.data.lrclist : [];
+        return lrclist
+          .map((item) => {
+            const sec = parseFloat(item.time || 0) || 0;
+            const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+            const ss = (sec % 60).toFixed(2).padStart(5, "0");
+            const txt = decodeHtmlEntities(item.lineLyric || "");
+            return txt ? `[${mm}:${ss}]${txt}` : "";
+          })
+          .filter(Boolean)
+          .join("\n");
+      } catch {
+        return "";
+      }
+    }
+    try {
+      const hdr = { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" };
+      const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(cand.id)}&lv=1&kv=1&tv=-1`;
+      const ld = await fetchJson(lu, { headers: hdr, timeoutMs: 4500 });
+      return String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  /** 并发静默监测追剧收藏更新（返回每部有新更新的剧集增量） */
+  async function checkVodLikesUpdate(likes, sources, options) {
+    const opts = options || {};
+    const list = Array.isArray(likes) ? likes.slice(0, 12) : [];
+    const results = {};
+    if (!list.length) return results;
+
+    await Promise.all(
+      list.map(async (item) => {
+        if (!item || !item.srcId || !item.id) return;
+        const src = resolveVodSource(item.srcId, sources || []);
+        if (!src || !src.api) return;
+        const vodKey = `${item.srcId}:${item.id}`;
+        try {
+          const sep = src.api.includes("?") ? "&" : "?";
+          const data = await fetchJson(`${src.api}${sep}ac=detail&ids=${encodeURIComponent(item.id)}`, {
+            timeoutMs: opts.timeoutMs || 5500,
+          });
+          const raw = data && Array.isArray(data.list) && data.list[0] ? data.list[0] : null;
+          if (!raw) return;
+          const groups = parseVodPlayGroups(raw.vod_play_from, raw.vod_play_url);
+          const latestCount = groups.reduce((mx, g) => Math.max(mx, g.episodes.length), 0);
+          const latestRemark = String(raw.vod_remarks || "").trim();
+          const oldCount = Number(item.episodeCount) || 0;
+          const oldRemark = String(item.remark || "").trim();
+          const delta = oldCount > 0 && latestCount > oldCount ? latestCount - oldCount : 0;
+          const remarkChanged = !!(latestRemark && oldRemark && latestRemark !== oldRemark && /更新至|第\d+集|全\d+集/.test(latestRemark));
+          if (delta > 0 || remarkChanged) {
+            results[vodKey] = {
+              latestCount,
+              latestRemark,
+              delta,
+              hasNew: true,
+            };
+          }
+        } catch {}
+      })
+    );
+    return results;
+  }
+
   return {
     CURATED_SUBSCRIPTION_URLS,
     BUILTIN_MUSIC_SOURCES,
+    DOUBAN_HOT_TABS,
     hasNativeHttp,
     httpRequest,
     fetchText,
@@ -1679,7 +1904,12 @@
     pickBestTrackMatch,
     resolveMusicTrackUrl,
     fetchMusicLyric,
+    searchMusicLyricCandidates,
+    fetchMusicLyricByCandidate,
     importExternalPlaylist,
+    fetchDoubanHotList,
+    fetchSearchSuggestions,
+    checkVodLikesUpdate,
     webdavPutBackup,
     webdavGetBackup,
   };

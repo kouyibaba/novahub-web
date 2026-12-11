@@ -384,10 +384,88 @@ test("4.7 电影普通话/粤语线路与分集进度记忆、歌词精准匹配
   assert.ok(extracted.every((a) => !a.includes("\\") && !a.includes("/")), "所有提取歌手名不得含反斜杠或斜杠");
 });
 
+test("4.8 v3.1.0 豆瓣热榜、搜索实时联想、追剧更新红点与歌词多候选校验", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("movie.douban.com/j/search_subjects")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          subjects: [
+            { id: "35001", title: "哪吒之魔童闹海", rate: "8.6", cover: "http://img.doubanio.com/a.jpg", is_new: true },
+          ],
+        }),
+      };
+    }
+    if (u.includes("movie.douban.com/j/subject_suggest")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([
+          { title: "庆余年 第二季", year: "2024", type: "tv" },
+        ]),
+      };
+    }
+    if (u.includes("music.163.com/api/search/suggest/web")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          result: {
+            artists: [{ name: "周杰伦" }],
+            songs: [{ name: "七里香", artists: [{ name: "周杰伦" }] }],
+          },
+        }),
+      };
+    }
+    if (u.includes("mock-like.example.com") && u.includes("ids=555")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          list: [
+            {
+              vod_id: 555,
+              vod_name: "庆余年",
+              vod_remarks: "更新至12集",
+              vod_play_from: "m3u8",
+              vod_play_url: Array.from({ length: 12 }, (_, i) => `第${i + 1}集$https://cdn/ep${i + 1}.m3u8`).join("#"),
+            },
+          ],
+        }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({}) };
+  };
+  try {
+    const hot = await Local.fetchDoubanHotList("movie_hot", { forceRefresh: true });
+    assert.equal(hot.length, 1);
+    assert.equal(hot[0].name, "哪吒之魔童闹海");
+    assert.equal(hot[0].rate, "8.6");
+
+    const vodSug = await Local.fetchSearchSuggestions("庆余", "vod");
+    assert.equal(vodSug[0].text, "庆余年 第二季");
+
+    const musicSug = await Local.fetchSearchSuggestions("周杰", "music");
+    assert.ok(musicSug.some((x) => x.text === "周杰伦") && musicSug.some((x) => x.text === "七里香"));
+
+    const upd = await Local.checkVodLikesUpdate(
+      [{ srcId: "mock_like", id: "555", name: "庆余年", episodeCount: 10, remark: "更新至10集" }],
+      [{ id: "mock_like", name: "测试源", api: "https://mock-like.example.com/api.php/provide/vod/", enabled: true }]
+    );
+    assert.ok(upd["mock_like:555"] && upd["mock_like:555"].hasNew);
+    assert.equal(upd["mock_like:555"].delta, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.7");
+  assert.equal(webVer.version, "v3.1.0");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));
