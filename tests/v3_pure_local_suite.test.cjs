@@ -384,10 +384,79 @@ test("4.7 电影普通话/粤语线路与分集进度记忆、歌词精准匹配
   assert.ok(extracted.every((a) => !a.includes("\\") && !a.includes("/")), "所有提取歌手名不得含反斜杠或斜杠");
 });
 
+test("4.8 真人有声小说多源搜索、分页章节与音频直链解析校验", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("search.kuwo.cn/r.s") && u.includes("ft=album")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          albumlist: [
+            { albumid: "9001", name: "凡人修仙传（真人播讲）", artist: "桑梓\\&播音团", songnum: "1200", pic: "120/test.jpg", info: "经典修仙" },
+          ],
+        }),
+      };
+    }
+    if (u.includes("music.163.com/api/search/get/web") && u.includes("type=1009")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          result: {
+            djRadios: [
+              { id: 8001, name: "凡人修仙传有声版", dj: { nickname: "云主播" }, programCount: 800, picUrl: "http://p1.music.126.net/a.jpg", desc: "长篇" },
+            ],
+          },
+        }),
+      };
+    }
+    if (u.includes("stype=albuminfo&albumid=9001")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          songnum: "1200",
+          musiclist: [
+            { id: "77001", name: "第001集 七玄门", artist: "桑梓", duration: "920" },
+            { id: "77002", name: "第002集 墨大夫", artist: "桑梓", duration: "880" },
+          ],
+        }),
+      };
+    }
+    if (u.includes("convert_url_with_sign&rid=77001")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ data: { url: "https://cdn.example.com/77001.mp3", bitrate: 128 } }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({}) };
+  };
+  try {
+    const books = await Local.searchAudiobooks("凡人修仙传", { forceRefresh: true });
+    assert.ok(books.length >= 2, "应聚合酷我有声与网易云有声电台结果");
+    const kwBook = books.find((b) => b.source === "kuwo_album");
+    assert.ok(kwBook, "应包含酷我有声专辑");
+    assert.equal(kwBook.artist, "桑梓 / 播音团", "酷我有声主播名应清洗反斜杠");
+
+    const chRes = await Local.fetchAudiobookChapters(kwBook, { page: 1, pageSize: 50, asc: true, forceRefresh: true });
+    assert.equal(chRes.total, 1200);
+    assert.equal(chRes.chapters.length, 2);
+    assert.equal(chRes.hasMore, true);
+
+    const playRes = await Local.resolveAudiobookTrackUrl(chRes.chapters[0]);
+    assert.equal(playRes.url, "https://cdn.example.com/77001.mp3");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.0.5");
+  assert.equal(webVer.version, "v3.0.6");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));

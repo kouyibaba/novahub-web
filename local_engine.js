@@ -1650,9 +1650,333 @@
     return data;
   }
 
+  /* ============================================================================
+   * 6. 真人有声小说（听书）多源直连引擎：酷我有声专辑 + 网易云有声电台 + 喜马拉雅公开免费专辑
+   * ============================================================================ */
+
+  const AUDIOBOOK_CATS = [
+    { id: "hot", name: "热门必听", seeds: ["凡人修仙传", "盗墓笔记", "斗破苍穹", "诡秘之主", "三体", "明朝那些事儿"] },
+    { id: "xuanhuan", name: "玄幻修仙", seeds: ["凡人修仙传", "遮天", "完美世界", "斗罗大陆", "剑来", "牧神记"] },
+    { id: "xuanyi", name: "悬疑推理", seeds: ["盗墓笔记", "鬼吹灯", "白夜追凶", "茅山后裔", "十宗罪", "民调局异闻录"] },
+    { id: "history", name: "历史评书", seeds: ["明朝那些事儿", "三国演义 评书", "单田芳", "郭德纲 相声", "大秦帝国", "康熙大帝"] },
+    { id: "urban", name: "都市爽文", seeds: ["庆余年", "赘婿", "大奉打更人", "雪中悍刀行", "重生之都市修仙", "黄金瞳"] },
+    { id: "scifi", name: "科幻经典", seeds: ["三体 有声", "流浪地球", "球状闪电", "基地", "沙丘", "吞噬星空"] },
+  ];
+
+  function normalizeKuwoAlbumPic(rawPic) {
+    const p = String(rawPic || "").trim();
+    if (!p) return "";
+    if (/^https?:\/\//i.test(p)) return upgradeHttps(p);
+    return `https://img2.kuwo.cn/star/albumcover/${p.replace(/^\/+/, "").replace("120/", "500/")}`;
+  }
+
+  function cleanAudiobookArtist(raw) {
+    return decodeHtmlEntities(raw || "")
+      .replace(/\\u0026|\\&|\\\/|&/g, " / ")
+      .replace(/\\+/g, "")
+      .replace(/\s*\/\s*/g, " / ")
+      .replace(/^\/\s*|\s*\/$/g, "")
+      .trim();
+  }
+
+  /** 酷我有声书/专辑直连搜索 */
+  async function searchKuwoAudiobooks(query, limit) {
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const rn = Math.max(1, Math.min(30, limit || 16));
+    const url = `http://search.kuwo.cn/r.s?all=${encodeURIComponent(q)}&ft=album&itemset=web_2013&client=kt&pn=0&rn=${rn}&rformat=json&encoding=utf8`;
+    const txt = await fetchText(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5500 });
+    const data = Importer.parseLooseJson(txt);
+    const list = data && Array.isArray(data.albumlist) ? data.albumlist : [];
+    const out = [];
+    for (const it of list) {
+      const id = String(it.albumid || it.id || "").trim();
+      const name = decodeHtmlEntities(it.name || it.album || "").trim();
+      if (!id || !name) continue;
+      const count = parseInt(it.songnum || it.tracknum || 0, 10) || 0;
+      out.push({
+        id,
+        source: "kuwo_album",
+        sourceName: "酷我有声",
+        name,
+        artist: cleanAudiobookArtist(it.artist || it.author || "酷我主播") || "酷我主播",
+        pic: normalizeKuwoAlbumPic(it.pic || it.hts_pic),
+        count,
+        desc: decodeHtmlEntities(it.info || "").trim(),
+      });
+    }
+    return out;
+  }
+
+  /** 网易云有声电台 / 播客搜索（type=1009） */
+  async function searchNeteaseDjAudiobooks(query, limit) {
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const lim = Math.max(1, Math.min(30, limit || 16));
+    const url = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(q)}&type=1009&limit=${lim}`;
+    const data = await fetchJson(url, {
+      headers: { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" },
+      timeoutMs: 5500,
+    });
+    const radios = (data && data.result && Array.isArray(data.result.djRadios)) ? data.result.djRadios : [];
+    const out = [];
+    for (const r of radios) {
+      const id = String(r.id || "").trim();
+      const name = decodeHtmlEntities(r.name || "").trim();
+      if (!id || !name) continue;
+      const count = parseInt(r.programCount || 0, 10) || 0;
+      if (count <= 0) continue;
+      out.push({
+        id,
+        source: "netease_dj",
+        sourceName: "网易有声",
+        name,
+        artist: cleanAudiobookArtist((r.dj && r.dj.nickname) || "网易主播") || "网易主播",
+        pic: upgradeHttps(r.picUrl || r.intervenePicUrl || ""),
+        count,
+        desc: decodeHtmlEntities(r.desc || r.rcmdText || "").trim(),
+      });
+    }
+    return out;
+  }
+
+  /** 喜马拉雅移动端公开免费专辑搜索（兜底源，自动过滤纯付费 VIP 专辑） */
+  async function searchXmlyAudiobooks(query, limit) {
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const rows = Math.max(1, Math.min(20, limit || 12));
+    const url = `https://m.ximalaya.com/m-revision/page/search?kw=${encodeURIComponent(q)}&core=album&page=1&rows=${rows}`;
+    const data = await fetchJson(url, {
+      headers: { "User-Agent": UA_MOBILE, "Referer": "https://m.ximalaya.com/" },
+      timeoutMs: 5000,
+    });
+    const docs = (data && data.data && data.data.albumViews && Array.isArray(data.data.albumViews.albums))
+      ? data.data.albumViews.albums
+      : [];
+    const out = [];
+    for (const row of docs) {
+      const info = row && (row.albumInfo || row);
+      if (!info) continue;
+      if (info.isPaid || info.priceTypeEnum === 2) continue;
+      const id = String(info.id || info.albumId || "").trim();
+      const name = decodeHtmlEntities(info.title || "").trim();
+      if (!id || !name) continue;
+      const picRaw = String(info.cover || info.coverPath || "").trim();
+      const pic = picRaw.startsWith("//") ? "https:" + picRaw : upgradeHttps(picRaw);
+      out.push({
+        id,
+        source: "xmly",
+        sourceName: "喜马免费",
+        name,
+        artist: cleanAudiobookArtist(info.nickname || info.anchorName || "喜马主播") || "喜马主播",
+        pic,
+        count: parseInt(info.tracks || info.trackCount || 0, 10) || 0,
+        desc: decodeHtmlEntities(info.intro || info.customTitle || "").trim(),
+      });
+    }
+    return out;
+  }
+
+  /** 多源聚合有声小说搜索 */
+  async function searchAudiobooks(query, options) {
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const opts = options || {};
+    const limit = opts.limit || 24;
+    const cacheKey = `audiobook_search_v1:${q.toLowerCase()}`;
+    if (!opts.forceRefresh) {
+      const cached = await NovaCache.get(cacheKey);
+      if (Array.isArray(cached) && cached.length > 0) return cached;
+    }
+
+    const [kwRes, neRes, xmRes] = await Promise.all([
+      searchKuwoAudiobooks(q, 14).catch(() => []),
+      searchNeteaseDjAudiobooks(q, 14).catch(() => []),
+      searchXmlyAudiobooks(q, 10).catch(() => []),
+    ]);
+
+    const merged = [];
+    const seen = new Set();
+    const all = [...neRes, ...kwRes, ...xmRes];
+    for (const b of all) {
+      const k = `${b.source}:${b.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(b);
+    }
+
+    // 优先展示集数丰富（>=5集，更像完整长篇有声书）且书名贴合关键词的专辑
+    const ql = toSimp(q).toLowerCase();
+    merged.sort((a, b) => {
+      const an = toSimp(a.name).toLowerCase();
+      const bn = toSimp(b.name).toLowerCase();
+      const aMatch = an === ql ? 3 : (an.includes(ql) ? 2 : 0);
+      const bMatch = bn === ql ? 3 : (bn.includes(ql) ? 2 : 0);
+      if (aMatch !== bMatch) return bMatch - aMatch;
+      const aRich = (a.count || 0) >= 5 ? 1 : 0;
+      const bRich = (b.count || 0) >= 5 ? 1 : 0;
+      if (aRich !== bRich) return bRich - aRich;
+      return (b.count || 0) - (a.count || 0);
+    });
+
+    const out = merged.slice(0, limit);
+    if (out.length > 0) {
+      await NovaCache.set(cacheKey, out, 30 * 60 * 1000, "music");
+    }
+    return out;
+  }
+
+  /** 拉取分类有声小说推荐流 */
+  async function fetchAudiobookFeed(catId, options) {
+    const opts = options || {};
+    const cat = AUDIOBOOK_CATS.find((c) => c.id === catId) || AUDIOBOOK_CATS[0];
+    const cacheKey = `audiobook_feed_v1:${cat.id}`;
+    if (!opts.forceRefresh) {
+      const cached = await NovaCache.get(cacheKey);
+      if (Array.isArray(cached) && cached.length > 0) return cached;
+    }
+
+    const batches = await Promise.all(
+      cat.seeds.map((kw) => searchAudiobooks(kw, { limit: 6 }).catch(() => []))
+    );
+    const out = [];
+    const seen = new Set();
+    for (const list of batches) {
+      for (const b of list.slice(0, 4)) {
+        const k = `${b.source}:${b.id}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(b);
+      }
+    }
+    if (out.length > 0) {
+      await NovaCache.set(cacheKey, out, 6 * 3600 * 1000, "music");
+    }
+    return out;
+  }
+
+  /** 分页拉取有声小说章节目录（支持正序 / 倒序与大长篇分页） */
+  async function fetchAudiobookChapters(book, options) {
+    if (!book || !book.id) return { chapters: [], total: 0, page: 1, pageSize: 50, hasMore: false };
+    const opts = options || {};
+    const page = Math.max(1, Number(opts.page) || 1);
+    const pageSize = Math.max(10, Math.min(100, Number(opts.pageSize) || 50));
+    const asc = opts.asc !== false;
+    const cacheKey = `audiobook_ch_v1:${book.source}:${book.id}:p${page}:s${pageSize}:${asc ? 1 : 0}`;
+    if (!opts.forceRefresh) {
+      const cached = await NovaCache.get(cacheKey);
+      if (cached && Array.isArray(cached.chapters) && cached.chapters.length > 0) return cached;
+    }
+
+    let chapters = [];
+    let total = Number(book.count) || 0;
+
+    if (book.source === "kuwo_album") {
+      const sortby = asc ? 0 : 1;
+      const url = `http://search.kuwo.cn/r.s?stype=albuminfo&albumid=${encodeURIComponent(book.id)}&show_copyright_off=0&alflac=1&vipver=1&sortby=${sortby}&pn=${page - 1}&rn=${pageSize}&rformat=json&encoding=utf8`;
+      const txt = await fetchText(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 6500 });
+      const data = Importer.parseLooseJson(txt);
+      const list = (data && Array.isArray(data.musiclist)) ? data.musiclist : [];
+      total = parseInt((data && (data.songnum || data.total)) || total || list.length, 10) || list.length;
+      chapters = list.map((it, i) => {
+        const rid = String(it.id || it.musicrid || "").replace(/^MUSIC_/, "").trim();
+        return {
+          id: rid,
+          name: decodeHtmlEntities(it.name || it.songname || `第${(page - 1) * pageSize + i + 1}集`).trim(),
+          artist: cleanAudiobookArtist(it.artist || book.artist || ""),
+          duration: parseInt(it.duration || 0, 10) || 0,
+          source: "kuwo_album",
+          bookId: book.id,
+          pic: book.pic || "",
+          url: "",
+        };
+      }).filter((x) => x.id);
+    } else if (book.source === "netease_dj") {
+      const offset = (page - 1) * pageSize;
+      const url = `https://music.163.com/api/dj/program/byradio?radioId=${encodeURIComponent(book.id)}&limit=${pageSize}&offset=${offset}&asc=${asc ? "true" : "false"}`;
+      const data = await fetchJson(url, {
+        headers: { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" },
+        timeoutMs: 6500,
+      });
+      const progs = (data && Array.isArray(data.programs)) ? data.programs : [];
+      total = parseInt((data && data.count) || total || progs.length, 10) || progs.length;
+      chapters = progs.map((p, i) => {
+        const songId = String((p.mainSong && p.mainSong.id) || p.mainTrackId || p.id || "").trim();
+        return {
+          id: songId,
+          programId: String(p.id || ""),
+          name: decodeHtmlEntities(p.name || `第${offset + i + 1}集`).trim(),
+          artist: cleanAudiobookArtist((p.dj && p.dj.nickname) || book.artist || ""),
+          duration: Math.round((Number(p.duration) || 0) / 1000),
+          source: "netease_dj",
+          bookId: book.id,
+          pic: upgradeHttps(p.coverUrl || book.pic || ""),
+          url: "",
+        };
+      }).filter((x) => x.id);
+    } else if (book.source === "xmly") {
+      const url = `https://m.ximalaya.com/m-revision/common/album/queryAlbumTrackRecordsByPage?albumId=${encodeURIComponent(book.id)}&page=${page}&pageSize=${pageSize}&asc=${asc ? "true" : "false"}`;
+      const data = await fetchJson(url, {
+        headers: { "User-Agent": UA_MOBILE, "Referer": "https://m.ximalaya.com/" },
+        timeoutMs: 6500,
+      });
+      const list = (data && data.data && Array.isArray(data.data.trackDetailInfos)) ? data.data.trackDetailInfos : [];
+      total = parseInt((data && data.data && data.data.totalCount) || total || list.length, 10) || list.length;
+      chapters = list.map((row, i) => {
+        const info = row && (row.trackInfo || row);
+        if (!info) return null;
+        const playUrl = info.playPathAacv164 || info.playPath64 || info.playPath32 || info.playPath || "";
+        return {
+          id: String(info.id || info.trackId || `${book.id}_${page}_${i}`),
+          name: decodeHtmlEntities(info.title || `第${(page - 1) * pageSize + i + 1}集`).trim(),
+          artist: book.artist || "",
+          duration: parseInt(info.duration || 0, 10) || 0,
+          source: "xmly",
+          bookId: book.id,
+          pic: book.pic || "",
+          url: upgradeHttps(playUrl),
+        };
+      }).filter((x) => x && (x.url || x.id));
+    }
+
+    const res = {
+      chapters,
+      total,
+      page,
+      pageSize,
+      hasMore: page * pageSize < total,
+    };
+    if (chapters.length > 0) {
+      await NovaCache.set(cacheKey, res, 2 * 3600 * 1000, "music");
+    }
+    return res;
+  }
+
+  /** 解析有声书单集音频播放直链 */
+  async function resolveAudiobookTrackUrl(chapter) {
+    if (!chapter) return { url: "" };
+    if (chapter.url && /^https?:\/\//i.test(chapter.url)) {
+      return { url: upgradeHttps(chapter.url) };
+    }
+    if (chapter.source === "kuwo_album") {
+      const r = await resolveKuwoUrl(chapter.id, "128");
+      if (r && r.url) return { url: r.url };
+    } else if (chapter.source === "netease_dj") {
+      try {
+        const r = await resolveGdStudioUrl({ source: "gd:netease", id: chapter.id }, "128");
+        if (r && r.url) return { url: r.url };
+      } catch {}
+      if (/^\d+$/.test(String(chapter.id || ""))) {
+        return { url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(chapter.id)}.mp3` };
+      }
+    }
+    return { url: "" };
+  }
+
   return {
     CURATED_SUBSCRIPTION_URLS,
     BUILTIN_MUSIC_SOURCES,
+    AUDIOBOOK_CATS,
     hasNativeHttp,
     httpRequest,
     fetchText,
@@ -1680,6 +2004,10 @@
     resolveMusicTrackUrl,
     fetchMusicLyric,
     importExternalPlaylist,
+    searchAudiobooks,
+    fetchAudiobookFeed,
+    fetchAudiobookChapters,
+    resolveAudiobookTrackUrl,
     webdavPutBackup,
     webdavGetBackup,
   };

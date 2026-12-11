@@ -9,7 +9,7 @@ const navigation = source.slice(
   source.indexOf('function renderTabbar()')
 );
 const swipeHelper = source.slice(
-  source.indexOf('const HOME_SWIPE_ORDER = ["vod", "music"];'),
+  source.indexOf('const HOME_SWIPE_ORDER = ["vod", "music", "audio"];'),
   source.indexOf('function bindHomeSwipeNavigation()')
 );
 
@@ -176,8 +176,10 @@ test('dual-module back returns from music search -> music home -> vod home -> ex
   assert.deepEqual(switchedTo, ['vod', 'home']);
   assert.equal(s.context.requestAppBack(), false);
 
-  // 左右滑切手势仅在 vod 与 music 两个一级模块间切换，彻底无 novel
+  // 左右滑切手势支持 vod <-> music <-> audio 三大模块切换
   assert.equal(s.context.resolveHomeSwipeMode('vod', -120, 10, 220), 'music');
   assert.equal(s.context.resolveHomeSwipeMode('music', 120, 10, 220), 'vod');
-  assert.equal(s.context.resolveHomeSwipeMode('music', -120, 10, 220), '');
+  assert.equal(s.context.resolveHomeSwipeMode('music', -120, 10, 220), 'audio');
+  assert.equal(s.context.resolveHomeSwipeMode('audio', 120, 10, 220), 'music');
+  assert.equal(s.context.resolveHomeSwipeMode('audio', -120, 10, 220), '');
 });

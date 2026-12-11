@@ -43,7 +43,11 @@ const SYNC_KEYS = [
   "skip_cfg",
   "nh_shist_vod",
   "nh_shist_music",
+  "nh_shist_audio",
   "nh_music_sources_v3",
+  "audio_shelf",
+  "audio_hist",
+  "audio_prog",
 ];
 const SYNC_WATCH = new Set([K.SOURCE, ...SYNC_KEYS]);
 let _webdavTimer = null;
@@ -257,7 +261,7 @@ async function fetchText(url, timeout = 7000) {
 
 /* ============ 5. 纯净双核路由（影视 ↔ 音乐 + 视图回退栈） ============ */
 let appMode = get(K.MODE, "vod");
-if (!["vod", "music"].includes(appMode)) appMode = "vod";
+if (!["vod", "music", "audio"].includes(appMode)) appMode = "vod";
 
 const routes = {
   home: renderHome,
@@ -267,6 +271,9 @@ const routes = {
   m_discover: renderMusicDiscover,
   m_player: renderMusicPlayer,
   m_fav: renderMusicFav,
+  a_discover: () => renderAudioDiscover(),
+  a_player: () => renderAudioPlayer(),
+  a_shelf: () => renderAudioShelf(),
 };
 let currentRoute = "home";
 const viewStack = [];
@@ -336,8 +343,8 @@ function requestAppBack() {
       cancelSearchAndLeave();
       return true;
     }
-    const defRoute = appMode === "music" ? "m_discover" : "home";
-    // 先从播放器/收藏等音乐子页返回曲库（保留当前搜索结果），再按一次才清空搜索回默认榜单
+    const defRoute = appMode === "music" ? "m_discover" : (appMode === "audio" ? "a_discover" : "home");
+    // 先从播放器/收藏等子页返回对应首屏（保留当前搜索结果），再按一次才清空搜索回默认榜单
     if (currentRoute && currentRoute !== defRoute) {
       go(defRoute);
       return true;
@@ -350,7 +357,15 @@ function requestAppBack() {
       go("m_discover");
       return true;
     }
-    if (appMode === "music") {
+    if (appMode === "audio" && typeof aIsSearch !== "undefined" && aIsSearch) {
+      aIsSearch = false;
+      aSearchList = [];
+      const inp = $("#searchInput");
+      if (inp) { inp.value = ""; syncSearchClear(); }
+      go("a_discover");
+      return true;
+    }
+    if (appMode === "music" || appMode === "audio") {
       switchMode("vod", "home");
       return true;
     }
@@ -386,6 +401,13 @@ function renderTabbar() {
         { route: "m_fav", icon: "heart", activeIcon: "heartFill", text: "歌单" },
         { route: "me", icon: "user", text: "设置" },
       ]
+    : appMode === "audio"
+    ? [
+        { route: "a_discover", icon: "headphones", text: "听书馆" },
+        { route: "a_player", icon: "play", text: "正在听" },
+        { route: "a_shelf", icon: "heart", activeIcon: "heartFill", text: "书架" },
+        { route: "me", icon: "user", text: "设置" },
+      ]
     : [
         { route: "home", icon: "film", text: "影视" },
         { route: "live", icon: "tv", text: "电视" },
@@ -399,6 +421,7 @@ function renderTabbar() {
     pills.innerHTML = `<span class="mode-pill-slider" aria-hidden="true"></span>` + [
       { m: "vod", label: "影视放映" },
       { m: "music", label: "无损音乐" },
+      { m: "audio", label: "有声听书" },
     ].map((x) => `<button class="mode-pill" data-m="${x.m}">${x.label}</button>`).join("");
     pills.querySelectorAll(".mode-pill").forEach((b) => {
       b.onclick = () => switchMode(b.dataset.m);
@@ -407,7 +430,7 @@ function renderTabbar() {
     anchor.insertAdjacentElement("afterend", pills);
   }
   if (pills) {
-    const order = ["vod", "music"];
+    const order = ["vod", "music", "audio"];
     const idx = Math.max(0, order.indexOf(appMode));
     pills.querySelectorAll(".mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.m === appMode));
     const slider = pills.querySelector(".mode-pill-slider");
@@ -431,21 +454,23 @@ function updateTopbar() {
   logo.innerHTML = `<span class="brand-mark">${ico("brand")}</span><span>Nova<span class="brand-dot">.</span>Hub</span><span id="nhNodeBadge" class="nh-node-badge" role="button" tabindex="0" title="纯本地直连模式">${enabledCount}源</span>`;
   const badge = $("#nhNodeBadge");
   if (badge) badge.onclick = () => openSmartImporterModal();
-  inp.placeholder = appMode === "music" ? "搜索无损歌曲、歌手或专辑" : "搜索剧名、电影或第几季";
+  inp.placeholder = appMode === "music"
+    ? "搜索无损歌曲、歌手或专辑"
+    : (appMode === "audio" ? "搜索有声小说、评书或主播" : "搜索剧名、电影或第几季");
 }
 
 function switchMode(mode, targetRoute) {
-  if (!["vod", "music"].includes(mode)) mode = "vod";
+  if (!["vod", "music", "audio"].includes(mode)) mode = "vod";
   if (typeof cancelActiveSearch === "function") cancelActiveSearch(true);
   appMode = mode;
   set(K.MODE, mode);
   updateTopbar();
   syncModeFab();
-  const defRoute = mode === "music" ? "m_discover" : "home";
+  const defRoute = mode === "music" ? "m_discover" : (mode === "audio" ? "a_discover" : "home");
   go(targetRoute || defRoute);
 }
 
-const HOME_SWIPE_ORDER = ["vod", "music"];
+const HOME_SWIPE_ORDER = ["vod", "music", "audio"];
 function resolveHomeSwipeMode(curMode, dx, dy, dt) {
   if (dt > 750 || Math.abs(dx) < 64 || Math.abs(dx) <= Math.abs(dy) * 1.6) return "";
   const idx = HOME_SWIPE_ORDER.indexOf(curMode);
@@ -465,7 +490,9 @@ function bindHomeSwipeNavigation() {
   };
   const isOnModuleHome = () => {
     if (viewStack.length > 0) return false;
-    const okRoute = (appMode === "vod" && currentRoute === "home") || (appMode === "music" && currentRoute === "m_discover");
+    const okRoute = (appMode === "vod" && currentRoute === "home")
+      || (appMode === "music" && currentRoute === "m_discover")
+      || (appMode === "audio" && currentRoute === "a_discover");
     if (!okRoute) return false;
     return isHidden("#playerLayer") && isHidden("#modal") && isHidden("#searchHistPop");
   };
@@ -516,7 +543,7 @@ function go(route) {
     hideSearchHistPop();
     viewStack.length = 0;
     document.body.classList.remove("detail-view");
-    const isMp = route === "m_player" && !!curSong;
+    const isMp = (route === "m_player" && !!curSong) || (route === "a_player" && !!curAudioBook);
     const vEl = $("#view");
     if (vEl) vEl.classList.toggle("view-mplayer", isMp);
     document.body.classList.toggle("in-mplayer", isMp);
@@ -637,6 +664,8 @@ const triggerSearch = () => {
   if (q) addSearchHist(q);
   if (appMode === "music") {
     if (q) searchMusic(q); else go("m_discover");
+  } else if (appMode === "audio") {
+    if (q) searchAudiobooksView(q); else go("a_discover");
   } else {
     if (q) doSearch(q); else go("home");
   }
@@ -966,6 +995,7 @@ function stopMusicForVideo() {
   mSwitching = true;
   try { audioEl.pause(); } catch {}
   mSwitching = false;
+  if (typeof pauseAudiobook === "function") pauseAudiobook();
   
   updateMiniBar();
   if ("mediaSession" in navigator && !curSong) {
@@ -979,7 +1009,7 @@ function pauseVideoForAudio() {
   if (v && !v.paused) {
     try { v.pause(); } catch {}
   }
-  
+  if (typeof pauseAudiobook === "function") pauseAudiobook();
 }
 
 async function playSongFromList(list, idx, openPlayerView = false) {
@@ -1307,6 +1337,20 @@ function syncMediaSessionState() {
 function updateMiniBar() {
   const bar = $("#miniBar");
   if (!bar) return;
+  if (appMode === "audio") {
+    if (!curAudioBook || !curAudioChapter || currentRoute === "a_player") { bar.classList.add("hidden"); return; }
+    bar.classList.remove("hidden");
+    const playing = !bookAudioEl.paused;
+    bar.innerHTML = `
+      ${curAudioBook.pic ? `<img class="mini-cov ${playing ? "playing" : ""}" src="${esc(curAudioBook.pic)}" onerror="_imgPh(this,'headphones','mini-cov')">` : `<div class="mini-cov">${ico("headphones")}</div>`}
+      <div class="mini-info"><div class="mini-title">${esc(curAudioBook.name)}${playing ? `<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>` : ""}</div><div class="mini-sub">${esc(curAudioChapter.name || "")}</div></div>
+      <button id="miniPlayBtn" class="mini-btn" aria-label="播放暂停">${ico(playing ? "pause" : "play")}</button>
+      <button id="miniNextBtn" class="mini-btn" aria-label="下一集">${ico("next")}</button>`;
+    $("#miniPlayBtn").onclick = (e) => { e.stopPropagation(); toggleAudiobookPlay(); };
+    $("#miniNextBtn").onclick = (e) => { e.stopPropagation(); stepAudiobookChapter(1); };
+    bar.onclick = (e) => { if (!e.target.closest("button")) switchMode("audio", "a_player"); };
+    return;
+  }
   if (appMode !== "music" || !curSong || currentRoute === "m_player") { bar.classList.add("hidden"); return; }
   bar.classList.remove("hidden");
   const lrcLine = activeLrcIdx >= 0 && curLyrics[activeLrcIdx] ? curLyrics[activeLrcIdx].text.replace(/\n/g, " ") : (curSong.artist || "点击查看歌词");
@@ -5151,6 +5195,7 @@ function renderMe() {
 const FAB_META = {
   vod: { icon: "film", label: "影视放映" },
   music: { icon: "music", label: "无损音乐" },
+  audio: { icon: "headphones", label: "有声听书" },
 };
 function syncModeFab() {
   const fab = $("#modeFab");
@@ -5373,6 +5418,719 @@ function dismissSplash(bootAt) {
   }, wait);
 }
 
+/* ============ 17. 真人有声小说（纯听不看）模块 ============ */
+const AUDIO_RATES = [1.0, 1.25, 1.5, 1.75, 2.0, 0.75];
+const AUDIO_SLEEP_MODES = [0, -1, 15, 30, 60]; // 0=关, -1=播完本集, >0=分钟
+const bookAudioEl = new Audio();
+bookAudioEl.preload = "auto";
+bookAudioEl.style.display = "none";
+if (document.body) document.body.appendChild(bookAudioEl);
+
+let curAudioCat = "hot";
+let aIsSearch = false;
+let aSearchQuery = "";
+let aSearchList = [];
+let aFeedCache = {};
+let curAudioBook = null;
+let curAudioChapters = [];
+let curAudioPage = 1;
+let curAudioPageSize = 50;
+let curAudioTotal = 0;
+let curAudioAsc = true;
+let curAudioChapterIdx = -1;
+let curAudioChapter = null;
+let aPlayToken = 0;
+let aPlaybackRate = Number(get("audio_rate", 1.0)) || 1.0;
+if (!AUDIO_RATES.includes(aPlaybackRate)) aPlaybackRate = 1.0;
+let aSleepMode = 0;
+let aSleepEndAt = 0;
+let aSleepTimer = null;
+let _aLastSaveAt = 0;
+
+const bookKey = (b) => (b ? `${b.source || "kuwo_album"}:${b.id || b.name}` : "");
+const getAudioShelf = () => get("audio_shelf", []);
+const isAudioInShelf = (b) => !!b && getAudioShelf().some((x) => bookKey(x) === bookKey(b));
+const getAudioHist = () => get("audio_hist", []);
+const getAudioProgMap = () => get("audio_prog", {});
+const getAudioProg = (b) => (b ? (getAudioProgMap()[bookKey(b)] || null) : null);
+
+function saveAudioProg(book, chapter, idx, page, asc, time, immediate = false) {
+  if (!book || !chapter) return;
+  const k = bookKey(book);
+  const map = getAudioProgMap();
+  map[k] = {
+    chapterId: chapter.id,
+    chapterName: chapter.name || "",
+    idx: Math.max(0, Number(idx) || 0),
+    page: Math.max(1, Number(page) || 1),
+    asc: asc !== false,
+    time: Math.max(0, Math.floor(Number(time) || 0)),
+    duration: Math.max(0, Math.floor(Number(bookAudioEl.duration) || Number(chapter.duration) || 0)),
+    at: Date.now(),
+  };
+  set("audio_prog", map);
+  if (immediate) scheduleWebdavAutoSync();
+}
+
+function addAudioHist(book) {
+  if (!book) return;
+  const k = bookKey(book);
+  const list = getAudioHist().filter((x) => bookKey(x) !== k);
+  list.unshift({
+    id: book.id,
+    source: book.source,
+    sourceName: book.sourceName || "",
+    name: book.name,
+    artist: book.artist || "",
+    pic: book.pic || "",
+    count: book.count || 0,
+    desc: book.desc || "",
+    at: Date.now(),
+  });
+  set("audio_hist", list.slice(0, 30));
+}
+
+function toggleAudioShelf(book) {
+  if (!book) return false;
+  const k = bookKey(book);
+  let list = getAudioShelf();
+  const exists = list.some((x) => bookKey(x) === k);
+  if (exists) {
+    list = list.filter((x) => bookKey(x) !== k);
+    toast("已移出听书书架");
+  } else {
+    list.unshift({
+      id: book.id,
+      source: book.source,
+      sourceName: book.sourceName || "",
+      name: book.name,
+      artist: book.artist || "",
+      pic: book.pic || "",
+      count: book.count || 0,
+      desc: book.desc || "",
+      at: Date.now(),
+    });
+    toast("已加入听书书架");
+  }
+  set("audio_shelf", list);
+  return !exists;
+}
+
+function pauseAudiobook() {
+  try {
+    if (!bookAudioEl.paused) {
+      if (curAudioBook && curAudioChapter && bookAudioEl.currentTime > 1) {
+        saveAudioProg(curAudioBook, curAudioChapter, curAudioChapterIdx, curAudioPage, curAudioAsc, bookAudioEl.currentTime, true);
+      }
+      bookAudioEl.pause();
+    }
+  } catch {}
+  if (currentRoute === "a_player") syncAudioPlayerUi();
+  updateMiniBar();
+}
+
+function pauseMusicAndVideoForAudiobook() {
+  try {
+    const v = $("#video");
+    if (v && !v.paused) v.pause();
+  } catch {}
+  try {
+    if (!audioEl.paused) audioEl.pause();
+  } catch {}
+}
+
+function audioSleepLabel() {
+  if (aSleepMode === -1) return "播完本集";
+  if (aSleepMode > 0 && aSleepEndAt > Date.now()) {
+    return `${Math.max(1, Math.ceil((aSleepEndAt - Date.now()) / 60000))}分后停`;
+  }
+  return "定时关闭";
+}
+
+function cycleAudioSleepTimer() {
+  const nextIdx = (AUDIO_SLEEP_MODES.indexOf(aSleepMode) + 1) % AUDIO_SLEEP_MODES.length;
+  aSleepMode = AUDIO_SLEEP_MODES[nextIdx];
+  clearTimeout(aSleepTimer);
+  aSleepTimer = null;
+  aSleepEndAt = 0;
+  if (aSleepMode > 0) {
+    aSleepEndAt = Date.now() + aSleepMode * 60000;
+    aSleepTimer = setTimeout(() => {
+      pauseAudiobook();
+      aSleepMode = 0;
+      aSleepEndAt = 0;
+      toast("定时关闭已触发，已暂停听书");
+      if (currentRoute === "a_player") syncAudioPlayerUi();
+    }, aSleepMode * 60000);
+    toast(`听书将在 ${aSleepMode} 分钟后自动暂停`);
+  } else if (aSleepMode === -1) {
+    toast("将在播完当前章节后自动暂停");
+  } else {
+    toast("已关闭定时暂停");
+  }
+  if (currentRoute === "a_player") syncAudioPlayerUi();
+}
+
+function syncAudioNativeAndSession() {
+  if (!curAudioBook || !curAudioChapter) return;
+  const durMs = isFinite(bookAudioEl.duration) && bookAudioEl.duration > 0 ? bookAudioEl.duration * 1000 : 0;
+  const posMs = isFinite(bookAudioEl.currentTime) && bookAudioEl.currentTime > 0 ? bookAudioEl.currentTime * 1000 : 0;
+  syncNativeMedia(curAudioBook.name || "有声听书", curAudioChapter.name || curAudioBook.artist || "", !bookAudioEl.paused, "audio", {
+    lyric: curAudioChapter.name || "",
+    coverUrl: curAudioBook.pic || "",
+    positionMs: posMs,
+    durationMs: durMs,
+    speed: bookAudioEl.playbackRate || 1,
+  });
+  if ("mediaSession" in navigator) {
+    try {
+      const artUrl = curAudioBook.pic || (location.origin + location.pathname.replace(/[^/]*$/, "") + "icon.svg");
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: curAudioChapter.name || curAudioBook.name,
+        artist: `${curAudioBook.name} · ${curAudioBook.artist || "有声书"}`,
+        album: curAudioBook.name || "NovaHub 听书",
+        artwork: [{ src: artUrl, sizes: artUrl.endsWith(".svg") ? "any" : "512x512", type: artUrl.endsWith(".svg") ? "image/svg+xml" : "image/jpeg" }],
+      });
+      navigator.mediaSession.playbackState = bookAudioEl.paused ? "paused" : "playing";
+      navigator.mediaSession.setActionHandler("play", () => toggleAudiobookPlay(true));
+      navigator.mediaSession.setActionHandler("pause", () => pauseAudiobook());
+      navigator.mediaSession.setActionHandler("previoustrack", () => stepAudiobookChapter(-1));
+      navigator.mediaSession.setActionHandler("nexttrack", () => stepAudiobookChapter(1));
+    } catch {}
+  }
+}
+
+function syncAudioPlayerUi() {
+  const btn = $("#aPlayMain");
+  const cov = $("#aCoverDisc");
+  const rateBtn = $("#aRateBtn");
+  const sleepBtn = $("#aSleepBtn");
+  const sleepTxt = $("#aSleepTxt");
+  if (btn) btn.innerHTML = ico(bookAudioEl.paused ? "play" : "pause");
+  if (cov) cov.classList.toggle("playing", !bookAudioEl.paused);
+  if (rateBtn) rateBtn.textContent = `${aPlaybackRate}x 倍速`;
+  if (sleepBtn) sleepBtn.classList.toggle("active", aSleepMode !== 0);
+  if (sleepTxt) sleepTxt.textContent = audioSleepLabel();
+}
+
+function toggleAudiobookPlay(forcePlay = false) {
+  if (!curAudioBook || !curAudioChapter) return;
+  if (forcePlay || bookAudioEl.paused) {
+    pauseMusicAndVideoForAudiobook();
+    bookAudioEl.playbackRate = aPlaybackRate;
+    bookAudioEl.play().catch(() => toast("播放启动失败，请重试或切下一集"));
+  } else {
+    pauseAudiobook();
+  }
+}
+
+async function playAudiobookChapter(book, chapters, idx, opts = {}) {
+  const ch = chapters && chapters[idx];
+  if (!book || !ch) return;
+  pauseMusicAndVideoForAudiobook();
+  const token = ++aPlayToken;
+  curAudioBook = book;
+  curAudioChapters = chapters;
+  curAudioChapterIdx = idx;
+  curAudioChapter = ch;
+  if (opts.page) curAudioPage = opts.page;
+  if (opts.pageSize) curAudioPageSize = opts.pageSize;
+  if (opts.total !== undefined) curAudioTotal = opts.total;
+  if (opts.asc !== undefined) curAudioAsc = opts.asc;
+  const resumeSec = Math.max(0, Number(opts.resumeSec) || 0);
+
+  addAudioHist(book);
+  saveAudioProg(book, ch, idx, curAudioPage, curAudioAsc, resumeSec, false);
+
+  try {
+    bookAudioEl.pause();
+    bookAudioEl.removeAttribute("src");
+    bookAudioEl.load();
+  } catch {}
+
+  if (opts.openPlayer !== false) {
+    go("a_player");
+  } else {
+    updateMiniBar();
+    if (currentRoute === "a_player") renderAudioPlayer();
+  }
+
+  try {
+    const res = await NovaLocal.resolveAudiobookTrackUrl(ch);
+    if (token !== aPlayToken) return;
+    const playUrl = ensureHttpsAudio(res?.url || ch.url || "");
+    if (!playUrl) {
+      toast("该集暂无可用音频流，尝试下一集…");
+      setTimeout(() => { if (token === aPlayToken) stepAudiobookChapter(1); }, 900);
+      return;
+    }
+    bookAudioEl.src = playUrl;
+    bookAudioEl.playbackRate = aPlaybackRate;
+    bookAudioEl.load();
+    bookAudioEl.addEventListener("loadedmetadata", () => {
+      if (token !== aPlayToken) return;
+      bookAudioEl.playbackRate = aPlaybackRate;
+      if (resumeSec > 1 && isFinite(bookAudioEl.duration) && resumeSec < bookAudioEl.duration - 2) {
+        bookAudioEl.currentTime = resumeSec;
+      }
+      syncAudioPlayerUi();
+    }, { once: true });
+    await bookAudioEl.play();
+    if (token !== aPlayToken) return;
+    syncAudioPlayerUi();
+    syncAudioNativeAndSession();
+    updateMiniBar();
+  } catch {
+    if (token === aPlayToken) toast("该集音频加载受限，可点击下一集继续收听");
+  }
+}
+
+async function stepAudiobookChapter(delta) {
+  if (!curAudioBook) return;
+  const nextIdx = curAudioChapterIdx + delta;
+  if (nextIdx >= 0 && nextIdx < curAudioChapters.length) {
+    playAudiobookChapter(curAudioBook, curAudioChapters, nextIdx, { openPlayer: currentRoute === "a_player" });
+    return;
+  }
+  // 跨页自动翻页连播
+  const nextPage = delta > 0 ? curAudioPage + 1 : curAudioPage - 1;
+  if (nextPage < 1 || (delta > 0 && curAudioPage * curAudioPageSize >= curAudioTotal)) {
+    toast(delta > 0 ? "已经是最后一集了" : "已经是第一集了");
+    return;
+  }
+  toast(`正在加载第 ${nextPage} 页章节…`, 1400);
+  try {
+    const res = await NovaLocal.fetchAudiobookChapters(curAudioBook, {
+      page: nextPage,
+      pageSize: curAudioPageSize,
+      asc: curAudioAsc,
+    });
+    if (!res.chapters.length) return toast("暂无更多章节");
+    const targetIdx = delta > 0 ? 0 : res.chapters.length - 1;
+    playAudiobookChapter(curAudioBook, res.chapters, targetIdx, {
+      page: nextPage,
+      pageSize: res.pageSize,
+      total: res.total,
+      asc: curAudioAsc,
+      openPlayer: currentRoute === "a_player",
+    });
+  } catch {
+    toast("加载相邻章节失败，请稍后重试");
+  }
+}
+
+bookAudioEl.onplay = () => { syncAudioPlayerUi(); syncAudioNativeAndSession(); updateMiniBar(); };
+bookAudioEl.onpause = () => { syncAudioPlayerUi(); syncAudioNativeAndSession(); updateMiniBar(); };
+bookAudioEl.onended = () => {
+  if (aSleepMode === -1) {
+    aSleepMode = 0;
+    toast("本集已播完，按定时设置自动暂停");
+    syncAudioPlayerUi();
+    return;
+  }
+  stepAudiobookChapter(1);
+};
+bookAudioEl.ontimeupdate = () => {
+  const cur = bookAudioEl.currentTime || 0;
+  const dur = isFinite(bookAudioEl.duration) && bookAudioEl.duration > 0 ? bookAudioEl.duration : 0;
+  const now = Date.now();
+  if (curAudioBook && curAudioChapter && cur > 1 && now - _aLastSaveAt >= 5000) {
+    _aLastSaveAt = now;
+    saveAudioProg(curAudioBook, curAudioChapter, curAudioChapterIdx, curAudioPage, curAudioAsc, cur, false);
+  }
+  if (currentRoute === "a_player" && dur) {
+    const pct = (cur / dur) * 100;
+    const seek = $("#aSeek");
+    if (seek && !seek._dragging) {
+      seek.value = String(Math.round(pct * 10));
+      paintRange(seek, pct, getBufferedPct(bookAudioEl));
+    }
+    const curT = $("#aCurTime"), durT = $("#aDurTime");
+    if (curT) curT.textContent = fmt(cur);
+    if (durT) durT.textContent = fmt(dur);
+  }
+};
+
+function renderAudiobookCards(container, books) {
+  if (!container) return;
+  if (!Array.isArray(books) || !books.length) {
+    container.innerHTML = `<div class="empty">暂无相关有声小说，试试顶部搜索其他书名或主播</div>`;
+    return;
+  }
+  container.innerHTML = "";
+  books.forEach((b) => {
+    const prog = getAudioProg(b);
+    const card = document.createElement("div");
+    card.className = "ab-row";
+    const metaParts = [
+      cleanArtistText(b.artist) || "真人演播",
+      b.count ? `共${b.count}集` : "",
+      b.sourceName || "",
+    ].filter(Boolean);
+    card.innerHTML = `
+      ${b.pic ? `<img class="ab-cov" loading="lazy" src="${esc(b.pic)}" onerror="_imgPh(this,'headphones','ab-cov')">` : `<div class="ab-cov">${ico("headphones")}</div>`}
+      <div class="ab-main">
+        <div class="ab-title">${esc(b.name)}</div>
+        <div class="ab-meta">${esc(metaParts.join(" · "))}</div>
+        ${prog ? `<div class="ab-prog">上次听到：${esc(prog.chapterName || `第${prog.idx + 1}集`)} ${fmt(prog.time)}</div>`
+          : (b.desc ? `<div class="ab-desc">${esc(b.desc.slice(0, 60))}</div>` : "")}
+      </div>
+      <span class="r-arrow">${ico("chevronRight")}</span>`;
+    card.onclick = () => openAudiobookDetail(b);
+    container.appendChild(card);
+  });
+  applyStagger(container);
+}
+
+async function searchAudiobooksView(q) {
+  if (!q) return;
+  cancelActiveSearch(true);
+  const mine = ++viewRequest;
+  const ac = new AbortController();
+  _searchAbort = ac;
+  setSearchLoading(true);
+  const view = $("#view");
+  if (view) view.innerHTML = `<div class="section-title">${ico("search")} 搜有声书：${esc(q)}</div>${renderSearchLoadingHtml(q, "正在并发检索酷我有声、网易云电台与喜马拉雅免费专辑…")}`;
+  try {
+    const list = await NovaLocal.searchAudiobooks(q, { limit: 30 });
+    if (mine !== viewRequest || ac.signal.aborted) return;
+    aSearchList = list;
+    aIsSearch = true;
+    aSearchQuery = q;
+    if (appMode !== "audio") switchMode("audio", "a_discover");
+    else go("a_discover");
+  } catch {
+    if (mine === viewRequest && $("#view")) {
+      $("#view").innerHTML = `<div class="empty">搜索「${esc(q)}」超时，请重试</div>`;
+    }
+  } finally {
+    if (_searchAbort === ac) _searchAbort = null;
+    if (mine === viewRequest) setSearchLoading(false);
+  }
+}
+
+async function resumeAudiobookDirectly(book) {
+  if (!book) return;
+  const prog = getAudioProg(book);
+  const page = prog?.page || 1;
+  const asc = prog ? prog.asc !== false : true;
+  toast(`正在续播《${book.name}》…`, 1400);
+  try {
+    const res = await NovaLocal.fetchAudiobookChapters(book, { page, pageSize: 50, asc });
+    if (!res.chapters.length) return openAudiobookDetail(book);
+    let idx = prog ? res.chapters.findIndex((c) => c.id === prog.chapterId) : 0;
+    if (idx < 0) idx = prog && prog.idx < res.chapters.length ? prog.idx : 0;
+    playAudiobookChapter(book, res.chapters, idx, {
+      page,
+      pageSize: res.pageSize,
+      total: res.total,
+      asc,
+      resumeSec: prog?.time || 0,
+      openPlayer: true,
+    });
+  } catch {
+    openAudiobookDetail(book);
+  }
+}
+
+async function renderAudioDiscover() {
+  const mine = ++viewRequest;
+  const hist = getAudioHist();
+  const cats = NovaLocal.AUDIOBOOK_CATS || [];
+  $("#view").innerHTML = `
+    ${!aIsSearch && hist.length ? `
+      <div class="section-title" style="justify-content:space-between">
+        <span>${ico("clock")} 继续收听</span>
+        <button class="btn ghost" id="aClearHistBtn" type="button" style="padding:3px 9px;font-size:11.5px">清空</button>
+      </div>
+      <div class="ab-hist-strip" id="aHistStrip"></div>` : ""}
+    <div class="m-chips" id="aCatChips">
+      ${cats.map((c) => `<button class="m-chip ${!aIsSearch && curAudioCat === c.id ? "active" : ""}" data-acat="${c.id}" type="button">${esc(c.name)}</button>`).join("")}
+    </div>
+    ${aIsSearch ? `
+      <div class="m-search-bar">
+        <span>搜书「<strong>${esc(aSearchQuery)}</strong>」· 共 <strong>${aSearchList.length}</strong> 部</span>
+        <button id="aBackFeedBtn" class="btn ghost" style="padding:4px 10px;font-size:12px" type="button">返回推荐</button>
+      </div>` : ""}
+    <div class="section-title">${ico("headphones")} ${aIsSearch ? "有声小说结果" : (cats.find((c) => c.id === curAudioCat)?.name || "精选有声小说")}</div>
+    <div class="group" id="aBookList"></div>`;
+
+  if (!aIsSearch && hist.length) {
+    const strip = $("#aHistStrip");
+    if (strip) {
+      strip.innerHTML = hist.slice(0, 6).map((b, i) => {
+        const prog = getAudioProg(b);
+        return `<button class="ab-hist-card" data-ah="${i}" type="button">
+          ${b.pic ? `<img src="${esc(b.pic)}" onerror="this.style.display='none'">` : `<div class="ab-hist-ph">${ico("headphones")}</div>`}
+          <div class="ab-hist-info">
+            <div class="ab-hist-t">${esc(b.name)}</div>
+            <div class="ab-hist-s">${esc(prog?.chapterName || "点击继续听")}${prog?.time ? ` · ${fmt(prog.time)}` : ""}</div>
+          </div>
+          <span class="ab-hist-play">${ico("play")}</span>
+        </button>`;
+      }).join("");
+      strip.querySelectorAll(".ab-hist-card").forEach((el) => {
+        el.onclick = () => resumeAudiobookDirectly(hist[Number(el.dataset.ah)]);
+      });
+    }
+    $("#aClearHistBtn")?.addEventListener("click", () => {
+      set("audio_hist", []);
+      renderAudioDiscover();
+      toast("已清空收听记录");
+    });
+  }
+
+  $("#aCatChips")?.querySelectorAll(".m-chip[data-acat]").forEach((btn) => {
+    btn.onclick = () => {
+      aIsSearch = false;
+      curAudioCat = btn.dataset.acat;
+      renderAudioDiscover();
+    };
+  });
+  $("#aBackFeedBtn")?.addEventListener("click", () => {
+    aIsSearch = false;
+    aSearchList = [];
+    renderAudioDiscover();
+  });
+
+  const box = $("#aBookList");
+  if (aIsSearch) {
+    renderAudiobookCards(box, aSearchList);
+    return;
+  }
+  if (aFeedCache[curAudioCat]?.length) {
+    renderAudiobookCards(box, aFeedCache[curAudioCat]);
+    return;
+  }
+  box.innerHTML = `<div class="empty">正在拉取真人演播有声书库…</div>`;
+  try {
+    const books = await NovaLocal.fetchAudiobookFeed(curAudioCat);
+    if (mine !== viewRequest) return;
+    aFeedCache[curAudioCat] = books;
+    renderAudiobookCards($("#aBookList"), books);
+  } catch {
+    if (mine === viewRequest && $("#aBookList")) {
+      $("#aBookList").innerHTML = `<div class="empty">书库加载较慢，可直接在顶部搜索想听的小说名</div>`;
+    }
+  }
+}
+
+async function openAudiobookDetail(book) {
+  if (!book) return;
+  const prog = getAudioProg(book);
+  let page = prog?.page || 1;
+  let asc = prog ? prog.asc !== false : true;
+  let pageSize = 50;
+  let lastChapters = [];
+  let total = Number(book.count) || 0;
+
+  const renderPage = async () => {
+    const mine = ++viewRequest;
+    const inShelf = isAudioInShelf(book);
+    $("#view").innerHTML = `
+      ${backBar(book.name)}
+      <div class="form">
+        <div style="display:flex;gap:12px">
+          ${book.pic ? `<img src="${esc(book.pic)}" style="width:92px;height:92px;object-fit:cover;border-radius:12px;flex-shrink:0" onerror="this.style.display='none'">` : `<div class="ab-cov" style="width:92px;height:92px">${ico("headphones")}</div>`}
+          <div style="min-width:0;flex:1">
+            <div style="font-size:16px;font-weight:700;line-height:1.4">${esc(book.name)}</div>
+            <div class="hint" style="margin-top:5px">${esc([cleanArtistText(book.artist) || "真人演播", total ? `共 ${total} 集` : "", book.sourceName || ""].filter(Boolean).join(" · "))}</div>
+            ${book.desc ? `<div class="hint" style="margin-top:6px;line-height:1.5">${esc(book.desc.slice(0, 120))}</div>` : ""}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn primary" id="abPlayResumeBtn" type="button">${ico("play")} ${prog ? "继续收听" : "开始听书"}</button>
+          <button class="btn ghost" id="abShelfBtn" type="button">${ico(inShelf ? "heartFill" : "heart")} ${inShelf ? "已在书架" : "加入书架"}</button>
+          <button class="btn ghost" id="abSortBtn" type="button">${asc ? "正序 ↑" : "倒序 ↓"}</button>
+        </div>
+      </div>
+      <div class="section-title" style="justify-content:space-between;margin-top:10px">
+        <span id="abChTitle">章节目录（第 ${page} 页）</span>
+        <div style="display:flex;gap:6px" id="abPager"></div>
+      </div>
+      <div class="group" id="abChList"><div class="empty">正在读取音频章节目录…</div></div>`;
+
+    $("#abShelfBtn").onclick = () => {
+      const nowIn = toggleAudioShelf(book);
+      $("#abShelfBtn").innerHTML = `${ico(nowIn ? "heartFill" : "heart")} ${nowIn ? "已在书架" : "加入书架"}`;
+    };
+    $("#abSortBtn").onclick = () => { asc = !asc; page = 1; renderPage(); };
+
+    try {
+      const res = await NovaLocal.fetchAudiobookChapters(book, { page, pageSize, asc });
+      if (mine !== viewRequest) return;
+      lastChapters = res.chapters || [];
+      total = res.total || lastChapters.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const tEl = $("#abChTitle");
+      if (tEl) tEl.textContent = `章节目录（共 ${total} 集 · 第 ${page}/${totalPages} 页）`;
+      const pager = $("#abPager");
+      if (pager && totalPages > 1) {
+        pager.innerHTML = `
+          <button class="btn ghost" id="abPrevPg" type="button" style="padding:3px 9px;font-size:11.5px" ${page <= 1 ? "disabled" : ""}>上一页</button>
+          <button class="btn ghost" id="abNextPg" type="button" style="padding:3px 9px;font-size:11.5px" ${page >= totalPages ? "disabled" : ""}>下一页</button>`;
+        $("#abPrevPg")?.addEventListener("click", () => { if (page > 1) { page--; renderPage(); } });
+        $("#abNextPg")?.addEventListener("click", () => { if (page < totalPages) { page++; renderPage(); } });
+      }
+      const listEl = $("#abChList");
+      if (!lastChapters.length) {
+        listEl.innerHTML = `<div class="empty">该有声书暂无可播章节，请返回尝试其他演播版本</div>`;
+        return;
+      }
+      listEl.innerHTML = "";
+      lastChapters.forEach((ch, idx) => {
+        const isPlayingThis = curAudioBook && bookKey(curAudioBook) === bookKey(book) && curAudioChapter && curAudioChapter.id === ch.id;
+        const isSavedThis = prog && prog.chapterId === ch.id;
+        const row = document.createElement("div");
+        row.className = "m-row" + (isPlayingThis ? " active" : "");
+        row.innerHTML = `
+          <div class="ab-ep-num">${(page - 1) * pageSize + idx + 1}</div>
+          <div class="r-main">
+            <div class="r-title">${isPlayingThis ? `<span class="m-playing-ind">${ico("wave")}</span>` : ""}${esc(ch.name)}</div>
+            <div class="r-sub">${ch.duration ? fmt(ch.duration) : "音频流"}${isSavedThis && prog.time ? ` · 上次听到 ${fmt(prog.time)}` : ""}</div>
+          </div>
+          <span class="r-arrow">${ico("play")}</span>`;
+        row.onclick = () => {
+          const resume = isSavedThis ? (prog.time || 0) : 0;
+          playAudiobookChapter(book, lastChapters, idx, { page, pageSize, total, asc, resumeSec: resume, openPlayer: true });
+        };
+        listEl.appendChild(row);
+      });
+
+      $("#abPlayResumeBtn").onclick = () => {
+        let idx = prog ? lastChapters.findIndex((c) => c.id === prog.chapterId) : 0;
+        if (idx < 0) idx = 0;
+        const resume = (prog && lastChapters[idx]?.id === prog.chapterId) ? (prog.time || 0) : 0;
+        playAudiobookChapter(book, lastChapters, idx, { page, pageSize, total, asc, resumeSec: resume, openPlayer: true });
+      };
+    } catch {
+      if (mine === viewRequest && $("#abChList")) {
+        $("#abChList").innerHTML = `<div class="empty">读取章节失败，请返回重试或切换其他版本</div>`;
+      }
+    }
+  };
+
+  pushView(renderPage);
+  renderPage();
+}
+
+function renderAudioPlayer() {
+  const vEl = $("#view");
+  const isAp = currentRoute === "a_player" && !!curAudioBook;
+  if (vEl) vEl.classList.toggle("view-mplayer", isAp);
+  document.body.classList.toggle("in-mplayer", isAp);
+  if (!curAudioBook || !curAudioChapter) {
+    const hist = getAudioHist();
+    $("#view").innerHTML = `
+      <div class="m-recent-panel">
+        <div class="section-title" style="justify-content:space-between">
+          <span>${ico("clock")} 最近收听 (${hist.length})</span>
+          <button class="btn ghost" onclick="go('a_discover')" style="padding:3px 9px;font-size:11.5px" type="button">听书馆</button>
+        </div>
+        <div id="aRecentWrap" class="${hist.length ? "group" : ""}"></div>
+      </div>`;
+    const rw = $("#aRecentWrap");
+    if (hist.length) renderAudiobookCards(rw, hist);
+    else rw.innerHTML = `<div class="empty">还没有正在收听的有声小说<br>前往听书馆挑选一部真人演播小说开始收听<br><br><button class="btn primary" onclick="go('a_discover')">前往听书馆</button></div>`;
+    return;
+  }
+  const inShelf = isAudioInShelf(curAudioBook);
+  const dur = isFinite(bookAudioEl.duration) && bookAudioEl.duration > 0 ? bookAudioEl.duration : (curAudioChapter.duration || 0);
+  const cur = bookAudioEl.currentTime || 0;
+  $("#view").innerHTML = `
+    <div class="m-player ab-player">
+      <div class="m-player-head">
+        <button class="btn ghost" id="aPlayerBackBtn" style="padding:5px 10px;font-size:12.5px;flex-shrink:0" type="button">${ico("back")} 目录</button>
+        <div class="m-player-meta">
+          <div class="m-player-title">${esc(curAudioBook.name)}</div>
+          <div class="m-player-artist">${esc(cleanArtistText(curAudioBook.artist) || "真人演播")}</div>
+        </div>
+        <button id="aPlayerShelf" class="m-fav ${inShelf ? "on" : ""}" style="font-size:20px;flex-shrink:0" aria-label="收藏书架">${ico(inShelf ? "heartFill" : "heart")}</button>
+      </div>
+      <div class="ab-stage">
+        <div id="aCoverDisc" class="ab-stage-cover ${bookAudioEl.paused ? "" : "playing"}">
+          ${curAudioBook.pic ? `<img src="${esc(curAudioBook.pic)}" onerror="_imgPh(this,'headphones','m-disc-ph')">` : `<div class="m-disc-ph">${ico("headphones")}</div>`}
+        </div>
+        <div class="ab-ch-now">${esc(curAudioChapter.name)}</div>
+        <div class="ab-ch-sub">第 ${(curAudioPage - 1) * curAudioPageSize + curAudioChapterIdx + 1} 集${curAudioTotal ? ` / 共 ${curAudioTotal} 集` : ""} · 纯音频连播模式</div>
+      </div>
+      <div class="m-tools">
+        <button id="aRateBtn" class="m-tool-btn active" type="button">${aPlaybackRate}x 倍速</button>
+        <button id="aSleepBtn" class="m-tool-btn ${aSleepMode !== 0 ? "active" : ""}" type="button">${ico("clock")} <span id="aSleepTxt">${audioSleepLabel()}</span></button>
+        <button id="aDirBtn" class="m-tool-btn" type="button">${ico("queue")} 选集</button>
+      </div>
+      <div class="m-prog">
+        <span id="aCurTime">${fmt(cur)}</span>
+        <input id="aSeek" type="range" min="0" max="1000" value="${dur ? Math.round((cur / dur) * 1000) : 0}">
+        <span id="aDurTime">${fmt(dur)}</span>
+      </div>
+      <div class="m-ctrl">
+        <button id="aPrevBtn" type="button" aria-label="上一集">${ico("prev")}</button>
+        <button id="aBack15Btn" type="button" class="ab-skip-btn" aria-label="快退15秒">-15s</button>
+        <button id="aPlayMain" type="button" class="m-play-btn" aria-label="播放暂停">${ico(bookAudioEl.paused ? "play" : "pause")}</button>
+        <button id="aFwd30Btn" type="button" class="ab-skip-btn" aria-label="快进30秒">+30s</button>
+        <button id="aNextBtn" type="button" aria-label="下一集">${ico("next")}</button>
+      </div>
+    </div>`;
+
+  $("#aPlayerBackBtn").onclick = () => openAudiobookDetail(curAudioBook);
+  $("#aDirBtn").onclick = () => openAudiobookDetail(curAudioBook);
+  $("#aPlayerShelf").onclick = () => {
+    const nowIn = toggleAudioShelf(curAudioBook);
+    const btn = $("#aPlayerShelf");
+    btn.classList.toggle("on", nowIn);
+    btn.innerHTML = ico(nowIn ? "heartFill" : "heart");
+  };
+  $("#aRateBtn").onclick = () => {
+    const ni = (AUDIO_RATES.indexOf(aPlaybackRate) + 1) % AUDIO_RATES.length;
+    aPlaybackRate = AUDIO_RATES[ni];
+    set("audio_rate", aPlaybackRate);
+    bookAudioEl.playbackRate = aPlaybackRate;
+    syncAudioPlayerUi();
+    toast(`已切换播放倍速：${aPlaybackRate}x`);
+  };
+  $("#aSleepBtn").onclick = cycleAudioSleepTimer;
+  $("#aPlayMain").onclick = () => toggleAudiobookPlay();
+  $("#aPrevBtn").onclick = () => stepAudiobookChapter(-1);
+  $("#aNextBtn").onclick = () => stepAudiobookChapter(1);
+  $("#aBack15Btn").onclick = () => {
+    bookAudioEl.currentTime = Math.max(0, (bookAudioEl.currentTime || 0) - 15);
+    toast("后退 15 秒", 900);
+  };
+  $("#aFwd30Btn").onclick = () => {
+    const maxT = isFinite(bookAudioEl.duration) && bookAudioEl.duration > 0 ? bookAudioEl.duration - 1 : (bookAudioEl.currentTime || 0) + 30;
+    bookAudioEl.currentTime = Math.min(maxT, (bookAudioEl.currentTime || 0) + 30);
+    toast("快进 30 秒", 900);
+  };
+
+  const sk = $("#aSeek");
+  paintRange(sk, dur ? (cur / dur) * 100 : 0, getBufferedPct(bookAudioEl));
+  sk.oninput = () => {
+    sk._dragging = true;
+    paintRange(sk, sk.value / 10, getBufferedPct(bookAudioEl));
+    if (isFinite(bookAudioEl.duration) && bookAudioEl.duration > 0) $("#aCurTime").textContent = fmt((sk.value / 1000) * bookAudioEl.duration);
+  };
+  sk.onchange = () => {
+    sk._dragging = false;
+    if (isFinite(bookAudioEl.duration) && bookAudioEl.duration > 0) {
+      bookAudioEl.currentTime = (sk.value / 1000) * bookAudioEl.duration;
+    }
+  };
+}
+
+function renderAudioShelf() {
+  const shelf = getAudioShelf();
+  const hist = getAudioHist();
+  $("#view").innerHTML = `
+    <div class="section-title">${ico("heart")} 我的听书书架 (${shelf.length})</div>
+    <div class="group" id="aShelfList"></div>
+    ${hist.length ? `<div class="section-title" style="margin-top:14px">${ico("clock")} 最近收听 (${hist.length})</div><div class="group" id="aShelfHistList"></div>` : ""}`;
+  const sl = $("#aShelfList");
+  if (shelf.length) renderAudiobookCards(sl, shelf);
+  else sl.innerHTML = `<div class="empty">听书书架还是空的<br>在听书馆点击「加入书架」即可在此快速续听<br><br><button class="btn primary" onclick="go('a_discover')">去听书馆逛逛</button></div>`;
+  if (hist.length) renderAudiobookCards($("#aShelfHistList"), hist);
+}
+
 const _bootAt = performance.now();
 $("#topSearchIco").innerHTML = ico("search");
 if ($("#quickImportIco")) $("#quickImportIco").innerHTML = ico("bolt");
@@ -5387,7 +6145,7 @@ syncSearchClear();
 syncModeFab();
 bindHomeSwipeNavigation();
 NovaLocal.syncNativeWatchList(get(K.LIKE, []), getVodSources());
-go(appMode === "music" ? "m_discover" : "home");
+go(appMode === "music" ? "m_discover" : (appMode === "audio" ? "a_discover" : "home"));
 _bootDone = true;
 _bootReady = true;
 dismissSplash(_bootAt);
