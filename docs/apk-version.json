@@ -1,10 +1,10 @@
 {
-  "versionCode": 18,
-  "versionName": "3.0.0",
+  "versionCode": 19,
+  "versionName": "3.2.0",
   "force": false,
-  "notes": "1. 架构焕新：升级为 v3.0.0 纯本地无后台旗舰版（影视 + 无损音乐双核），同源离线 0.05 秒瞬时启动，完整继承原有歌单与观看进度\n2. 傻瓜式万能导源中心：支持单框一键粘贴、选手机本地文件（.json/.txt/.m3u）自动识别 TVBox 单多仓、LibreTV、苹果 CMS 裸链、直播源与 Meting 音乐源并自动测速去死源\n3. 搜索长片名与季数增强：海报自动提取「第X季 / 剧场版 / 4K」醒目角标，双行完整片名 + 网格/列表一键切换\n4. 纯本地追剧与更新通知：后台直连片源与静态清单，收藏剧集出新集或有新版本自动推送手机状态栏提醒，支持 WebDAV 自动备份同步",
-  "sha256": "4a249e45e5006d3545c1925600380ca0aacd76940675b05943ee8f0a70f3ea0b",
-  "size": 200345,
+  "notes": "星隅 3.2.0\n新增 14 个点播接口和 26 个直播频道，直播支持按名称、台号搜索、收藏和最近观看。\n固定底部导航，首页支持一键续播。双击视频左右侧快退或快进 10 秒，双击中间暂停。\n修复切换线路后进度错位、重复收藏、同名影片混淆和通知跳错作品。\n新安装从空白资料开始。改进备份合并、取消请求、追剧轮询、离线缓存和界面更新校验。",
+  "sha256": "da4e90ce239ca91306468c30eac2b20778e2aac9a8bc91de523c91de13962cb9",
+  "size": 204637,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
-  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.0.0/NovaHub-v3.0.0.apk"
+  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.0/NovaHub-v3.2.0.apk"
 }
