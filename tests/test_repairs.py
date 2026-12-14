@@ -33,7 +33,8 @@ class GatewayTests(unittest.TestCase):
         self.db_patch = mock.patch.object(db, "DB_PATH", str(self.root / "fixture.sqlite"))
         self.root_patch.start()
         self.db_patch.start()
-        db.init_db()
+        with mock.patch.dict("os.environ", {"NOVAHUB_ADMIN_PWD": "temporary-admin-fixture"}):
+            db.init_db()
         self.httpd = server.ThreadedHTTPServer(("127.0.0.1", 0), server.Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -57,6 +58,23 @@ class GatewayTests(unittest.TestCase):
             return response.status, response.read()
         finally:
             conn.close()
+
+    def test_no_default_admin_and_later_bootstrap(self):
+        with mock.patch.object(db, "DB_PATH", str(self.root / "bootstrap.sqlite")), mock.patch.dict("os.environ", {"NOVAHUB_ADMIN_PWD": ""}):
+            db.init_db()
+            self.assertFalse(db._admin_credential_version())
+            with mock.patch.dict("os.environ", {"NOVAHUB_ADMIN_PWD": "temporary-bootstrap-test"}):
+                db.init_db()
+                self.assertTrue(db.verify_admin_password("temporary-bootstrap-test"))
+
+    def test_v3_manifest_files_are_served_by_both_entrypoints(self):
+        import shutil
+        files = json.loads((ROOT / "web-version.json").read_text(encoding="utf8"))["files"]
+        (self.root / "docs").mkdir()
+        for name in files + ["web-version.json"]:
+            for prefix in ("", "docs/"):
+                shutil.copyfile(ROOT / prefix / name, self.root / prefix / name)
+                self.assertEqual(self.request("/" + prefix + name + "?v=320")[0], 200, name)
 
     def test_static_public_assets_remain_available(self):
         self.assertEqual(self.request("/")[0], 200)
@@ -185,7 +203,7 @@ class GatewayTests(unittest.TestCase):
     def test_admin_password_change_revokes_only_admin_token(self):
         _, user_token = db.register_user("keep-user", "temporary-pass")
         token = db.sign_admin_token()
-        db.set_admin_password("NovaAdmin888", "new-temporary-admin")
+        db.set_admin_password("temporary-admin-fixture", "new-temporary-admin")
         self.assertFalse(db.verify_admin_token(token))
         self.assertTrue(db.verify_admin_token(db.sign_admin_token()))
         self.assertIsNotNone(db.verify_token(user_token))
@@ -193,10 +211,10 @@ class GatewayTests(unittest.TestCase):
     def test_admin_reset_during_signing_cannot_grant_old_password_session(self):
         original = db.sign_admin_token
         def reset_before_sign(*args, **kwargs):
-            db.set_admin_password("NovaAdmin888", "new-race-admin-pass")
+            db.set_admin_password("temporary-admin-fixture", "new-race-admin-pass")
             return original(*args, **kwargs)
         with mock.patch.object(db, "sign_admin_token", side_effect=reset_before_sign):
-            token = db.login_admin("NovaAdmin888")
+            token = db.login_admin("temporary-admin-fixture")
         self.assertFalse(db.verify_admin_token(token))
 
     def test_media_reset_during_signing_cannot_refresh_revoked_session(self):

@@ -21,7 +21,7 @@ KEY_DIR = pathlib.Path(r"C:\Users\kkkyyy\Documents\novahub-keys")
 SYNC_FILES = [
     "server.py", "db.py", "catalog.py", "safe_http.py", "sync_state.py",
     "source_probe.py", "sources.json", "backup_db.py", "admin_cli.py",
-    "index.html", "app.js", "style.css", "admin.html", "tv.html",
+    "index.html", "app.js", "style.css", "seed_data.js", "source_importer.js", "local_engine.js", "web-version.json", "admin.html", "tv.html",
     "history_state.js", "vod_client.js", "auth_session.js", "api_routing.js", "manifest.json", "icon.svg",
 ]
 

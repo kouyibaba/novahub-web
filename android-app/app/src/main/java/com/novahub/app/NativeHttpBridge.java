@@ -10,6 +10,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPInputStream;
@@ -34,15 +35,37 @@ public final class NativeHttpBridge {
 
     private NativeHttpBridge() {}
 
-    public static void executeAsync(final String url, final String method, final String headersJson,
+    private static final class Call {
+        volatile boolean cancelled;
+        volatile HttpURLConnection connection;
+    }
+    private static final ConcurrentHashMap<String, Call> RUNNING = new ConcurrentHashMap<>();
+
+    public static void cancel(String id) {
+        if (id == null) return;
+        Call call = RUNNING.remove(id);
+        if (call == null) return;
+        call.cancelled = true;
+        HttpURLConnection connection = call.connection;
+        if (connection != null) connection.disconnect();
+    }
+
+    public static void executeAsync(final String id, final String url, final String method, final String headersJson,
                                     final String body, final int timeoutMs, final Callback callback) {
+        Call call = new Call();
+        if (RUNNING.putIfAbsent(id, call) != null) return;
         POOL.execute(() -> {
-            JSONObject res = executeSync(url, method, headersJson, body, timeoutMs);
-            if (callback != null) callback.onComplete(res);
+            try {
+                if (call.cancelled) return;
+                JSONObject res = executeSync(call, url, method, headersJson, body, timeoutMs);
+                if (!call.cancelled && callback != null) callback.onComplete(res);
+            } finally {
+                RUNNING.remove(id, call);
+            }
         });
     }
 
-    public static JSONObject executeSync(String rawUrl, String rawMethod, String headersJson, String body, int timeoutMs) {
+    private static JSONObject executeSync(Call call, String rawUrl, String rawMethod, String headersJson, String body, int timeoutMs) {
         JSONObject out = new JSONObject();
         try {
             if (!NativeHttpPolicy.isAllowedTargetUrl(rawUrl)) {
@@ -57,6 +80,11 @@ public final class NativeHttpBridge {
             JSONObject customHeaders = (headersJson != null && !headersJson.trim().isEmpty())
                     ? new JSONObject(headersJson) : new JSONObject();
 
+            boolean privateRequest = !"GET".equals(method);
+            for (Iterator<String> it = customHeaders.keys(); it.hasNext();) {
+                String name = it.next().trim();
+                if ("Authorization".equalsIgnoreCase(name) || "Cookie".equalsIgnoreCase(name)) privateRequest = true;
+            }
             String currentUrl = rawUrl.trim();
             String currentMethod = method;
             String currentBody = body;
@@ -70,6 +98,8 @@ public final class NativeHttpBridge {
                 }
                 HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
                 try {
+                    call.connection = conn;
+                    if (call.cancelled) throw new InterruptedException();
                     conn.setInstanceFollowRedirects(false);
                     conn.setConnectTimeout(timeout);
                     conn.setReadTimeout(timeout);
@@ -104,6 +134,8 @@ public final class NativeHttpBridge {
                         String loc = conn.getHeaderField("Location");
                         if (loc != null && !loc.trim().isEmpty()) {
                             URL resolved = new URL(new URL(currentUrl), loc.trim());
+                            if (!NativeHttpPolicy.allowRedirect(currentUrl, resolved.toString(), privateRequest))
+                                throw new IllegalStateException("请使用服务器的最终 HTTPS 地址");
                             currentUrl = resolved.toString();
                             if (code == 303 || ((code == 301 || code == 302) && "POST".equals(currentMethod))) {
                                 currentMethod = "GET";
@@ -139,6 +171,7 @@ public final class NativeHttpBridge {
                     out.put("finalUrl", currentUrl);
                     return out;
                 } finally {
+                    call.connection = null;
                     conn.disconnect();
                 }
             }

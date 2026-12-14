@@ -361,7 +361,7 @@ public class MainActivity extends Activity {
         public void httpRequest(final String reqId, final String url, final String method,
                                 final String headersJson, final String body, final int timeoutMs) {
             if (!trustedMainPage || reqId == null || reqId.isEmpty()) return;
-            NativeHttpBridge.executeAsync(url, method, headersJson, body, timeoutMs, res -> {
+            NativeHttpBridge.executeAsync(reqId, url, method, headersJson, body, timeoutMs, res -> {
                 final String json = res.toString();
                 final String safeReqId = JSONObject.quote(reqId);
                 mainHandler.post(() -> {
@@ -372,6 +372,11 @@ public class MainActivity extends Activity {
                     }
                 });
             });
+        }
+
+        @JavascriptInterface
+        public void cancelHttpRequest(String reqId) {
+            if (trustedMainPage) NativeHttpBridge.cancel(reqId);
         }
 
         @JavascriptInterface

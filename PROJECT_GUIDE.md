@@ -1,8 +1,6 @@
 # NovaHub · 星隅
 
-当前源码版本：网页与 Android 壳 v2.4.4。实际发布版本以线上 APK 清单为准。
-
-NovaHub 将影视、音乐与小说阅读整合在固定网页和 Android WebView 应用中，支持收藏与书架同步、原生媒体通知、离线中文听书和应用内升级。
+当前工作区为 v3.2.0。本地版支持影视、直播和音乐，Android 内置网页并支持静态资源更新。旧版服务仍在仓库中单独维护。实际发布以分发清单为准。
 
 ## 公开入口
 
@@ -16,13 +14,13 @@ NovaHub 将影视、音乐与小说阅读整合在固定网页和 Android WebVie
 
 ## 架构与目录
 
-GitHub Pages 托管静态前端，Android 壳加载同一固定入口。前端读取 endpoint.json 获取后端地址；后端负责用户鉴权、数据同步、媒体代理与小说接口。部署路径、设备连接和恢复步骤保存在本机内部运维手册中。
+网页端使用 GitHub Pages，Android 壳保持同源并优先读取内置资源。V3 由 local_engine.js 直连片源，source_importer.js 负责订阅导入，个人资料留在设备上。旧管理后台仍需 Python 网关。
 
 | 文件或目录 | 职责 |
 |---|---|
 | docs/ | GitHub Pages 站点和 APK 分发文件 |
 | index.html、app.js、style.css、admin.html | 与 docs/ 同名文件保持一致的静态前端 |
-| android-app/ | 原生 WebView、Android 返回手势、媒体通知、中文 TTS 和 APK 升级 |
+| android-app/ | 原生 WebView、Android 返回手势、媒体通知、本地追剧、投屏和 APK 升级 |
 | server.py、db.py | Python 网关、用户与卡密、同步与站点配置 |
 | safe_http.py | 上游 TLS 校验、DNS 地址固定、重定向与响应体限制 |
 | source_probe.py、sources.json | 公共影视源探测与可用性缓存 |
@@ -44,10 +42,9 @@ GitHub Pages 托管静态前端，Android 壳加载同一固定入口。前端�
 
 ```powershell
 python -B -m unittest discover -s tests -v
-node --test --test-isolation=none tests/navigation.test.cjs tests/novel_tts.test.cjs
-node tests/test_frontend.cjs
-node --check app.js
+node --test --test-isolation=none "tests/*.cjs"
+python -B ops/sync_web_assets.py --check
 git diff --check
 ```
 
-导航检查覆盖弹窗、阅读器目录、全屏、播放器、详情层级及重复返回；听书检查覆盖暂停续读、过期回调、章节续读失败和语音包缺失。Android 编译由 Actions 验证，真实设备的返回手势与语音体验仍需设备测试。
+Android 编译由 GitHub Actions 验证。真机返回、播放器手势、推送、投屏与覆盖升级另行验收。

@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import org.json.JSONArray;
@@ -29,6 +30,14 @@ public final class WebAssetManager {
     private static final String HOTFIX_TMP_DIR = "web_hotfix_tmp";
     private static final String REMOTE_WEB_BASE = "https://kouyibaba.github.io/novahub-web/";
     private static volatile boolean hotfixChecking = false;
+    private static final String PREVIOUS = "web_hotfix_previous";
+    private static final Object SWITCH = new Object();
+    private static String digest(byte[] data) throws Exception {
+        StringBuilder result = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(data))
+            result.append(String.format(java.util.Locale.US, "%02x", b & 255));
+        return result.toString();
+    }
 
     public interface HotfixCallback {
         void onResult(JSONObject result);
@@ -42,9 +51,13 @@ public final class WebAssetManager {
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
             int baseVc = sp.getInt("hotfix_base_vc", 0);
+            File active = new File(ctx.getFilesDir(), HOTFIX_DIR);
+            File previous = new File(ctx.getFilesDir(), PREVIOUS);
+            if (baseVc == currentApkVersionCode && !active.exists() && previous.isDirectory()) previous.renameTo(active);
             if (baseVc != currentApkVersionCode) {
                 deleteDir(new File(ctx.getFilesDir(), HOTFIX_DIR));
                 deleteDir(new File(ctx.getFilesDir(), HOTFIX_TMP_DIR));
+                deleteDir(new File(ctx.getFilesDir(), PREVIOUS));
                 sp.edit().putInt("hotfix_base_vc", currentApkVersionCode).remove("hotfix_build").apply();
             }
         } catch (Throwable ignored) {}
@@ -58,11 +71,13 @@ public final class WebAssetManager {
         if (rel == null) return null;
         try {
             InputStream stream = null;
+            synchronized (SWITCH) {
             File hotfixFile = new File(new File(ctx.getFilesDir(), HOTFIX_DIR), rel);
             if (hotfixFile.isFile() && hotfixFile.length() > 0) {
                 stream = new FileInputStream(hotfixFile);
             } else {
                 stream = ctx.getAssets().open("web/" + rel);
+            }
             }
             String mime = NativeHttpPolicy.guessMimeType(rel);
             WebResourceResponse resp = new WebResourceResponse(mime, "UTF-8", stream);
@@ -102,7 +117,7 @@ public final class WebAssetManager {
     }
 
     /** 后台检查 GitHub Pages 上的 web-version.json 并原子下载新静态资源包 */
-    public static void checkHotfixAsync(final Context ctx, final HotfixCallback cb) {
+    public static synchronized void checkHotfixAsync(final Context ctx, final HotfixCallback cb) {
         if (ctx == null || hotfixChecking) return;
         hotfixChecking = true;
         new Thread(() -> {
@@ -130,22 +145,33 @@ public final class WebAssetManager {
                 }
 
                 JSONArray filesArr = remote.optJSONArray("files");
+                JSONObject hashes = remote.getJSONObject("sha256");
+                if (filesArr == null || filesArr.length() != NativeHttpPolicy.bundledFiles().size())
+                    throw new IllegalStateException("热更新资源清单不完整");
                 for (String name : NativeHttpPolicy.bundledFiles()) {
-                    if (filesArr != null && filesArr.length() > 0 && !jsonArrayContains(filesArr, name)) {
-                        continue;
+                    if (!jsonArrayContains(filesArr, name)) {
+                        throw new IllegalStateException("热更新缺少文件 " + name);
                     }
                     byte[] bytes = downloadBytes(REMOTE_WEB_BASE + name + "?t=" + remoteBuild, 12000);
                     if (bytes == null || bytes.length == 0) {
                         throw new IllegalStateException("Empty hotfix asset: " + name);
                     }
+                    if (!digest(bytes).equalsIgnoreCase(hashes.optString(name)))
+                        throw new IllegalStateException("热更新校验失败 " + name);
                     writeFile(new File(tmpDir, name), bytes);
                 }
                 writeFile(new File(tmpDir, "web-version.json"), manifestRaw.getBytes(StandardCharsets.UTF_8));
 
                 File targetDir = new File(ctx.getFilesDir(), HOTFIX_DIR);
-                deleteDir(targetDir);
-                if (!tmpDir.renameTo(targetDir)) {
-                    throw new IllegalStateException("Cannot activate hotfix directory");
+                synchronized (SWITCH) {
+                    File previous = new File(ctx.getFilesDir(), PREVIOUS);
+                    deleteDir(previous);
+                    if (targetDir.exists() && !targetDir.renameTo(previous))
+                        throw new IllegalStateException("无法保留当前版本");
+                    if (!tmpDir.renameTo(targetDir)) {
+                        if (previous.isDirectory()) previous.renameTo(targetDir);
+                        throw new IllegalStateException("无法应用新版本，已回退");
+                    }
                 }
                 ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                         .edit().putLong("hotfix_build", remoteBuild).apply();
@@ -202,7 +228,7 @@ public final class WebAssetManager {
         try {
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
-            conn.setInstanceFollowRedirects(true);
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("User-Agent", "NovaHub-Android-Hotfix/3.0");
             if (conn.getResponseCode() != 200) {
                 throw new IllegalStateException("HTTP " + conn.getResponseCode());

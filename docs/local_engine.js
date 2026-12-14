@@ -67,6 +67,7 @@
       if (!entry) return;
       _pendingHttp.delete(reqId);
       clearTimeout(entry.timer);
+      entry.cleanup();
       entry.resolve(resObj || { ok: false, status: 0, error: "Empty native response" });
     };
   }
@@ -78,7 +79,7 @@
   /**
    * 统一网络请求：
    * - APK 内走 Android 原生 HttpURLConnection（无视 CORS，支持自定义 UA / Referer / WebDAV Basic Auth）
-   * - 浏览器内走标准 fetch（公开 GET 若遇跨域自动尝试公共 CORS 穿透以便电脑端调试预览）
+   * - 浏览器内走标准 fetch（不向第三方转交订阅地址）
    */
   async function httpRequest(url, options) {
     const opts = options || {};
@@ -87,20 +88,27 @@
     const body = opts.body !== undefined && opts.body !== null ? String(opts.body) : "";
     const timeoutMs = Math.max(1500, Math.min(30000, opts.timeoutMs || 7000));
 
+    const signal = opts.signal;
+    const stopped = error => ({ ok: false, status: 0, body: "", error });
+    if (signal?.aborted) return stopped("已取消");
     if (hasNativeHttp()) {
       const reqId = "nh_" + (++_reqSeq) + "_" + Date.now();
       return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          _pendingHttp.delete(reqId);
-          resolve({ ok: false, status: 0, body: "", error: "Request timeout" });
-        }, timeoutMs + 1500);
-        _pendingHttp.set(reqId, { resolve, timer });
+        const abort = () => {
+          if (!_pendingHttp.delete(reqId)) return;
+          clearTimeout(timer);
+          cleanup();
+          try { root.NovaNative.cancelHttpRequest?.(reqId); } catch {}
+          resolve(stopped(signal?.aborted ? "已取消" : "请求超时"));
+        };
+        const cleanup = () => signal?.removeEventListener("abort", abort);
+        const timer = setTimeout(abort, timeoutMs + 1500);
+        _pendingHttp.set(reqId, { resolve, timer, cleanup });
+        signal?.addEventListener("abort", abort, { once: true });
         try {
           root.NovaNative.httpRequest(reqId, url, method, JSON.stringify(headers), body, timeoutMs);
         } catch (e) {
-          clearTimeout(timer);
-          _pendingHttp.delete(reqId);
-          resolve({ ok: false, status: 0, body: "", error: String(e && e.message || e) });
+          root.__nhNativeHttpDone(reqId, stopped(String(e.message || e)));
         }
       });
     }
@@ -108,6 +116,8 @@
     // 浏览器标准 fetch 回退
     const fetchOnce = async (targetUrl, customHdrs) => {
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const abort = () => ctrl?.abort();
+      signal?.addEventListener("abort", abort, { once: true });
       const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
       try {
         const safeHeaders = {};
@@ -119,6 +129,7 @@
         const resp = await fetch(targetUrl, {
           method,
           headers: safeHeaders,
+          redirect: opts.privateRequest ? "error" : "follow",
           body: (method === "POST" || method === "PUT") && body ? body : undefined,
           signal: ctrl ? ctrl.signal : undefined,
         });
@@ -126,25 +137,20 @@
         return { ok: resp.ok, status: resp.status, body: txt, finalUrl: resp.url || targetUrl };
       } finally {
         if (t) clearTimeout(t);
+        signal?.removeEventListener("abort", abort);
       }
     };
 
     try {
       return await fetchOnce(url, headers);
     } catch (err) {
-      if (method === "GET" && !headers.Authorization && /^https?:\/\//i.test(url)) {
-        try {
-          const proxyUrl = "https://api.allorigins.win/raw?url=" + encodeURIComponent(url);
-          return await fetchOnce(proxyUrl, {});
-        } catch {}
-      }
       return { ok: false, status: 0, body: "", error: String(err && err.message || err) };
     }
   }
 
   async function fetchText(url, opts) {
     const r = await httpRequest(url, opts);
-    if (!r || (!r.ok && !r.body)) {
+    if (!r || !r.ok) {
       throw new Error((r && r.error) || `HTTP ${(r && r.status) || 0}`);
     }
     return r.body || "";
@@ -216,6 +222,33 @@
       });
     },
 
+    async prune(db, now) {
+      return new Promise(resolve => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        const entries = [];
+        let total = 0;
+        const cursor = store.openCursor();
+        cursor.onsuccess = () => {
+          const c = cursor.result;
+          if (c) {
+            const {key, at, size = 0, exp} = c.value;
+            if (exp && exp <= now) c.delete();
+            else { entries.push({ key, at, size }); total += size; }
+            c.continue();
+          } else {
+            entries.sort((a,b) => a.at-b.at);
+            while (entries.length && (entries.length > 350 || total > 32 * 1024 * 1024)) {
+              const oldest = entries.shift();
+              store.delete(oldest.key);
+              total -= oldest.size;
+            }
+          }
+        };
+        tx.oncomplete = tx.onabort = () => resolve();
+      });
+    },
+
     async set(key, value, ttlMs, category) {
       const now = Date.now();
       const ttl = Math.max(5000, ttlMs || 15 * 60 * 1000);
@@ -238,6 +271,10 @@
       }
       const db = await openCacheDb();
       if (!db) return;
+      if (!this.lastPrune || now - this.lastPrune > 600000) {
+        this.lastPrune = now;
+        this.prune(db, now).catch(() => {});
+      }
       return new Promise((resolve) => {
         try {
           const tx = db.transaction(STORE_NAME, "readwrite");
@@ -281,17 +318,19 @@
       return new Promise((resolve) => {
         try {
           const tx = db.transaction(STORE_NAME, "readonly");
-          const req = tx.objectStore(STORE_NAME).getAll();
+          const req = tx.objectStore(STORE_NAME).openCursor();
           req.onsuccess = () => {
-            const rows = req.result || [];
-            for (const row of rows) {
-              const sz = row.size || 0;
+            const cursor = req.result;
+            if (!cursor) return resolve(summary);
+            const row = cursor.value;
+            if (!row.exp || row.exp > Date.now()) {
+              const size = row.size || 0;
               summary.totalEntries++;
-              summary.totalBytes += sz;
-              if (row.category === "vod") summary.vodBytes += sz;
-              else if (row.category === "music") summary.musicBytes += sz;
+              summary.totalBytes += size;
+              if (row.category === "vod") summary.vodBytes += size;
+              else if (row.category === "music") summary.musicBytes += size;
             }
-            resolve(summary);
+            cursor.continue();
           };
           req.onerror = () => resolve(summary);
         } catch {
@@ -303,7 +342,7 @@
     async clearTemp() {
       _memCache.clear();
       try {
-        if (root && root.sessionStorage) root.sessionStorage.clear();
+        this.lastPrune = 0;
       } catch {}
       const db = await openCacheDb();
       if (!db) return true;
@@ -409,8 +448,9 @@
     const out = [];
     for (const item of items) {
       if (!item) continue;
-      const key = normalizeVodTitleKey(item.name);
-      if (!key) continue;
+      const title = normalizeVodTitleKey(item.name);
+      if (!title) continue;
+      const key = [title, item.year || "", item.section || classifyVodSection(item.typeName, item.name)].join("|");
       if (!map.has(key)) {
         const clone = {
           ...item,
@@ -768,10 +808,10 @@
     const onPartial = typeof opts.onPartial === "function" ? opts.onPartial : null;
     const signal = opts.signal || null;
 
-    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, opts.maxSources || 24);
+    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, opts.maxSources || 40);
     if (!activeSources.length) return [];
 
-    const cacheKey = `vod_search:${allowAdult ? 1 : 0}:${q.toLowerCase()}:${activeSources.length}`;
+    const cacheKey = `vod_search:${allowAdult ? 1 : 0}:${q.toLowerCase()}:${activeSources.map(s => s.id + "@" + s.api).join("|")}`;
     if (!opts.forceRefresh) {
       const cached = await NovaCache.get(cacheKey);
       if (Array.isArray(cached) && cached.length > 0) {
@@ -805,9 +845,11 @@
         try {
           const sep = src.api.includes("?") ? "&" : "?";
           // 优先 ac=detail 一次拿到封面图与备注，部分老站不支持 detail 搜索时自动降级 ac=list
-          let data = await fetchJson(`${src.api}${sep}ac=detail&wd=${encodeURIComponent(q)}`, { timeoutMs });
+          let data = await fetchJson(`${src.api}${sep}ac=detail&wd=${encodeURIComponent(q)}`, { timeoutMs, signal });
+          if (signal?.aborted) return;
           if (!data || !Array.isArray(data.list)) {
-            data = await fetchJson(`${src.api}${sep}ac=list&wd=${encodeURIComponent(q)}`, { timeoutMs: 3500 });
+            data = await fetchJson(`${src.api}${sep}ac=list&wd=${encodeURIComponent(q)}`, { timeoutMs: 3500, signal });
+            if (signal?.aborted) return;
           }
           const list = (data && Array.isArray(data.list)) ? data.list : [];
           let added = false;
@@ -841,7 +883,13 @@
   /**
    * 拉取单部影片完整详情与多线路剧集（自动聚合备用片源 routes）
    */
-  async function fetchVodDetail(srcId, vodId, allSources, knownRoutes) {
+  function sameWork(a, b) {
+    if (!a?.name || !b?.name || normalizeVodTitleKey(a.name) !== normalizeVodTitleKey(b.name)) return false;
+    if (a.year && b.year && String(a.year) !== String(b.year)) return false;
+    return !a.typeName || !b.typeName || classifyVodSection(a.typeName, a.name) === classifyVodSection(b.typeName, b.name);
+  }
+
+  async function fetchVodDetail(srcId, vodId, allSources, knownRoutes, onExtra) {
     const primarySrc = resolveVodSource(srcId, allSources);
     if (!primarySrc) throw new Error("未找到对应的影视源，请在导源中心检查片源");
 
@@ -870,7 +918,8 @@
       .filter((r) => r && !(resolveVodSource(r.srcId, allSources)?.id === primarySrc.id && String(r.id) === String(vodId)))
       .slice(0, 3);
 
-    if (extraRoutes.length > 0) {
+    async function loadExtras() {
+      const more = [];
       const extras = await Promise.all(
         extraRoutes.map(async (r) => {
           const sObj = resolveVodSource(r.srcId, allSources);
@@ -883,9 +932,9 @@
         })
       );
       for (const ex of extras) {
-        if (!ex || !ex.groups.length) continue;
+        if (!ex || !ex.groups.length || !sameWork(normalizeMacVodItem(vod, primarySrc), normalizeMacVodItem(ex.vod, ex.src))) continue;
         for (const g of ex.groups.slice(0, 2)) {
-          allGroups.push({
+          more.push({
             ...g,
             name: `${ex.src.name} · ${g.name}`,
             srcId: ex.src.id,
@@ -893,6 +942,11 @@
           });
         }
       }
+      return more;
+    }
+    if (extraRoutes.length) {
+      if (allGroups.length && onExtra) loadExtras().then(onExtra).catch(() => {});
+      else allGroups.push(...await loadExtras());
     }
 
     const maxEpisodes = allGroups.reduce((mx, g) => Math.max(mx, g.episodes.length), 0);
@@ -953,7 +1007,7 @@
     if (!root || !root.NovaNative || typeof root.NovaNative.syncWatchList !== "function") return;
     try {
       const watchItems = [];
-      for (const item of (Array.isArray(likeItems) ? likeItems : []).slice(0, 25)) {
+      for (const item of (Array.isArray(likeItems) ? likeItems : []).slice(0, 500)) {
         if (!item || !item.id || !item.name) continue;
         const src = resolveVodSource(item.srcId, sources);
         if (!src || !src.api) continue;
@@ -1609,6 +1663,9 @@
   function buildWebDavFileUrl(cfg) {
     const base = String((cfg && cfg.url) || "").trim();
     if (!base) throw new Error("请先填写 WebDAV 服务器地址");
+    const server = new URL(base);
+    if (server.protocol !== "https:" || server.username || server.password || server.hash || server.search)
+      throw new Error("请使用 HTTPS 目录地址，账号与密码请单独填写");
     if (/\.json$/i.test(base)) return base;
     return base.replace(/\/+$/, "") + "/novahub-v3-backup.json";
   }
@@ -1622,7 +1679,7 @@
       headers["Authorization"] = encodeBasicAuth(cfg.user, cfg.pass);
     }
     const res = await httpRequest(targetUrl, {
-      method: "PUT",
+      method: "PUT", privateRequest: true, signal: cfg.signal,
       headers,
       body: JSON.stringify(payloadObj, null, 2),
       timeoutMs: 12000,
@@ -1639,7 +1696,7 @@
     if (cfg.user || cfg.pass) {
       headers["Authorization"] = encodeBasicAuth(cfg.user, cfg.pass);
     }
-    const res = await httpRequest(targetUrl, { method: "GET", headers, timeoutMs: 12000 });
+    const res = await httpRequest(targetUrl, { method: "GET", privateRequest: true, headers, timeoutMs: 12000 });
     if (!res.ok) {
       throw new Error(res.error || `WebDAV 读取失败 (HTTP ${res.status})`);
     }
@@ -1884,6 +1941,7 @@
     fetchJson,
     NovaCache,
     normalizeVodTitleKey,
+    sameWork,
     classifyVodSection,
     resolveVodSource,
     normalizeMacVodItem,
@@ -1910,6 +1968,7 @@
     fetchDoubanHotList,
     fetchSearchSuggestions,
     checkVodLikesUpdate,
+    buildWebDavFileUrl,
     webdavPutBackup,
     webdavGetBackup,
   };

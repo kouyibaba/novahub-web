@@ -32,6 +32,18 @@ public final class NativeHttpPolicy {
 
     private NativeHttpPolicy() {}
 
+    public static boolean allowRedirect(String from, String to, boolean sensitive) {
+        if (!isAllowedTargetUrl(from) || !isAllowedTargetUrl(to)) return false;
+        URI base = URI.create(from);
+        URI next = URI.create(to);
+        if ("https".equalsIgnoreCase(base.getScheme()) && !"https".equalsIgnoreCase(next.getScheme())) return false;
+        if (!sensitive) return true;
+        int firstPort = base.getPort() == -1 ? 443 : base.getPort();
+        int nextPort = next.getPort() == -1 ? 443 : next.getPort();
+        return "https".equalsIgnoreCase(base.getScheme()) && firstPort == nextPort
+                && base.getHost().equalsIgnoreCase(next.getHost()) && next.getUserInfo() == null;
+    }
+
     /**
      * 校验原生桥是否允许请求目标 URL：
      * 仅允许 http/https，拒绝 localhost / 127.0.0.0/8 / 0.0.0.0 / ::1 / 169.254.0.0/16。

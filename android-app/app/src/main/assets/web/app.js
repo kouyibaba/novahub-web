@@ -1,12 +1,7 @@
-/* NovaHub · 星隅 v3.0.0 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 万能傻瓜式导源中心） */
+/* NovaHub · 星隅 v3.2.0 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
 "use strict";
 
-const WEB_VERSION = "v3.0.3";
-
-/* ============ 0. 首次启动自动载入个人歌单与观看种子数据 ============ */
-if (typeof window !== "undefined" && typeof window.applyNovaV3SeedIfEmpty === "function") {
-  window.applyNovaV3SeedIfEmpty();
-}
+const WEB_VERSION = "v3.2.0";
 
 /* ============ 1. 本地存储与 WebDAV 变动自动备份防抖 ============ */
 const K = {
@@ -20,8 +15,10 @@ const K = {
   LAYOUT: "layout",
 };
 const _mem = {};
+const pendingStorage = new Set();
 const get = (k, d) => {
   try {
+    if (pendingStorage.has(k)) return _mem[k];
     const v = localStorage.getItem(k);
     return v === null ? (k in _mem ? _mem[k] : d) : JSON.parse(v);
   } catch {
@@ -43,29 +40,68 @@ const SYNC_KEYS = [
   "skip_cfg",
   "nh_shist_vod",
   "nh_shist_music",
-  "nh_music_sources_v3",
+  "nh_music_sources_v3", "live_favs", "vod_rate", "m_lrc_offsets", "m_lrc_custom",
 ];
 const SYNC_WATCH = new Set([K.SOURCE, ...SYNC_KEYS]);
 let _webdavTimer = null;
 let _isRestoring = false;
 let _bootReady = false;
 
+let davGeneration = 0;
+let davController = null;
+let davQueue = Promise.resolve();
+function cancelBackup() {
+  ++davGeneration;
+  clearTimeout(_webdavTimer);
+  _webdavTimer = null;
+  davController?.abort();
+}
+function uploadBackup(cfg, auto) {
+  const version = davGeneration;
+  const job = davQueue.then(async () => {
+    if (version !== davGeneration) throw new Error("备份配置已变更");
+    const latest = get(K.WEBDAV, null);
+    if (!latest || (auto && !latest.auto) || latest.url !== cfg.url) throw new Error("已取消备份");
+    const ctrl = davController = new AbortController();
+    try {
+      await NovaLocal.webdavPutBackup({ url: latest.url, user: latest.user, pass: latest.pwd, signal: ctrl.signal }, buildBackupPayloadObj());
+      if (version === davGeneration) set("dav_status", "上次成功备份 " + new Date().toLocaleString());
+    } catch (e) {
+      if (version === davGeneration) {
+        set("dav_status", "上次上传失败，请检查连接后重试");
+        if (auto) toast("自动备份失败，请检查 WebDAV 设置");
+      }
+      throw e;
+    } finally {
+      if (davController === ctrl) davController = null;
+    }
+  });
+  davQueue = job.catch(() => {});
+  return job;
+}
 function scheduleWebdavAutoSync() {
   if (!_bootReady || _isRestoring) return;
-  const dav = get(K.WEBDAV, null);
-  if (!dav || !dav.url || !dav.auto) return;
   clearTimeout(_webdavTimer);
+  const dav = get(K.WEBDAV, null);
+  if (!dav?.url || !dav.auto) return;
+  const generation = davGeneration;
   _webdavTimer = setTimeout(() => {
-    const payload = buildBackupPayloadObj();
-    NovaLocal.webdavPutBackup({ url: dav.url, user: dav.user, pass: dav.pwd }, payload).catch(() => {});
+    if (generation === davGeneration) uploadBackup(dav, true).catch(() => {});
   }, 3200);
 }
 
 const set = (k, v) => {
+  if (k === K.WEBDAV) cancelBackup();
   _mem[k] = v;
   try {
     localStorage.setItem(k, JSON.stringify(v));
-  } catch {}
+    pendingStorage.delete(k);
+  } catch {
+    pendingStorage.add(k);
+    if (_isRestoring) throw new Error("本机空间不足，未完成恢复");
+    if (_bootReady) toast("存储空间不足，改动只在本次打开期间有效，请及时导出");
+  }
+  if (_isRestoring) return;
   if (k === K.LIKE || k === K.SOURCE) {
     try {
       NovaLocal.syncNativeWatchList(get(K.LIKE, []), getVodSources());
@@ -74,6 +110,7 @@ const set = (k, v) => {
   if (SYNC_WATCH.has(k)) {
     scheduleWebdavAutoSync();
   }
+  return !pendingStorage.has(k);
 };
 
 const isAppClient = () => !!(window.NovaNative && typeof window.NovaNative.getAppVersion === "function");
@@ -132,7 +169,7 @@ window._imgPh = (el, iconName, cls) => {
 };
 
 /* ============ 3. 内置精选片源初始化与本地影视配置 ============ */
-const BUILTIN_VOD_SOURCES = [{"id":"jyzy","name":"金鹰资源","api":"https://jyzyapi.com/provide/vod/","type":"mac","enabled":true},{"id":"jszy","name":"极速资源","api":"https://jszyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"tyysapi","name":"天涯影视","api":"https://tyyszyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"360zy","name":"360资源","api":"https://360zy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"hhzy","name":"豪华资源","api":"https://hhzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"yayazy","name":"丫丫资源","api":"https://cj.yayazy.net/api.php/provide/vod/","type":"mac","enabled":true},{"id":"gszy","name":"光速资源","api":"https://api.guangsuapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"hnzy","name":"红牛资源","api":"https://www.hongniuzy2.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"huya","name":"虎牙资源","api":"https://www.huyaapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"zuidame","name":"最大影视","api":"http://zuidazy.me/api.php/provide/vod/","type":"mac","enabled":true},{"id":"ffzy","name":"非凡资源","api":"https://api.ffzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"bdzy","name":"百度资源","api":"https://api.apibdzy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"wjzy","name":"无尽资源","api":"https://api.wujinapi.me/api.php/provide/vod/","type":"mac","enabled":true},{"id":"mdzy","name":"魔都资源","api":"https://www.mdzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"sdzy","name":"闪电资源","api":"https://sdzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"tyys","name":"天涯资源","api":"https://tyyszy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"zdzy","name":"最大资源","api":"https://api.zuidapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"modu","name":"魔都动漫","api":"https://caiji.moduapi.cc/api.php/provide/vod/","type":"mac","enabled":true},{"id":"maotai","name":"茅台资源","api":"https://caiji.maotaizy.cc/api.php/provide/vod/","type":"mac","enabled":true},{"id":"lzi","name":"量子资源","api":"https://cj.lziapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"bfzy","name":"暴风资源","api":"https://bfzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"wolong","name":"卧龙资源","api":"https://wolongzyw.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"yhzy","name":"樱花动漫","api":"https://m3u8.apiyhzy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"feisu","name":"飞速资源","api":"https://www.feisuzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"suoni","name":"索尼资源","api":"https://suoniapi.com/api.php/provide/vod/","type":"mac","enabled":true}];
+const BUILTIN_VOD_SOURCES = [{"id":"jyzy","name":"金鹰资源","api":"https://jyzyapi.com/provide/vod/","type":"mac","enabled":true},{"id":"jszy","name":"极速资源","api":"https://jszyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"tyysapi","name":"天涯影视","api":"https://tyyszyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"360zy","name":"360资源","api":"https://360zy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"hhzy","name":"豪华资源","api":"https://hhzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"yayazy","name":"丫丫资源","api":"https://cj.yayazy.net/api.php/provide/vod/","type":"mac","enabled":true},{"id":"gszy","name":"光速资源","api":"https://api.guangsuapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"hnzy","name":"红牛资源","api":"https://www.hongniuzy2.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"huya","name":"虎牙资源","api":"https://www.huyaapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"zuidame","name":"最大影视","api":"http://zuidazy.me/api.php/provide/vod/","type":"mac","enabled":true},{"id":"ffzy","name":"非凡资源","api":"https://api.ffzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"bdzy","name":"百度资源","api":"https://api.apibdzy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"wjzy","name":"无尽资源","api":"https://api.wujinapi.me/api.php/provide/vod/","type":"mac","enabled":true},{"id":"mdzy","name":"魔都资源","api":"https://www.mdzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"sdzy","name":"闪电资源","api":"https://sdzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"tyys","name":"天涯资源","api":"https://tyyszy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"zdzy","name":"最大资源","api":"https://api.zuidapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"modu","name":"魔都动漫","api":"https://caiji.moduapi.cc/api.php/provide/vod/","type":"mac","enabled":true},{"id":"maotai","name":"茅台资源","api":"https://caiji.maotaizy.cc/api.php/provide/vod/","type":"mac","enabled":true},{"id":"lzi","name":"量子资源","api":"https://cj.lziapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"bfzy","name":"暴风资源","api":"https://bfzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"wolong","name":"卧龙资源","api":"https://wolongzyw.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"yhzy","name":"樱花动漫","api":"https://m3u8.apiyhzy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"feisu","name":"飞速资源","api":"https://www.feisuzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"suoni","name":"索尼资源","api":"https://suoniapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"ikunzy","name":"爱坤资源","api":"https://ikunzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"iqiyizy","name":"爱奇艺资源","api":"https://iqiyizyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"dyttzy","name":"电影天堂","api":"https://caiji.dyttzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"ffzycj","name":"非凡资源 · 备用","api":"https://cj.ffzyapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"jinying2","name":"金鹰资源2","api":"https://jinyingzy.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"maoyan","name":"猫眼资源","api":"https://api.maoyanapi.top/api.php/provide/vod/","type":"mac","enabled":true},{"id":"ruyi","name":"如意资源","api":"https://cj.rycjapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"subo","name":"速播资源","api":"https://subocj.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"subo2","name":"速博资源","api":"https://subocaiji.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"xinlang","name":"新浪资源","api":"https://api.xinlangapi.com/xinlangapi.php/provide/vod/","type":"mac","enabled":true},{"id":"uku88","name":"U酷资源","api":"https://api.ukuapi88.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"uku","name":"U酷资源2","api":"https://api.ukuapi.com/api.php/provide/vod/","type":"mac","enabled":true},{"id":"niuniu","name":"牛牛资源","api":"https://api.niuniuzy.me/api.php/provide/vod/","type":"mac","enabled":true},{"id":"wujin2","name":"无尽 · 备用","api":"https://api.wujinapi.com/api.php/provide/vod/","type":"mac","enabled":true}];
 const ADULT_STORE_KEY = "nh_allow_adult";
 const HOME_SOURCE_KEY = "nh_home_source";
 const VOD_CONCURRENCY_KEY = "nh_vod_concurrency";
@@ -141,16 +178,15 @@ const SEARCH_VIEW_KEY = "nh_search_view";
 
 let sources = get(K.SOURCE, []);
 (function initVodSources() {
-  if (!Array.isArray(sources) || sources.length === 0) {
-    sources = BUILTIN_VOD_SOURCES.map((s) => ({ ...s, isAdult: NovaImporter.isAdultSource(s) }));
-    try { localStorage.setItem(K.SOURCE, JSON.stringify(sources)); } catch {}
-  } else if (localStorage.getItem("nh_v3_src_merged") !== "1") {
-    const merged = NovaImporter.dedupeVodSources(BUILTIN_VOD_SOURCES, sources);
-    sources = merged.list;
-    try {
-      localStorage.setItem(K.SOURCE, JSON.stringify(sources));
-      localStorage.setItem("nh_v3_src_merged", "1");
-    } catch {}
+  const cold = !Array.isArray(sources) || !sources.length;
+  const version = "nh_sources_320";
+  if (cold || !get(version, false)) {
+    const incoming = cold || !get("nh_v3_src_merged", false) ? BUILTIN_VOD_SOURCES : BUILTIN_VOD_SOURCES.slice(25);
+    sources = NovaImporter.dedupeVodSources(cold ? [] : sources, incoming).list;
+    if (set(K.SOURCE, sources)) {
+      set(version, true);
+      set("nh_v3_src_merged", true);
+    }
   }
 })();
 
@@ -292,6 +328,7 @@ function closePlayer(fromPop = false) {
   $("#playerLayer").classList.add("hidden");
   document.body.style.overflow = "";
   syncModeFab();
+  if (typeof P !== "undefined" && P.isLive && currentRoute === "live") renderLive();
   if (_playerPushed) {
     _playerPushed = false;
     if (!fromPop) {
@@ -379,47 +416,27 @@ const backBar = (title) => `<header class="back-bar"><button class="nav-back" ty
 
 function renderTabbar() {
   const tb = $("#tabbar");
-  const tabs = appMode === "music"
-    ? [
-        { route: "m_discover", icon: "disc", text: "曲库" },
-        { route: "m_player", icon: "headphones", text: "播放器" },
-        { route: "m_fav", icon: "heart", activeIcon: "heartFill", text: "歌单" },
-        { route: "me", icon: "user", text: "设置" },
-      ]
-    : [
-        { route: "home", icon: "film", text: "影视" },
-        { route: "live", icon: "tv", text: "电视" },
-        { route: "me", icon: "user", text: "设置" },
-      ];
-  let pills = $("#nhModePills");
-  if (!pills && $(".topbar")) {
-    pills = document.createElement("div");
-    pills.id = "nhModePills";
-    pills.className = "mode-pills";
-    pills.innerHTML = `<span class="mode-pill-slider" aria-hidden="true"></span>` + [
-      { m: "vod", label: "影视放映" },
-      { m: "music", label: "无损音乐" },
-    ].map((x) => `<button class="mode-pill" data-m="${x.m}">${x.label}</button>`).join("");
-    pills.querySelectorAll(".mode-pill").forEach((b) => {
-      b.onclick = () => switchMode(b.dataset.m);
-    });
-    const anchor = $("#searchHistPop") || $(".topbar");
-    anchor.insertAdjacentElement("afterend", pills);
-  }
-  if (pills) {
-    const order = ["vod", "music"];
-    const idx = Math.max(0, order.indexOf(appMode));
-    pills.querySelectorAll(".mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.m === appMode));
-    const slider = pills.querySelector(".mode-pill-slider");
-    if (slider) slider.style.transform = `translateX(calc(${idx} * (100% + 6px)))`;
-  }
+  const tabs = [
+    {route:"home", icon:"film", text:"影视"},
+    {route:"live", icon:"tv", text:"直播"},
+    {route:"m_discover", icon:"music", text:"音乐"},
+    {route:"m_fav", icon:"heart", activeIcon:"heartFill", text:"歌单"},
+    {route:"me", icon:"user", text:"我的"},
+  ];
   tb.innerHTML = tabs.map((t) => {
-    const on = currentRoute === t.route;
-    return `<a href="#" class="tab ${on ? "active" : ""}" data-route="${t.route}"><span class="ico">${ico(on && t.activeIcon ? t.activeIcon : t.icon)}</span>${t.text}</a>`;
+    const on = currentRoute === t.route || (currentRoute === "m_player" && t.route === "m_discover");
+    return `<a href="#" class="tab ${on ? "active" : ""}" data-route="${t.route}" aria-current="${on ? "page" : "false"}"><span class="ico">${ico(on && t.activeIcon ? t.activeIcon : t.icon)}</span>${t.text}</a>`;
   }).join("");
   tb.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", (e) => {
     e.preventDefault();
-    go(el.dataset.route);
+    const route = el.dataset.route;
+    if (route === currentRoute && !viewStack.length) {
+      window.scrollTo({top: 0, behavior: "smooth"});
+      return;
+    }
+    const mode = route.startsWith("m_") ? "music" : route === "me" ? appMode : "vod";
+    if (mode !== appMode) switchMode(mode, route);
+    else go(route);
   }));
 }
 
@@ -430,13 +447,17 @@ function updateTopbar() {
   const enabledCount = NovaLocal.selectActiveVodSources(getVodSources(), isAdultAllowed()).length;
   logo.innerHTML = `<span class="brand-mark">${ico("brand")}</span><span>Nova<span class="brand-dot">.</span>Hub</span><span id="nhNodeBadge" class="nh-node-badge" role="button" tabindex="0" title="纯本地直连模式">${enabledCount}源</span>`;
   const badge = $("#nhNodeBadge");
-  if (badge) badge.onclick = () => openSmartImporterModal();
+  if (badge) {
+    badge.onclick = () => openVodSourceManagerModal();
+    badge.onkeydown = e => { if (e.key === "Enter" || e.key === " ") badge.click(); };
+  }
   inp.placeholder = appMode === "music" ? "搜索无损歌曲、歌手或专辑" : "搜索剧名、电影或第几季";
 }
 
 function switchMode(mode, targetRoute) {
   if (!["vod", "music"].includes(mode)) mode = "vod";
   if (typeof cancelActiveSearch === "function") cancelActiveSearch(true);
+  if (appMode !== mode && $("#searchInput")) { $("#searchInput").value = ""; syncSearchClear(); }
   appMode = mode;
   set(K.MODE, mode);
   updateTopbar();
@@ -525,7 +546,7 @@ function go(route) {
     updateMiniBar();
     window.scrollTo(0, 0);
   };
-  if (_bootDone && typeof document.startViewTransition === "function") {
+  if (_bootDone && typeof document.startViewTransition === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
     const t = document.startViewTransition(applyRoute);
     t.finished.finally(() => {
       const v = $("#view");
@@ -545,6 +566,8 @@ function addSearchHist(q) {
   set(_searchHistKey(), list);
 }
 function hideSearchHistPop() {
+  ++_sugToken;
+  clearTimeout(_sugTimer);
   const pop = $("#searchHistPop");
   if (pop) pop.classList.add("hidden");
 }
@@ -609,7 +632,7 @@ function scheduleSearchSuggest() {
   _sugTimer = setTimeout(async () => {
     try {
       const list = await NovaLocal.fetchSearchSuggestions(q, modeAtReq);
-      if (tk !== _sugToken || $("#searchInput")?.value.trim() !== q) return;
+      if (tk !== _sugToken || modeAtReq !== appMode || document.activeElement !== inp || inp.value.trim() !== q) return;
       renderSearchSuggestPop(q, list);
     } catch {}
   }, 260);
@@ -1221,7 +1244,7 @@ function stopMusicForVideo() {
   mSwitching = true;
   try { audioEl.pause(); } catch {}
   mSwitching = false;
-  
+
   updateMiniBar();
   if ("mediaSession" in navigator && !curSong) {
     try { navigator.mediaSession.playbackState = "none"; } catch {}
@@ -1234,12 +1257,12 @@ function pauseVideoForAudio() {
   if (v && !v.paused) {
     try { v.pause(); } catch {}
   }
-  
+
 }
 
 async function playSongFromList(list, idx, openPlayerView = false) {
-  
-  
+
+
   const song = list[idx];
   if (!song) return;
   pauseVideoForAudio();
@@ -1695,7 +1718,7 @@ function renderMusicDiscover() {
   const albumCnt = new Set(filtered.map((x) => (x.album || "单曲收录").trim())).size;
   const relArtists = mIsSearch ? extractArtistsFromSongs(filtered, 8) : [];
   $("#view").innerHTML = `
-    
+
     <div id="adminBannerSlot">${typeof renderAdminBannerHtml === "function" ? renderAdminBannerHtml(false) : ""}</div>
     <div class="m-chips">
       <button class="m-chip m-roam-chip" id="mPersonalRoamBtn" type="button">✨ 私人漫游</button>
@@ -1882,7 +1905,7 @@ function renderMusicPlayer() {
     btn.onclick = () => searchArtistSongs(btn.dataset.art);
   });
   $("#mBrSel").onchange = (e) => {
-    
+
     changeBr(e.target.value);
   };
   $("#mSleepBtn").onclick = cycleSleepTimer;
@@ -1972,7 +1995,7 @@ function renderMusicFav() {
   $("#mFavGroups").querySelectorAll("[data-fg]").forEach((el) => {
     el.onclick = () => { curMusicFavGroup = el.dataset.fg; renderMusicFav(); };
   });
-  $("#importPlaylistBtn")?.addEventListener("click", openPlaylistImportModal);
+  $("#importPlaylistBtn")?.addEventListener("click", () => openPlaylistImportModal());
   $("#exportFavTxtBtn")?.addEventListener("click", async () => {
     const txt = shown.map((s) => `${s.name} - ${cleanArtistText(s.artist) || "未知歌手"}`).join("\n");
     try {
@@ -2174,10 +2197,10 @@ function renderHome() {
   }
 
   $("#view").innerHTML = `
-    ${rows.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("clock")} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="grid" id="histGrid"></div>` : ""}
+    ${rows.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("clock")} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="resume-rail" id="histGrid"></div>` : ""}
     ${likes.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("heart")} 我的追剧收藏</span><span id="likeUpdateHint" class="hint" style="margin:0;font-size:11.5px"></span></div><div class="grid" id="likeGrid"></div>` : ""}
     <div class="section-title" style="justify-content:space-between">
-      <span>${ico("bolt")} 豆瓣热门榜（点片直搜）</span>
+      <span>${ico("bolt")} 豆瓣热门</span>
       <button class="btn ghost" id="toggleDoubanBtn" type="button" style="padding:3px 9px;font-size:11.5px">${_homeState.doubanCollapsed ? "展开" : "收起"}</button>
     </div>
     <div id="doubanWrap" class="${_homeState.doubanCollapsed ? "hidden" : ""}">
@@ -2201,14 +2224,29 @@ function renderHome() {
     <div class="home-more-wrap hidden" id="homeMoreWrap"><button class="btn ghost" id="homeLoadMoreBtn" type="button">加载更多</button></div>`;
 
   if (rows.length) {
-    paintGrid($("#histGrid"), rows.slice(0, 12).map((x) => {
-      const prog = getProgress(NovaHistory.key(x));
-      return {
-        ...x,
-        _fromHistory: true,
-        remark: prog ? (prog.epName ? `${prog.epName} ${fmt(prog.time)}` : `第${prog.idx + 1}集 ${fmt(prog.time)}`) : x.remark,
-      };
-    }));
+    const rail = $("#histGrid");
+    rail.innerHTML = rows.slice(0,12).map((item,i) => {
+      const p = getProgress(NovaHistory.key(item));
+      const pct = p?.duration ? Math.min(100, Math.round(100 * p.time / p.duration)) : 0;
+      return `<article class="resume-item">
+        <button type="button" class="resume-open" data-resume="${i}">
+          ${item.pic ? `<img src="${esc(item.pic)}" alt="" loading="lazy" onerror="_imgPh(this,'film','resume-ph')">` : `<span class="resume-ph">${ico("film")}</span>`}
+          <span><b>${esc(item.name)}</b><small>${esc(p?.epName || item.remark || "继续观看")}</small>
+          <em>${ico("play")} ${p?.time ? fmt(p.time) : "播放"}</em></span>
+          ${pct ? `<i style="width:${pct}%"></i>` : ""}
+        </button>
+        <button type="button" class="resume-remove" aria-label="移除${esc(item.name)}" data-remove="${i}">×</button>
+      </article>`;
+    }).join("");
+    rail.querySelectorAll("[data-resume]").forEach(b => b.onclick = () => openDetail({...rows[+b.dataset.resume], _fromHistory:true}));
+    rail.querySelectorAll("[data-remove]").forEach(b => b.onclick = async () => {
+      const item = rows[+b.dataset.remove];
+      if (!await modal("移出继续观看", `删除《${esc(item.name)}》的观看历史和进度？收藏会保留。`)) return;
+      const key = NovaHistory.key(item);
+      historyBlocked.add(key);
+      applyHistoryState(NovaHistory.remove(historyState(),key,Date.now()));
+      renderHome();
+    });
     $("#manageHistory").onclick = () => renderHistoryManager();
     $("#clearHistory").onclick = async () => {
       if (await modal("清空观看历史", "将删除全部观看历史和续播进度，收藏片单会完整保留。")) {
@@ -2218,10 +2256,11 @@ function renderHome() {
       }
     };
   }
+  let showAllLikes = false;
   const paintLikesWithBadges = () => {
     if (!likes.length || !$("#likeGrid")) return;
     let newCnt = 0;
-    const mapped = likes.slice(0, 12).map((x) => {
+    const mapped = (showAllLikes ? likes : likes.slice(0, 12)).map((x) => {
       const k = NovaHistory.key(x);
       const upd = _homeState.likesUpdateMap[k];
       if (upd && upd.hasNew) {
@@ -2240,9 +2279,19 @@ function renderHome() {
   };
   if (likes.length) {
     paintLikesWithBadges();
+    if (likes.length > 12) {
+      const more = document.createElement("button");
+      more.className = "btn ghost block";
+      more.textContent = `查看全部 ${likes.length} 部收藏`;
+      more.onclick = () => { showAllLikes = true; paintLikesWithBadges(); more.remove(); };
+      $("#likeGrid").after(more);
+    }
     if (Date.now() - _homeState.likesCheckedAt > 30 * 60 * 1000) {
       _homeState.likesCheckedAt = Date.now();
-      NovaLocal.checkVodLikesUpdate(likes.slice(0, 12), getVodSources()).then((res) => {
+      const cursor = Number(get("like_cursor", 0)) % likes.length;
+      const batch = likes.slice(cursor).concat(likes.slice(0, cursor)).slice(0, 12);
+      set("like_cursor", (cursor + batch.length) % likes.length);
+      NovaLocal.checkVodLikesUpdate(batch, getVodSources()).then((res) => {
         if (!res || !Object.keys(res).length) return;
         _homeState.likesUpdateMap = { ..._homeState.likesUpdateMap, ...res };
         if (mine === viewRequest && currentRoute === "home") paintLikesWithBadges();
@@ -2722,9 +2771,21 @@ async function openDetail(v, _fromBack) {
     const routesList = Array.isArray(v.routes) && v.routes.length ? v.routes : [{ srcId: v.srcId, id: v.id }];
     let detail = null;
     let lastErr = null;
+    let showMore;
+    let playing = null;
     for (const rt of routesList.slice(0, 4)) {
       try {
-        detail = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), routesList);
+        const candidate = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), routesList, more => {
+          if (mine !== viewRequest || !more.length || !showMore) return;
+          detail.groups.push(...more);
+          showMore();
+          if (playing && P.managed === playing) {
+            playing.backupGroups.push(...more);
+            syncVodToolButtons();
+          }
+        });
+        if (rt !== routesList[0] && v.name && !NovaLocal.sameWork(v, candidate)) continue;
+        detail = candidate;
         if (detail && detail.groups && detail.groups.length) break;
       } catch (err) {
         lastErr = err;
@@ -2735,8 +2796,11 @@ async function openDetail(v, _fromBack) {
       throw lastErr || new Error("当前片源暂无可播放的 m3u8 / mp4 视频流");
     }
 
-    const vodKey = NovaHistory.key(v);
-    const saved = getProgress(vodKey);
+    // Keep a single library identity even if another route served the detail.
+    const identity = { srcId: v.srcId || detail.srcId, id: v.id || detail.id };
+    const vodKey = NovaHistory.key(identity);
+    const saved = getProgress(vodKey) || (v._fromHistory && routesList
+      .map(rt => getProgress(NovaHistory.key(rt))).find(Boolean));
     let activeGroupIdx = resolveSavedGroupIdx(detail.groups, saved);
     const getCurEps = () => detail.groups[activeGroupIdx]?.episodes || [];
     const likedList = get(K.LIKE, []);
@@ -2774,7 +2838,7 @@ async function openDetail(v, _fromBack) {
           <button class="btn ghost" id="btnVodDetailDownload">${ico("download")} 下载</button>
         </div>
       </div>
-      ${detail.groups.length > 1 ? `<div class="section-title" style="margin-top:12px">播放线路 (${detail.groups.length})</div><div class="vod-source-bar" id="detailGroupBar"></div>` : ""}
+      <div id="routeWrap"><div class="section-title" id="routeCount"></div><div class="vod-source-bar" id="detailGroupBar"></div></div>
       <div id="eps" style="margin-top:12px"></div>`;
 
     const epPageState = { page: null, reversed: false };
@@ -2786,19 +2850,21 @@ async function openDetail(v, _fromBack) {
       const backupGroups = detail.groups.filter((_, gi) => gi !== activeGroupIdx);
       const managedCtx = {
         item: { name: detail.name, year: detail.year, typeName: detail.typeName, pic: detail.pic },
-        allGroups: detail.groups.slice(),
+        allGroups: detail.groups,
+        generation: 0,
+        libraryItem: { ...v, ...identity, name: detail.name, pic: detail.pic, routes: routesList },
         activeGroupIdx,
         routes: routesList.slice(),
         backupGroups: backupGroups.slice(),
         attempts: 0,
         tried: new Set([detail.srcId + ":" + detail.id]),
       };
+      playing = managedCtx;
       play(detail.name + " · " + eps[idx].name, eps[idx].url, eps, idx, vodKey, time, false, managedCtx);
       historyBlocked.delete(vodKey);
       addHistory({
         ...v,
-        id: detail.id,
-        srcId: detail.srcId,
+        ...identity,
         srcName: detail.srcName,
         name: detail.name,
         pic: detail.pic,
@@ -2820,6 +2886,8 @@ async function openDetail(v, _fromBack) {
     };
 
     const renderGroupBarAndEps = () => {
+      $("#routeWrap")?.classList.toggle("hidden", detail.groups.length < 2);
+      if ($("#routeCount")) $("#routeCount").textContent = `播放线路 (${detail.groups.length})`;
       const gBar = $("#detailGroupBar");
       if (gBar) {
         gBar.innerHTML = detail.groups.map((g, gi) =>
@@ -2838,12 +2906,13 @@ async function openDetail(v, _fromBack) {
       renderPagedEpisodes($("#eps"), eps, matchedSavedIdx, (i) => startPlay(i), epPageState, true);
     };
 
+    showMore = renderGroupBarAndEps;
     renderGroupBarAndEps();
 
     $("#btnPlay0").onclick = () => {
       const eps = getCurEps();
       const targetIdx = resolveSavedEpisodeIdx(eps, saved, activeGroupIdx, detail.groups[activeGroupIdx]?.name);
-      startPlay(targetIdx >= 0 ? targetIdx : 0, saved?.time || 0);
+      startPlay(targetIdx >= 0 ? targetIdx : 0, targetIdx >= 0 ? saved?.time || 0 : 0);
     };
     $("#btnVodDetailDownload")?.addEventListener("click", () => {
       const eps = getCurEps();
@@ -2859,8 +2928,7 @@ async function openDetail(v, _fromBack) {
       if (i < 0) {
         list.unshift({
           ...v,
-          id: detail.id,
-          srcId: detail.srcId,
+          ...identity,
           srcName: detail.srcName,
           name: detail.name,
           pic: detail.pic,
@@ -2920,16 +2988,20 @@ function matchEpisodeIndex(eps, wantName, fallbackIdx = -1) {
     const tn = norm(target);
     const fuzzy = eps.findIndex((e) => norm(e?.name) === tn);
     if (fuzzy >= 0) return fuzzy;
-    const wantLang = detectVodLangTag(target);
-    if (wantLang) {
-      const langIdx = eps.findIndex((e) => detectVodLangTag(e?.name) === wantLang);
-      if (langIdx >= 0) return langIdx;
-    }
+    // Never map a numbered episode to a trailer, or to another episode by array position.
+    const episode = text => {
+      if (/预告|花絮|特辑|番外|彩蛋|片段|解说|trailer/i.test(text)) return null;
+      const lang = detectVodLangTag(text);
+      const plain = text.replace(/国语|普通话|粤语|中文|英文|日语|韩语|原声|中字|双语|HD|BD|高清|1080p|720p|4k|正片|完整版|版|[\s()（）_-]/ig,"");
+      const num = plain.match(/^(?:第|ep?)?0*(\d{1,3})(?:集|话|期|回|完)?$/i);
+      if (num) return "ep:" + Number(num[1]) + ":" + lang;
+      if (!plain) return "movie:" + lang;
+      return null;
+    };
+    const wanted = episode(target);
+    return wanted ? eps.findIndex(e => episode(String(e?.name || "")) === wanted) : -1;
   }
-  if (typeof fallbackIdx === "number" && fallbackIdx >= 0 && fallbackIdx < eps.length) {
-    return fallbackIdx;
-  }
-  return -1;
+  return Number.isInteger(fallbackIdx) && fallbackIdx >= 0 && fallbackIdx < eps.length ? fallbackIdx : -1;
 }
 
 /** 根据已保存进度恢复上次选择的播放线路索引（防止普通话/粤语等不同线路在回放时重置回线路 0） */
@@ -2959,10 +3031,7 @@ function resolveSavedEpisodeIdx(eps, saved, curGroupIdx = 0, curGroupName = "") 
   if (byName >= 0) return byName;
   const sameGroup = (!saved.groupName || String(saved.groupName).trim() === String(curGroupName || "").trim())
     && (!Number.isInteger(saved.groupIdx) || saved.groupIdx === curGroupIdx);
-  if (sameGroup && Number.isInteger(saved.idx) && saved.idx >= 0 && saved.idx < eps.length) {
-    return saved.idx;
-  }
-  if (Number.isInteger(saved.idx) && saved.idx >= 0 && saved.idx < eps.length) {
+  if (!saved.epName && sameGroup && Number.isInteger(saved.idx) && saved.idx >= 0 && saved.idx < eps.length) {
     return saved.idx;
   }
   return -1;
@@ -2992,8 +3061,10 @@ function saveProgress(vodKey, idx, time, immediate = false, extra = null) {
       ? P.eps[idx].name
       : (prev.idx === idx ? (prev.epName || "") : ""));
   const nextTime = Math.max(0, Math.floor(Number(time) || 0));
+  if (!forceMeta && prev.time === nextTime && prev.idx === idx && prev.groupIdx === activeGrpIdx && prev.epName === epName) return;
   p[vodKey] = {
     idx,
+    duration: isCurrent && !forceMeta && Number.isFinite($("#video")?.duration) ? Math.floor($("#video").duration) : (prev.idx === idx ? prev.duration : 0),
     time: nextTime,
     groupIdx: activeGrpIdx,
     groupName: activeGrpName,
@@ -3003,7 +3074,7 @@ function saveProgress(vodKey, idx, time, immediate = false, extra = null) {
     ...(isCurrent ? P.historyVersion || {} : {}),
   };
   set("progress", p);
-  if (immediate) scheduleWebdavAutoSync();
+
 }
 function getProgress(vodKey) {
   return vodKey ? (get("progress", {})[vodKey] || null) : null;
@@ -3303,6 +3374,16 @@ function syncVodToolButtons() {
   $("#btnVodDownload")?.classList.toggle("hidden", isLive);
   $("#btnNextEp")?.classList.toggle("hidden", !hasNext);
   $("#btnFsEp")?.classList.toggle("hidden", !hasMulti);
+  if ($("#btnFsEp")) $("#btnFsEp").textContent = isLive ? "换台" : "选集";
+  $("#rateSel")?.classList.toggle("hidden", isLive);
+  const title = $("#fsEpDrawer .fs-ep-head span");
+  if (title) title.textContent = isLive ? "换台" : "选集";
+  const fav = $("#playerFav");
+  if (fav) {
+    const on = isLive ? liveFavorite(P.eps[P.idx]?.url) : get(K.LIKE,[]).some(x => NovaHistory.key(x) === P.vodKey);
+    fav.setAttribute("aria-pressed",String(on));
+    fav.innerHTML = ico(on ? "heartFill" : "heart") + (on ? " 已收藏" : " 收藏");
+  }
 }
 
 /* 剧集下一集静默预缓存池（8MB LRU 上限，默认开启） */
@@ -3433,14 +3514,15 @@ function makePrefetchHlsLoader() {
 }
 
 function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive = false, managedCtx = null) {
-  
-  
+
+
   stopMusicForVideo();
   const layer = $("#playerLayer");
   const wasHidden = layer.classList.contains("hidden");
   P.managed = managedCtx || null;
   P.title = title; P.eps = eps; P.idx = idx; P.vodKey = vodKey; P.isLive = !!isLive; P._outroSkippedIdx = -1;
   P._epState = { page: null, reversed: false };
+  if (P.isLive) recordLive(url);
   $("#playerTitle").textContent = title;
   $("#seek")?.classList.toggle("hidden", P.isLive);
   $("#timeText")?.classList.toggle("hidden", P.isLive);
@@ -3463,13 +3545,20 @@ function selectEpisodeIndex(i) {
     const v = $("#video");
     if (v && v.currentTime > 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
   }
-  if (P.managed) P.managed.generation++;
+  if (P.managed) {
+    P.managed.generation++;
+    P.managed.attempts = 0;
+    P.managed.backupGroups = P.managed.allGroups.filter((_, j) => j !== P.managed.activeGroupIdx);
+    P.managed.tried = new Set(P.managed.allGroups.map(g => g.srcId + ":" + g.vodId));
+  }
   P.idx = i;
+  if (P.isLive) recordLive(P.eps[i].url);
   P._outroSkippedIdx = -1;
   syncVodToolButtons();
   renderEpisodes();
   mountSource(P.eps[i].url);
-  $("#playerTitle").textContent = P.title.replace(/ · .*$/, "") + " · " + P.eps[i].name;
+  P.title = P.isLive ? P.eps[i].name : P.title.replace(/ · .*$/, "") + " · " + P.eps[i].name;
+  $("#playerTitle").textContent = P.title;
   if (typeof castState !== "undefined" && castState.active && typeof syncCastEpisode === "function") {
     syncCastEpisode();
   }
@@ -3489,7 +3578,9 @@ async function retryManagedPlayback(mountToken) {
   if (!ctx || P.isLive || ctx.retrying || mountToken !== P.mountToken || ctx.attempts >= 3) return false;
   ctx.retrying = true;
   const label = P.eps[P.idx]?.name || "";
-  const time = $("#video")?.currentTime || getProgress(P.vodKey)?.time || 0;
+  const saved = getProgress(P.vodKey);
+  const time = $("#video")?.currentTime || (saved?.idx === P.idx ? saved.time : 0);
+  const active = () => P.managed === ctx && !$("#playerLayer").classList.contains("hidden") && mountToken === P.mountToken;
   try {
     if (Array.isArray(ctx.backupGroups) && ctx.backupGroups.length > 0) {
       const wantLang = detectVodLangTag(label);
@@ -3504,7 +3595,7 @@ async function retryManagedPlayback(mountToken) {
       while (ctx.backupGroups.length > 0) {
         const nextGrp = ctx.backupGroups.shift();
         const eps = nextGrp.episodes || [];
-        const index = matchEpisodeIndex(eps, label, P.idx);
+        const index = matchEpisodeIndex(eps, label, -1);
         if (index < 0) continue;
         ctx.attempts++;
         if (Array.isArray(ctx.allGroups)) {
@@ -3529,6 +3620,8 @@ async function retryManagedPlayback(mountToken) {
       timeoutMs: getVodTimeoutMs(),
     });
     for (const card of cards) {
+      if (!active()) return false;
+      if (!NovaLocal.sameWork(ctx.item, card)) continue;
       for (const rt of (card.routes || [])) {
         if (ctx.attempts >= 3) break;
         const key = rt.srcId + ":" + rt.id;
@@ -3536,12 +3629,14 @@ async function retryManagedPlayback(mountToken) {
         ctx.tried.add(key);
         ctx.attempts++;
         const detail = await NovaLocal.fetchVodDetail(rt.srcId, rt.id, getVodSources(), []).catch(() => null);
-        if (mountToken !== P.mountToken || $("#playerLayer").classList.contains("hidden")) return false;
-        if (!detail || !detail.groups || !detail.groups.length) continue;
-        const eps = detail.groups[0].episodes;
-        let index = eps.findIndex((e) => String(e.name).trim() === String(label).trim());
-        if (index < 0 && P.idx < eps.length) index = P.idx;
-        if (index < 0) continue;
+        if (!active()) return false;
+        if (!detail?.groups?.length || !NovaLocal.sameWork(ctx.item, detail)) continue;
+        const group = detail.groups.find(g => matchEpisodeIndex(g.episodes, label, -1) >= 0);
+        if (!group) continue;
+        const eps = group.episodes;
+        const index = matchEpisodeIndex(eps, label, -1);
+        ctx.allGroups ||= [];
+        ctx.activeGroupIdx = ctx.allGroups.push(group) - 1;
         P.eps = eps;
         P.idx = index;
         renderEpisodes();
@@ -3561,6 +3656,8 @@ async function retryManagedPlayback(mountToken) {
 
 function destroyPlayers() {
   P.mountToken = (P.mountToken || 0) + 1;
+  P.clearSeek?.();
+  P.clearSeek = null;
   abortVodPrefetch();
   if (P._prefetchTimer) { clearTimeout(P._prefetchTimer); P._prefetchTimer = null; }
   if (P._net) {
@@ -3593,8 +3690,8 @@ function switchToPlayerGroup(groupIdx) {
   const eps = grp.episodes || [];
   if (!eps.length) return toast("该线路暂无可用分集");
   const curEpName = String(P.eps[P.idx]?.name || "").trim();
-  let targetIdx = matchEpisodeIndex(eps, curEpName, Math.min(P.idx || 0, eps.length - 1));
-  if (targetIdx < 0) targetIdx = 0;
+  const targetIdx = matchEpisodeIndex(eps, curEpName, -1);
+  if (targetIdx < 0) return toast("该线路没有匹配分集，请返回详情手动选集");
   const v = $("#video");
   const resumeSec = (v && isFinite(v.currentTime) && v.currentTime > 1) ? v.currentTime : (getProgress(P.vodKey)?.time || 0);
 
@@ -3747,12 +3844,16 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
   if (finalSeek > 1 && !P.isLive) {
     let seekDone = false;
     const applySeek = () => {
-      if (seekDone) return;
+      if (seekDone || mountToken !== P.mountToken) return;
       if (v.duration && finalSeek < (isIntroSkip ? Math.max(0, v.duration - 10) : v.duration)) {
         seekDone = true;
         v.currentTime = finalSeek;
         toast(isIntroSkip ? "已自动跳过片头 (" + fmt(finalSeek) + ")" : ("已续播至 " + fmt(finalSeek)));
       }
+    };
+    P.clearSeek = () => {
+      v.removeEventListener("loadedmetadata", applySeek);
+      v.removeEventListener("canplay", applySeek);
     };
     v.addEventListener("loadedmetadata", applySeek, { once: true });
     v.addEventListener("canplay", applySeek, { once: true });
@@ -3906,17 +4007,13 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
       if (opt) sel.value = opt.value;
     }
     const rate = parseFloat(sel?.value || String(savedRate) || "1") || 1;
-    v.playbackRate = rate;
+    v.playbackRate = P.isLive ? 1 : rate;
   };
   v.onended = () => {
-    if (P.eps && P.idx + 1 < P.eps.length) {
-      if(P.managed)P.managed.generation++;
-      P.idx += 1;
-      renderEpisodes();
-      const nextEp = P.eps[P.idx];
-      $("#playerTitle").textContent = P.title.replace(/ · .*$/, "") + " · " + nextEp.name;
+    if (!P.isLive && P.eps && P.idx + 1 < P.eps.length) {
+      const nextEp = P.eps[P.idx + 1];
+      selectEpisodeIndex(P.idx + 1);
       toast(`自动连播：${nextEp.name}`);
-      mountSource(nextEp.url, 0);
     }
   };
 }
@@ -4080,7 +4177,12 @@ function syncVideoMediaSession() {
 }
 
 $("#playerBack").onclick = requestAppBack;
-$("#playerFav").onclick = () => toast("已记录至观看历史");
+$("#playerFav").onclick = () => {
+  if (P.isLive) toggleLiveFavorite(P.eps[P.idx].url);
+  else if ($("#btnLike")) $("#btnLike").click();
+  else return toast("请从影片详情收藏");
+  syncVodToolButtons();
+};
 $("#btnPlay").onclick = () => { const v = $("#video"); v.paused ? v.play() : v.pause(); showFsControls(true); };
 $("#btnFit")?.addEventListener("click", () => {
   $("#playerLayer")?.classList.toggle("fs-cover");
@@ -4420,7 +4522,7 @@ $("#seek").addEventListener("input", (e) => {
   paintRange(e.target, e.target.value / 10, getBufferedPct(v));
 });
 let _lastPaused = null;
-let _lastCloudSyncTick = 0;
+let _lastProgressTick = 0;
 setInterval(() => {
   const v = $("#video");
   if (!v) return;
@@ -4442,11 +4544,9 @@ setInterval(() => {
     paintRange(sk, pct, getBufferedPct(v));
   }
   $("#timeText").textContent = fmt(v.currentTime) + " / " + fmt(v.duration);
-  if (P.vodKey && Math.floor(v.currentTime) % 5 === 0) {
-    const nowMs = Date.now();
-    const shouldCloud = nowMs - _lastCloudSyncTick >= 10000;
-    if (shouldCloud) _lastCloudSyncTick = nowMs;
-    saveProgress(P.vodKey, P.idx, v.currentTime, shouldCloud);
+  if (P.vodKey && !v.paused && v.currentTime >= 1 && Date.now() - _lastProgressTick >= 5000) {
+    _lastProgressTick = Date.now();
+    saveProgress(P.vodKey, P.idx, v.currentTime);
   }
   if (!v.paused && P.vodKey && P.eps && P.idx + 1 < P.eps.length && P._outroSkippedIdx !== P.idx) {
     const sc = getSkipCfg(P.vodKey);
@@ -4501,12 +4601,19 @@ function fmt(s) {
     showFsControls(true);
   };
 
+  const doubleTap = e => {
+    const rect = box.getBoundingClientRect();
+    const rotated = $("#playerLayer")?.classList.contains("fs-rotate");
+    const x = rotated ? (e.clientY - rect.top) / rect.height : (e.clientX - rect.left) / rect.width;
+    if (!P.isLive && (x < 0.33 || x > 0.67)) seekByDelta(x < 0.33 ? -10 : 10);
+    else togglePlayPause();
+  };
   box.addEventListener("contextmenu", (e) => e.preventDefault());
   box.addEventListener("dblclick", (e) => {
     if (e.target.closest("button, #fsEpDrawer")) return;
     if (_ignoreNextDblClick) { _ignoreNextDblClick = false; return; }
     if (_clickTimer) { clearTimeout(_clickTimer); _clickTimer = null; }
-    togglePlayPause();
+    doubleTap(e);
   });
   box.addEventListener("click", (e) => {
     if (e.target.closest("button, #fsEpDrawer")) return;
@@ -4517,7 +4624,7 @@ function fmt(s) {
       if (_clickTimer) { clearTimeout(_clickTimer); _clickTimer = null; }
       _ignoreNextDblClick = true;
       setTimeout(() => { _ignoreNextDblClick = false; }, 120);
-      togglePlayPause();
+      doubleTap(e);
       return;
     }
     _lastTapAt = now;
@@ -4660,7 +4767,7 @@ function fmt(s) {
 })();
 
 /* ============ 直播（高清 HTTPS 实测频道 + 分类 + 代理容灾） ============ */
-const LIVE_CATS = ["全部", "央视纪录", "地方卫视", "新闻资讯", "电影文旅", "少儿自然", "自定义"];
+const LIVE_CATS = ["全部", "央视纪录", "地方卫视", "新闻资讯", "电影文旅", "少儿自然", "人文科教", "自然探索", "自定义"];
 const DEFAULT_CHANNELS = [
   { name: "CCTV-9 纪录", cat: "央视纪录", url: "https://xykt-fix.github.io/Y77.m3u8" },
   { name: "CCTV+ 1", cat: "央视纪录", url: "https://cd-live-stream.news.cctvplus.com/live/smil:CHANNEL1.smil/playlist.m3u8" },
@@ -4685,15 +4792,41 @@ const DEFAULT_CHANNELS = [
   { name: "金砖中文 1080P", cat: "电影文旅", url: "https://chibrics.mediacdn.ru/cdn/brics/chinese/playlist.m3u8" },
   { name: "BabyFirst 少儿", cat: "少儿自然", url: "https://cdn.fast.jwp.services/v1/channel/1_jB6940Ei_TvhvIHDL/manifest.m3u8" },
   { name: "大爱电视 HD", cat: "少儿自然", url: "https://pull.daaiplus.com/live-DAAIPLUS/live-DAAIPLUS_HD.m3u8" },
+  {"name": "西藏藏语", "cat": "地方卫视", "url": "https://live.vtibet.cn/live/ZYWS20261016.stream.m3u8"},
+  {"name": "宜昌三峡综合", "cat": "地方卫视", "url": "https://liveplay.ycrmt.cn/sxgd/zhpd.m3u8"},
+  {"name": "宜昌旅游生活", "cat": "电影文旅", "url": "https://liveplay.ycrmt.cn/sxgd/lysh.m3u8"},
+  {"name": "人间卫视", "cat": "地方卫视", "url": "https://5ddce30eb4b55.streamlock.net/bltvhd/bltv1/playlist.m3u8"},
+  {"name": "国际卫视 31.8", "cat": "地方卫视", "url": "https://h5cul1yar48um3t.wcetv.com/hls/wcetv318.m3u8"},
+  {"name": "CCTV-4 美洲", "cat": "央视纪录", "url": "https://cdnbarinas.tvzamora.com/cctv/index.m3u8"},
+  {"name": "中国现场 · 西语", "cat": "央视纪录", "url": "https://fastlive.cctvplus.com/out/v1/e5288609a5e946c2882c797ef969b826/index.m3u8"},
+  {"name": "魅力中国 · 法语", "cat": "央视纪录", "url": "https://fastlive.cctvplus.com/out/v1/a0730029752d4af7b1e5cc03d4e9c361/index.m3u8"},
+  {"name": "近看中国", "cat": "央视纪录", "url": "https://fastlive.cctvplus.com/out/v1/8b4721e0e55f41c0b6dc1f62a79f4a2d/index.m3u8"},
+  {"name": "广东美洲台", "cat": "地方卫视", "url": "https://h5cul1yar48um3t.wcetv.com/hls/gdtv.m3u8"},
+  {"name": "原住民族电视台", "cat": "地方卫视", "url": "https://streamipcfapp.akamaized.net/live/_definst_/live_720/key_b1500.m3u8"},
+  {"name": "WXTV", "cat": "新闻资讯", "url": "https://mobile.ccdntech.com/transcoder/_definst_/vod164_Live/live/chunklist_w1177047531.m3u8"},
+  {"name": "BBC Earth 美国", "cat": "自然探索", "url": "https://amg00793-amg00793c6-vizio-us-2670.playouts.now.amagi.tv/playlist/amg00793-bbcstudios-bbcearthaall-vizious/playlist.m3u8"},
+  {"name": "CGTN 纪录", "cat": "央视纪录", "url": "https://amg00405-rakutentv-cgtndocumentary-rakuten-0ql8j.amagi.tv/master.m3u8"},
+  {"name": "History Hit 历史", "cat": "人文科教", "url": "https://lds-timeline-rakuten.amagi.tv/playlist.m3u8"},
+  {"name": "INWILD 野生世界", "cat": "自然探索", "url": "https://amg00861-terninternation-inwild-samsunguk-w5wic.amagi.tv/playlist/amg00861-terninternation-inwild-samsunguk/playlist.m3u8"},
+  {"name": "NatureTime 澳大利亚", "cat": "自然探索", "url": "https://amg00090-blueantllc-lovenature-au-samsungau-wggcn.amagi.tv/playlist/amg00090-blueantllc-lovenature-au-samsungau/playlist.m3u8"},
+  {"name": "Terra Mater 野生自然", "cat": "自然探索", "url": "https://53ff3982.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmxheHhUVi1ldV9UZXJyYU1hdGVyV2lsZF9ITFM/playlist.m3u8"},
+  {"name": "WildEarth 野外直播", "cat": "自然探索", "url": "https://dqga3jatxofgx.cloudfront.net/WildEarth.m3u8"},
+  {"name": "经典艺术展映", "cat": "人文科教", "url": "https://classicarts.akamaized.net/hls/live/1024257/CAS/master.m3u8"},
+  {"name": "English Club 英语", "cat": "人文科教", "url": "https://dash2.antik.sk/live/test_ectv_hd_1200/playlist.m3u8"},
+  {"name": "PBS KQED", "cat": "人文科教", "url": "https://kqeddt2.lls.pbs.org/kqeddt2-hls.m3u8"},
+  {"name": "PBS KVIE", "cat": "人文科教", "url": "https://kviedt2.lls.pbs.org/kviedt2-hls.m3u8"},
+  {"name": "PBS WEDQ", "cat": "人文科教", "url": "https://wedqdt4.lls.pbs.org/wedqdt4-hls.m3u8"},
+  {"name": "PBS Kids", "cat": "少儿自然", "url": "https://livestream.pbskids.org/out/v1/14507d931bbe48a69287e4850e53443c/est.m3u8"},
+  {"name": "Antenna 动画", "cat": "少儿自然", "url": "https://live.antenna-tv.com/multfilmy/index.m3u8"},
 ];
-const CH_VER = "20261127-v5";
+const CH_VER = "20261214-v320";
 const DEAD_LIVE_PATTERNS = ["live.example.com", "ivi.bupt.edu.cn", "ali-m-l.cztv.com/channels/lantian/channel10/1080p.m3u8"];
 function mergeLiveChannels(rawList) {
   const customCh = (Array.isArray(rawList) ? rawList : []).filter(
     (c) => c && c.url && !DEAD_LIVE_PATTERNS.some((bad) => String(c.url).includes(bad))
   );
   const seen = new Set(DEFAULT_CHANNELS.map((c) => c.url));
-  return DEFAULT_CHANNELS.concat(customCh.filter((c) => !seen.has(c.url)).map((c) => ({ ...c, cat: c.cat || "自定义" })));
+  return DEFAULT_CHANNELS.concat(customCh.filter((c) => /^https?:\/\//i.test(c.url) && !seen.has(c.url) && seen.add(c.url)).map((c) => ({ ...c, cat: c.cat || "自定义" })));
 }
 let channels = get("channels", null);
 if (!channels || !channels.length || get("ch_ver", "") !== CH_VER) {
@@ -4725,33 +4858,69 @@ function parseM3uLines(txt) {
   return list;
 }
 
+function liveFavorite(url) {
+  return get("live_favs", []).includes(url);
+}
+function toggleLiveFavorite(url) {
+  const list = get("live_favs", []);
+  const added = !list.includes(url);
+  set("live_favs", added ? [url, ...list] : list.filter(item => item !== url));
+  toast(added ? "频道已收藏" : "已取消频道收藏");
+  return added;
+}
+function recordLive(url) {
+  if (url) set("live_recent", [url, ...get("live_recent", []).filter(u => u !== url)].slice(0, 12));
+}
+let liveFilter = "";
 function renderLive() {
-  const counts = {};
-  channels.forEach((c) => {
-    const k = c.cat || "自定义";
-    counts[k] = (counts[k] || 0) + 1;
-  });
-  const activeCat = curLiveCat === "全部" || counts[curLiveCat] ? curLiveCat : "全部";
-  curLiveCat = activeCat;
-  const shown = activeCat === "全部" ? channels : channels.filter((c) => (c.cat || "自定义") === activeCat);
-  const catsHtml = LIVE_CATS.filter((cat) => cat === "全部" || counts[cat] > 0).map((cat) => {
-    const n = cat === "全部" ? channels.length : counts[cat];
-    return `<button class="m-chip ${activeCat === cat ? "active" : ""}" data-lcat="${cat}" type="button">${cat} (${n})</button>`;
-  }).join("");
+  const byUrl = new Map(channels.map(c => [c.url, c]));
+  const groups = new Map([
+    ["全部",channels], ["收藏",get("live_favs",[]).map(u => byUrl.get(u)).filter(Boolean)],
+    ["最近",get("live_recent",[]).map(u => byUrl.get(u)).filter(Boolean)]
+  ]);
+  for (const cat of LIVE_CATS.slice(1)) {
+    const matches = channels.filter(c => (c.cat || "自定义") === cat);
+    if (matches.length) groups.set(cat, matches);
+  }
+  if (!groups.has(curLiveCat)) curLiveCat = "全部";
   $("#view").innerHTML = `
-    <div class="section-title">${ico("tv")} 高清直播频道 (${shown.length})</div>
-    <div class="live-cat-bar" id="liveCatBar">${catsHtml}</div>
-    <div class="ch-grid" id="chGrid"></div>
-    <button class="btn ghost block" id="addCh">${ico("plus")} 添加频道 / 导入 M3U 订阅链接</button>
-    <div class="hint">已收录实测 HTTPS 频道，支持 M3U 订阅 URL 或文本批量导入。</div>`;
-  $("#liveCatBar")?.querySelectorAll(".m-chip").forEach((b) => {
-    b.onclick = () => { curLiveCat = b.dataset.lcat || "全部"; renderLive(); };
-  });
-  $("#chGrid").innerHTML = shown.map((c, i) => `<div class="ch" data-i="${i}"><span class="dot"></span><span>${esc(c.name)}</span></div>`).join("") || `<div class="empty">当前分类暂无频道</div>`;
-  $("#chGrid").querySelectorAll(".ch").forEach((el) => el.onclick = () => {
-    const c = shown[+el.dataset.i];
-    play(c.name, c.url, shown.map((x) => ({ name: x.name, url: x.url })), +el.dataset.i, "", 0, true);
-  });
+    <div class="live-heading"><h1>电视直播</h1><button class="btn ghost" id="addCh">${ico("plus")} 添加频道</button></div>
+    <label class="channel-filter">${ico("search")}<input type="search" autocomplete="off" placeholder="搜索频道、分类或台号" aria-label="搜索频道" id="liveQuery" value="${esc(liveFilter)}"></label>
+    <div class="live-cat-bar" id="liveCatBar" aria-label="频道分组"></div>
+    <div class="channel-list" id="chGrid"></div>`;
+  const bar = $("#liveCatBar"), host = $("#chGrid");
+  const paint = () => {
+    const q = liveFilter.toLowerCase().trim();
+    const shown = groups.get(curLiveCat).filter(c => !q || (c.name + " " + c.cat + " " + String(channels.indexOf(c)+1).padStart(2,"0")).toLowerCase().includes(q));
+    bar.innerHTML = Array.from(groups, ([name,list]) => `<button type="button" class="m-chip ${name === curLiveCat ? "active" : ""}" data-lcat="${esc(name)}" aria-pressed="${name === curLiveCat}">${esc(name)} <small>${list.length}</small></button>`).join("");
+    bar.querySelectorAll("[data-lcat]").forEach(b => b.onclick = () => {
+      curLiveCat = b.dataset.lcat;
+      paint();
+      bar.querySelector(".active")?.scrollIntoView?.({block:"nearest",inline:"nearest"});
+    });
+    host.innerHTML = shown.map((c,i) => {
+      const fav = liveFavorite(c.url);
+      return `<div class="channel-item">
+        <button class="channel-tune" data-tune="${i}" type="button">
+          <span class="channel-no">${String(channels.indexOf(c)+1).padStart(2,"0")}</span>
+          <span class="channel-label"><b>${esc(c.name)}</b><small>${esc(c.cat || "自定义")}</small></span>
+          ${ico("play")}
+        </button>
+        <button class="channel-like" type="button" aria-pressed="${fav}" aria-label="${fav ? "取消收藏" : "收藏"}${esc(c.name)}" data-favorite="${i}">${ico(fav ? "heartFill" : "heart")}</button>
+      </div>`;
+    }).join("") || `<div class="empty">${q ? "没有匹配的频道，试试其他关键词" : curLiveCat === "收藏" ? "点频道右边的爱心，收藏常看的台" : "看过的频道会出现在这里"}</div>`;
+    host.querySelectorAll("[data-tune]").forEach(b => b.onclick = () => {
+      const idx = +b.dataset.tune, c = shown[idx];
+      play(c.name, c.url, shown.map(x => ({name:x.name,url:x.url})),idx,"",0,true);
+    });
+    host.querySelectorAll("[data-favorite]").forEach(b => b.onclick = () => {
+      toggleLiveFavorite(shown[+b.dataset.favorite].url);
+      groups.set("收藏",get("live_favs",[]).map(u => byUrl.get(u)).filter(Boolean));
+      paint();
+    });
+  };
+  $("#liveQuery").oninput = e => { liveFilter = e.target.value; paint(); };
+  paint();
   $("#addCh").onclick = async () => {
     if (!(await modal("添加频道 / 导入 M3U 订阅", `
       <div class="form" style="margin:0;border:none;padding:0">
@@ -4929,7 +5098,7 @@ async function openSmartImporterModal() {
       </div>
     </div>`;
 
-  const p = modal("⚡ 万能傻瓜式导源中心", html);
+  const p = modal("⚡ 导入资源", html);
   const okBtn = $("#modalOk");
   if (okBtn) okBtn.textContent = "智能识别并导入";
 
@@ -5058,7 +5227,7 @@ async function openVodSourceManagerModal() {
       saveVodSources(merged.list.map((s) => ({ ...s, enabled: true })));
       updateTopbar();
       renderRows();
-      toast("已恢复并合并内置 25 路精选源");
+      toast("已恢复并合并内置片源");
     });
   }, 0);
 
@@ -5121,7 +5290,7 @@ async function openMusicSourceManagerModal() {
 function buildBackupPayloadObj() {
   return {
     version: 3,
-    app: "NovaHub-v3.0.0",
+    app: "NovaHub-v3.2.0",
     time: Date.now(),
     data: Object.fromEntries([K.SOURCE, ...SYNC_KEYS].map((k) => [k, get(k, null)])),
   };
@@ -5141,7 +5310,7 @@ function renderWebdav(_fromBack = false) {
         <input id="davAuto" type="checkbox" style="width:auto" ${d.auto !== false ? "checked" : ""}>
         <span>收藏歌单或观看进度变动时自动静默备份至 WebDAV</span>
       </label>
-      <div class="hint">凭据仅保存在本机，APK 内通过原生通道直连无任何跨域限制。</div>
+      <div class="hint">仅支持 HTTPS，凭据保存在本机。${esc(get("dav_status", "尚无成功备份记录"))}</div>
     </div>
     <button class="btn primary block" id="davSave">保存连接配置</button>
     <div class="group">
@@ -5162,16 +5331,21 @@ function renderWebdav(_fromBack = false) {
       pwd: $("#davPwd").value,
       auto: !!$("#davAuto")?.checked,
     };
-    set(K.WEBDAV, cfg);
+    if (cfg.url) {
+      try { NovaLocal.buildWebDavFileUrl(cfg); }
+      catch (e) { toast(e.message); return null; }
+    }
+    if (!set(K.WEBDAV, cfg)) return null;
     return cfg;
   };
-  $("#davSave").onclick = () => { saveCfg(); toast("WebDAV 配置已保存"); };
+  $("#davSave").onclick = () => { if (saveCfg()) toast("WebDAV 配置已保存"); };
   $("#davExport").onclick = async () => {
     const c = saveCfg();
+    if (!c) return;
     if (!c.url) return toast("请先填写 WebDAV 服务器地址");
     toast("正在上传备份至 WebDAV…");
     try {
-      await NovaLocal.webdavPutBackup({ url: c.url, user: c.user, pass: c.pwd }, buildBackupPayloadObj());
+      await uploadBackup(c, false);
       toast("WebDAV 云端备份成功！");
     } catch (e) {
       toast("上传失败：" + e.message, 2800);
@@ -5179,11 +5353,12 @@ function renderWebdav(_fromBack = false) {
   };
   $("#davImport").onclick = async () => {
     const c = saveCfg();
+    if (!c) return;
     if (!c.url) return toast("请先填写 WebDAV 服务器地址");
     toast("正在从 WebDAV 拉取备份…");
     try {
       const obj = await NovaLocal.webdavGetBackup({ url: c.url, user: c.user, pass: c.pwd });
-      restore(obj);
+      if (!(await confirmRestore(obj))) return;
       toast("WebDAV 数据已成功合并恢复！");
     } catch (e) {
       toast("恢复失败：" + e.message, 2800);
@@ -5205,36 +5380,79 @@ function renderWebdav(_fromBack = false) {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      restore(JSON.parse(await f.text()));
+      if (!(await confirmRestore(JSON.parse(await f.text())))) return;
       toast("本地备份数据已恢复");
-    } catch {
-      toast("JSON 备份文件解析失败");
+    } catch (err) {
+      toast(err instanceof SyntaxError ? "JSON 备份文件解析失败" : err.message);
     }
     e.target.value = "";
   };
 }
 
+function backupData(obj) {
+  const d = obj?.data ?? obj;
+  if (!d || typeof d !== "object" || Array.isArray(d) || ![K.SOURCE, ...SYNC_KEYS, "music_fav"].some(k => d[k] != null))
+    throw new Error("请选择 NovaHub 备份文件");
+  for (const k of ["like","history","music_favs","music_fav","music_hist","channels","source","nh_music_sources_v3"]) {
+    if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => !x || typeof x !== "object" || Array.isArray(x))))
+      throw new Error("备份列表格式不正确");
+  }
+  for (const k of ["music_fav_groups","nh_shist_vod","nh_shist_music","live_favs"])
+    if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => typeof x !== "string"))) throw new Error("备份分组格式不正确");
+  for (const k of ["progress","history_deleted","skip_cfg","m_lrc_offsets","m_lrc_custom"])
+    if (d[k] != null && (typeof d[k] !== "object" || Array.isArray(d[k]))) throw new Error("备份进度格式不正确");
+  return d;
+}
+async function confirmRestore(obj) {
+  const d = backupData(obj);
+  const count = (d.music_favs || d.music_fav || []).length;
+  if (!await modal("合并备份", `备份中有 ${d.like?.length || 0} 部收藏、${count} 首歌和 ${d.history?.length || 0} 条历史。保留本机收藏和歌单，重复项只留一份。观看进度按记录合并，已删除的历史仍会删除。`)) return false;
+  restore(obj);
+  return true;
+}
 function restore(obj) {
-  const d = obj.data || obj;
-  if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("备份格式无效");
-  const merged = NovaHistory.merge(historyState(), d);
+  const d = backupData(obj);
+  const state = NovaHistory.merge(historyState(), d);
+  const next = Object.fromEntries(["history","progress","history_deleted","history_cleared_at"].map(k => [k,state[k]]));
+  const keys = {
+    like: NovaHistory.key, music_favs: songKey, music_hist: songKey,
+    nh_music_sources_v3: s => s.id || s.api,
+    channels: c => c.url, music_fav_groups: String, live_favs: String, nh_shist_music: String, nh_shist_vod: String
+  };
+  for (const [k, key] of Object.entries(keys)) {
+    const incoming = d[k] ?? (k === "music_favs" ? d.music_fav : null);
+    if (!incoming) continue;
+    const seen = new Set();
+    next[k] = [...get(k, []), ...incoming].filter(x => {
+      const id = key(x);
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }
+  if (next.channels) next.channels = mergeLiveChannels(next.channels);
+  for (const k of ["skip_cfg","m_lrc_offsets","m_lrc_custom"]) if (d[k]) next[k] = { ...d[k], ...get(k,{}) };
+  for (const k of ["m_br","vod_rate"]) if (d[k] != null && get(k,null) == null) next[k] = String(d[k]);
+  if (d.source?.length) next.source = NovaImporter.dedupeVodSources(getVodSources(),d.source).list;
+  const before = Object.keys(next).map(k => [k, localStorage.getItem(k), _mem[k], pendingStorage.has(k)]);
+  cancelBackup();
+  _isRestoring = true;
   try {
-    _isRestoring = true;
-    for (const k of SYNC_KEYS) {
-      if (d[k] !== undefined && d[k] !== null && !["history", "progress", "history_deleted", "history_cleared_at"].includes(k)) {
-        set(k, d[k]);
+    for (const [k,v] of Object.entries(next)) set(k, v);
+  } catch (error) {
+    for (const [k,raw,value,pending] of before.reverse()) {
+      if (value === undefined) delete _mem[k]; else _mem[k] = value;
+      if (pending) pendingStorage.add(k); else pendingStorage.delete(k);
+      if (raw !== localStorage.getItem(k)) {
+        if (raw === null) localStorage.removeItem(k); else localStorage.setItem(k,raw);
       }
     }
-    if (d.channels !== undefined && typeof mergeLiveChannels === "function") set("channels", mergeLiveChannels(d.channels));
-    applyHistoryState(merged);
-    if (d.music_fav && !d.music_favs) set("music_favs", d.music_fav);
-    if (Array.isArray(d.source) && d.source.length) {
-      const mSrc = NovaImporter.dedupeVodSources(getVodSources(), d.source);
-      saveVodSources(mSrc.list);
-    }
-  } finally {
-    _isRestoring = false;
-  }
+    throw error;
+  } finally { _isRestoring = false; }
+  if (next.channels) channels = next.channels;
+  if (next.source) { sources = next.source; clearVodClientCaches(); }
+  mBr = String(get("m_br", "999"));
+  NovaLocal.syncNativeWatchList(get(K.LIKE, []), getVodSources());
   updateTopbar();
 }
 
@@ -5268,11 +5486,11 @@ function renderMe() {
   $("#view").innerHTML = `
     <div class="importer-hero">
       <div class="importer-hero-head">
-        <div class="importer-hero-title">${ico("bolt")} 万能傻瓜式导源中心</div>
-        <span class="badge">纯本地 v3.0.0</span>
+        <div class="importer-hero-title">${ico("bolt")} 导入资源</div>
+        <span class="badge">纯本地 v3.2.0</span>
       </div>
       <div class="importer-hero-desc">
-        手机复制链接或选本地文件即可自动识别：<strong>TVBox 单多仓 / 苹果CMS片源 / M3U直播 / Meting音乐源 / 网易QQ歌单</strong>，自动去重测速置顶活源。
+        粘贴订阅链接或选择文件，可导入影视源、直播频道、音源和歌单。
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn primary" id="heroPasteImportBtn" style="flex:1.3">${ico("plus")} 粘贴链接 / 口令导入</button>
@@ -5280,7 +5498,7 @@ function renderMe() {
       </div>
       <div class="importer-quick-grid">
         <button class="btn ghost" id="heroSyncCuratedBtn">${ico("cloud")} 一键同步精选源</button>
-        <button class="btn ghost" id="heroProbeCleanBtn">${ico("bolt")} 全源测速去死源</button>
+        <button class="btn ghost" id="heroProbeCleanBtn">${ico("bolt")} 测速并排序</button>
       </div>
       <div class="importer-stat-bar">
         <span class="importer-stat-pill">活跃片源 ${activeVod.length} / ${allVod.length}</span>
@@ -5357,6 +5575,7 @@ function renderMe() {
 
     <div class="section-title">3. 手机缓存空间与云同步备份</div>
     <div class="group">
+      <button type="button" class="row offline-clear" id="clearOffline"><span class="r-ico">${ico("headphones")}</span><span class="r-main"><span class="r-title">管理离线歌曲</span><span class="r-sub" id="offlineCount">查看缓存</span></span></button>
       <div class="row" id="rowClearTempCache">
         <span class="r-ico">${ico("wave")}</span>
         <div class="r-main">
@@ -5402,7 +5621,7 @@ function renderMe() {
     </div>
 
     <div class="hint" style="text-align:center;padding:8px 0 18px">
-      NovaHub · 星隅 ${WEB_VERSION} 纯本地无后台旗舰版 · 影视放映 & 无损音乐双核驱动
+      NovaHub · 星隅 ${WEB_VERSION} · 本地视听
     </div>`;
 
   NovaLocal.NovaCache.stats().then((st) => {
@@ -5494,6 +5713,18 @@ function renderMe() {
     }
   });
 
+  const offlineBtn = $("#clearOffline");
+  if (offlineBtn && typeof caches !== "undefined") {
+    caches.open(MUSIC_OFFLINE_CACHE).then(cache => cache.keys()).then(keys => {
+      const label = offlineBtn.querySelector("#offlineCount");
+      if (label) label.textContent = `已缓存 ${keys.length} 首，点击清理`;
+    }).catch(() => {});
+    offlineBtn.onclick = async () => {
+      if (!await modal("清理离线歌曲", "将删除已缓存的音频，保留歌单和收藏。")) return;
+      try { await caches.delete(MUSIC_OFFLINE_CACHE); renderMe(); toast("离线歌曲已清理"); }
+      catch { toast("清理失败，请稍后重试"); }
+    };
+  } else if (offlineBtn) offlineBtn.hidden = true;
   $("#rowClearTempCache")?.addEventListener("click", async () => {
     await NovaLocal.NovaCache.clearTemp();
     _searchCache.clear();
@@ -5505,7 +5736,7 @@ function renderMe() {
 
   if ($("#checkApkUpdate") && window.NovaNative) {
     try {
-      const ver = window.NovaNative.getAppVersion ? window.NovaNative.getAppVersion() : "v3.0.0";
+      const ver = window.NovaNative.getAppVersion ? window.NovaNative.getAppVersion() : "v3.2.0";
       $("#apkVerSub").textContent = `当前客户端壳版本：${ver}（直连 GitHub Releases 检测更新）`;
     } catch {}
     $("#checkApkUpdate").onclick = () => {
@@ -5533,18 +5764,20 @@ function renderMe() {
   });
 
   $("#clearAll")?.addEventListener("click", async () => {
-    if (await modal("恢复出厂默认", "将清空自定义缓存并恢复为内置 25 路精选片源与初始歌单备份，确定继续？")) {
+    if (await modal("恢复出厂默认", "将清空本机收藏、历史、歌单、离线缓存和所有设置。建议先导出备份，确认清空吗？")) {
       await NovaLocal.NovaCache.clearTemp();
+      cancelBackup();
+      if (typeof caches !== "undefined") await caches.delete(MUSIC_OFFLINE_CACHE).catch(() => {});
       localStorage.clear();
       for (const k of Object.keys(_mem)) delete _mem[k];
-      if (typeof window.applyNovaV3SeedIfEmpty === "function") window.applyNovaV3SeedIfEmpty();
+      pendingStorage.clear();
       sources = BUILTIN_VOD_SOURCES.slice();
       set(K.SOURCE, sources);
       channels = DEFAULT_CHANNELS.slice();
       saveChannels();
       updateTopbar();
       renderMe();
-      toast("已恢复初始默认配置与初始歌单");
+      toast("已恢复默认设置");
     }
   });
 }
@@ -5757,7 +5990,8 @@ window.__nhOpenWatchTarget = (target) => {
   const srcId = parts[1] || "";
   const vodId = parts.slice(2).join(":");
   if (!vodId) return false;
-  const liked = get(K.LIKE, []).find((x) => String(x.id) === String(vodId));
+  const liked = get(K.LIKE, []).find(x => String(x.id) === vodId &&
+    (x.srcId === srcId || NovaLocal.resolveVodSource(x.srcId, getVodSources())?.id === srcId));
   if (appMode !== "vod") switchMode("vod", "home");
   openDetail(liked || { srcId, id: vodId, name: "追更剧集" });
   return true;

@@ -11,33 +11,19 @@ require(path.join(ROOT, "local_engine.js"));
 const Importer = globalThis.NovaImporter;
 const Local = globalThis.NovaLocal;
 
-test("1. 0164364 个人歌单与观看进度种子完整性与幂等注入", () => {
-  const store = new Map();
-  const sandbox = {
-    window: {},
-    localStorage: {
-      getItem: (k) => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: (k) => store.delete(k),
-    },
-  };
+test("1. 新安装不注入私人记录，升级保留本机资料和旧片源编号映射", () => {
+  const store = new Map([["music_favs", '[{"id":"test"}]']]);
+  const sandbox = {localStorage: {
+    getItem: k => store.get(k) || null, setItem: (k, value) => store.set(k, value)
+  }};
   sandbox.window = sandbox;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, "seed_data.js"), "utf8"), sandbox);
-
-  assert.ok(sandbox.__NH_V3_SEED__, "应导出 __NH_V3_SEED__");
-  assert.equal(sandbox.__NH_V3_SEED__.music_favs.length, 42, "应 100% 保留 0164364 的 42 首收藏歌曲");
-  assert.equal(sandbox.__NH_V3_SEED__.m_br, "999", "应保留 999 无损音质偏好");
-  assert.equal(sandbox.__NH_V3_SEED__.novel_shelf, undefined, "应彻底剔除废弃的小说字段");
-
-  // 首次空白环境自动注入
-  assert.equal(sandbox.applyNovaV3SeedIfEmpty(), true);
-  assert.equal(JSON.parse(store.get("music_favs")).length, 42);
-  assert.equal(store.get("nh_v3_seeded"), "1");
-
-  // 用户删改歌单后再次启动绝不覆盖用户修改
-  store.set("music_favs", JSON.stringify([{ id: "1", name: "自定义新歌" }]));
-  assert.equal(sandbox.applyNovaV3SeedIfEmpty(), false);
-  assert.equal(JSON.parse(store.get("music_favs")).length, 1);
+  const seed = fs.readFileSync(path.join(ROOT, "seed_data.js"), "utf8");
+  vm.runInNewContext(seed, sandbox);
+  assert.equal(sandbox.__NH_V3_SEED__, undefined);
+  assert.deepEqual([...store], [["music_favs", '[{"id":"test"}]']]);
+  store.clear();
+  vm.runInNewContext(seed, sandbox);
+  assert.equal(store.size, 0);
 
   // 旧版带 c: 前缀及 s_* 哈希源 ID 能无缝解析到内置源
   const builtinSources = JSON.parse(fs.readFileSync(path.join(ROOT, "sources.json"), "utf8"));
@@ -462,10 +448,10 @@ test("4.8 v3.1.0 豆瓣热榜、搜索实时联想、追剧更新红点与歌词
   }
 });
 
-test("5. 前端完整启动链路沙箱执行与三端静态包字节级一致性校验", () => {
+test("5. 前端控件、网速显示与三端静态资源一致性", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.1.0");
+  assert.equal(webVer.version, "v3.2.0");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));

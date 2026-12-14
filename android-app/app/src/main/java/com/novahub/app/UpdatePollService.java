@@ -90,7 +90,7 @@ public class UpdatePollService extends JobService {
         try {
             JSONArray arr = new JSONArray(watchListJson);
             JSONArray sanitized = new JSONArray();
-            int limit = Math.min(arr.length(), 25);
+            int limit = Math.min(arr.length(), 500);
             for (int i = 0; i < limit; i++) {
                 JSONObject item = arr.optJSONObject(i);
                 if (item == null) continue;
@@ -108,8 +108,11 @@ public class UpdatePollService extends JobService {
                 clean.put("remark", item.optString("remark", ""));
                 sanitized.put(clean);
             }
-            ctx.getSharedPreferences(PREF_WATCH, Context.MODE_PRIVATE)
-                    .edit().putString("items", sanitized.toString()).apply();
+            synchronized (POLL_LOCK) {
+                SharedPreferences sp = ctx.getSharedPreferences(PREF_WATCH, Context.MODE_PRIVATE);
+                sp.edit().putString("items", sanitized.toString())
+                        .putLong("watch_generation", sp.getLong("watch_generation", 0L) + 1L).apply();
+            }
         } catch (Exception ignored) {}
     }
 
@@ -203,14 +206,19 @@ public class UpdatePollService extends JobService {
 
     private static void checkWatchedEpisodes(Context ctx, SharedPreferences sp, Work work) {
         try {
+            long generation = sp.getLong("watch_generation", 0L);
             String raw = sp.getString("items", "[]");
             JSONArray items = new JSONArray(raw);
             if (items.length() == 0) return;
             boolean changed = false;
+            int start = Math.max(0, sp.getInt("watch_cursor", 0)) % items.length();
+            int next = start;
             int checkMax = Math.min(items.length(), 15);
             for (int i = 0; i < checkMax; i++) {
                 if (work.cancelled()) break;
-                JSONObject item = items.optJSONObject(i);
+                int index = (start + i) % items.length();
+                next = (index + 1) % items.length();
+                JSONObject item = items.optJSONObject(index);
                 if (item == null) continue;
                 String api = item.optString("api", "");
                 String vodId = item.optString("vodId", "");
@@ -228,6 +236,7 @@ public class UpdatePollService extends JobService {
                     if (vod == null) continue;
                     int newCount = NativeHttpPolicy.countEpisodes(vod.optString("vod_play_url", ""));
                     String newRemark = vod.optString("vod_remarks", "").trim();
+                    if (work.cancelled() || generation != sp.getLong("watch_generation", 0L)) return;
                     if (oldCount > 0 && newCount > oldCount) {
                         long hashId = Math.abs((long) (api + "#" + vodId).hashCode()) + 1000L;
                         String title = "《" + name + "》有新剧集更新";
@@ -235,9 +244,10 @@ public class UpdatePollService extends JobService {
                                 ? ("已更新至 " + newRemark + "（共 " + newCount + " 集），点击立即观看")
                                 : ("剧集已更新至第 " + newCount + " 集，点击立即观看");
                         String target = "vod:" + srcId + ":" + vodId;
-                        NotificationCenter.notifyDeduplicated(
+                        boolean delivered = NotificationCenter.notifyDeduplicated(
                                 ctx, hashId, newCount,
                                 "vod:" + hashId + ":" + newCount, title, body, target);
+                        if (!delivered) continue;
                     }
                     if (newCount > 0 && newCount != oldCount) {
                         item.put("count", newCount);
@@ -246,8 +256,11 @@ public class UpdatePollService extends JobService {
                     }
                 } catch (Exception ignoredItem) {}
             }
-            if (changed) {
-                sp.edit().putString("items", items.toString()).apply();
+            synchronized (POLL_LOCK) {
+                if (generation != sp.getLong("watch_generation", 0L)) return;
+                SharedPreferences.Editor edit = sp.edit().putInt("watch_cursor", next);
+                if (changed) edit.putString("items", items.toString());
+                edit.apply();
             }
         } catch (Exception ignored) {}
     }

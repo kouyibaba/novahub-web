@@ -205,8 +205,10 @@ def init_db():
                 (secrets.token_hex(32),),
             )
         adm = c.execute("SELECT value FROM site_config WHERE key='admin_pwd_hash'").fetchone()
-        if not adm:
-            init_pwd = os.environ.get("NOVAHUB_ADMIN_PWD", "NovaAdmin888")
+        # No bootstrap secret means no admin login. A later configured startup
+        # can initialize it; existing installations retain their chosen hash.
+        init_pwd = os.environ.get("NOVAHUB_ADMIN_PWD", "").strip()
+        if not adm and init_pwd:
             salt = secrets.token_hex(16)
             c.execute(
                 "INSERT INTO site_config(key, value) VALUES('admin_pwd_hash', ?)",

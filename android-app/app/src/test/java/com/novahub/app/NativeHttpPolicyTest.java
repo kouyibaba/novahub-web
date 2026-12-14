@@ -39,4 +39,12 @@ public class NativeHttpPolicyTest {
         assertEquals(0, NativeHttpPolicy.countEpisodes(""));
         assertEquals(0, NativeHttpPolicy.countEpisodes(null));
     }
+
+    @Test public void privateRedirectsStayOnTheSameHttpsOrigin() {
+        String source = "https://example.org/drive";
+        assertTrue(NativeHttpPolicy.allowRedirect(source, "https://example.org:443/drive/", true));
+        assertFalse(NativeHttpPolicy.allowRedirect(source, "https://other.example.org/drive", true));
+        assertFalse(NativeHttpPolicy.allowRedirect(source, "http://example.org/drive", true));
+        assertFalse(NativeHttpPolicy.allowRedirect(source, "https://example.org:8080/drive", true));
+    }
 }

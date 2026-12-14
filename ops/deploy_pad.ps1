@@ -52,7 +52,7 @@ if ($UpdateBackend) {
         $files = @(
             "server.py", "db.py", "catalog.py", "sync_state.py", "safe_http.py",
             "source_probe.py", "sources.json", "backup_db.py", "admin_cli.py",
-            "index.html", "admin.html", "tv.html", "app.js", "style.css",
+            "index.html", "admin.html", "tv.html", "app.js", "style.css", "seed_data.js", "source_importer.js", "local_engine.js", "web-version.json",
             "api_routing.js", "auth_session.js", "history_state.js", "vod_client.js",
             "manifest.json", "icon.svg"
         )

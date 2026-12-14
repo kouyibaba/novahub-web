@@ -1,7 +1,7 @@
 {
-  "version": "v3.1.0",
-  "build": 2026121106,
-  "notes": "v3.1.0 旗舰体验升级：新增豆瓣热门榜点片直搜、追剧更新红点提醒、视频默认倍速记忆、音乐私人漫游电台、歌词偏移微调与手动换词、歌单批量离线缓存与导出、顶栏实时搜索联想",
+  "version": "v3.2.0",
+  "build": 2026121401,
+  "notes": "新增点播和电视直播来源、收藏与续播，优化换线、触控、追剧和备份。",
   "files": [
     "index.html",
     "style.css",
@@ -13,5 +13,17 @@
     "history_state.js",
     "icon.svg",
     "manifest.json"
-  ]
+  ],
+  "sha256": {
+    "index.html": "098152e63ec98c301c9c7dc1ce7719c2b7f49db1eed77e8c8a7cb387e8b7f4d0",
+    "style.css": "0705e3caccc92151c3e1dfe8c9a1a794095e2d81a11dcea766193d4de480edd8",
+    "app.js": "b38a9952822b6d0d3ca733adcf3641454fc6c9c1b63b6ea42a9bc36d4949a83b",
+    "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
+    "seed_data.js": "523608d18f5f8cd2acc2b6b8247f406d47e84ef0f3e2a855e60ba36e6403ba96",
+    "source_importer.js": "e1e33569a1b7b9cb9e82f9de30d826e03c62ef8f6c8b49bf10f9761d1fe242e3",
+    "local_engine.js": "2200a9a6234befe1f71c773f16a20c03925086c6b6d0139c14e0c4ee002f9a0d",
+    "history_state.js": "27d4cce5ee6c2761cf5f10fbc0bb74ff66370a87c3d4b7f5e4f8bf7163d0333b",
+    "icon.svg": "2a619ae7ebaf66b90de9b387eaa9798b77ff9ffd6381f9d367deac34fdd17bd6",
+    "manifest.json": "48a67205a224b2d17a049d72cf8d86bbdf93f0a56845de455a822a68771efaeb"
+  }
 }
