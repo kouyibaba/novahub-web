@@ -454,7 +454,7 @@ function updateTopbar() {
   inp.placeholder = appMode === "music" ? "搜索无损歌曲、歌手或专辑" : "搜索剧名、电影或第几季";
 }
 
-function switchMode(mode, targetRoute) {
+function switchMode(mode, targetRoute, afterRender) {
   if (!["vod", "music"].includes(mode)) mode = "vod";
   if (typeof cancelActiveSearch === "function") cancelActiveSearch(true);
   if (appMode !== mode && $("#searchInput")) { $("#searchInput").value = ""; syncSearchClear(); }
@@ -463,7 +463,7 @@ function switchMode(mode, targetRoute) {
   updateTopbar();
   syncModeFab();
   const defRoute = mode === "music" ? "m_discover" : "home";
-  go(targetRoute || defRoute);
+  go(targetRoute || defRoute, afterRender);
 }
 
 const HOME_SWIPE_ORDER = ["vod", "music"];
@@ -529,8 +529,11 @@ function bindHomeSwipeNavigation() {
 }
 
 let _bootDone = false;
-function go(route) {
+let navigationId = 0;
+function go(route, afterRender) {
+  const id = ++navigationId;
   const applyRoute = () => {
+    if (id !== navigationId) return;
     if (typeof cancelActiveSearch === "function") cancelActiveSearch(true);
     currentRoute = route;
     document.body.dataset.route = route || "";
@@ -545,13 +548,15 @@ function go(route) {
     (routes[route] || renderHome)();
     updateMiniBar();
     window.scrollTo(0, 0);
+    afterRender?.();
   };
   if (_bootDone && typeof document.startViewTransition === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
     const t = document.startViewTransition(applyRoute);
-    t.finished.finally(() => {
+    t.finished.then(() => {
+      if (id !== navigationId || afterRender) return;
       const v = $("#view");
       if (v) { v.setAttribute("tabindex", "-1"); v.focus({ preventScroll: true }); }
-    });
+    }, () => {});
   } else {
     applyRoute();
   }
@@ -2763,20 +2768,34 @@ function renderPagedEpisodes(container, eps, activeIdx, onSelect, stateObj, show
 
 /* ============ 10. 纯本地多源影片详情与线路秒切 ============ */
 async function openDetail(v, _fromBack) {
+  if (!v || !v.id) return toast("该记录缺少影片 ID，请重新搜索");
+  // “继续观看”仅作用于这次点击，返回详情、收藏与追剧通知不应触发自动播放。
+  const resume = !!v._fromHistory && !_fromBack;
+  v = { ...v };
+  delete v._fromHistory;
   if (!_fromBack) pushView(() => openDetail(v, true));
   const mine = ++viewRequest;
-  if (!v || !v.id) return toast("该记录缺少影片 ID，请重新搜索");
   $("#view").innerHTML = backBar(v.name || "影片详情") + renderSearchLoadingHtml(v.name || "", "正在直连片源获取高清线路与分集…");
   try {
     const routesList = Array.isArray(v.routes) && v.routes.length ? v.routes : [{ srcId: v.srcId, id: v.id }];
+    const savedProgress = getProgress(NovaHistory.key(v)) || (resume && routesList
+      .map(rt => getProgress(NovaHistory.key(rt))).find(Boolean));
+    // 优先请求上次播放的源，避免主源先返回时抢先播放。保留原列表作为收藏与历史标识。
+    const preferred = savedProgress?.groupName && routesList.find(rt => {
+      const src = NovaLocal.resolveVodSource(rt.srcId, getVodSources());
+      return src && String(savedProgress.groupName).startsWith(src.name + " · ");
+    });
+    const attempts = preferred ? [preferred, ...routesList.filter(rt => rt !== preferred)] : routesList;
     let detail = null;
     let lastErr = null;
     let showMore;
     let playing = null;
-    for (const rt of routesList.slice(0, 4)) {
+    let selectedRoute;
+    for (const rt of attempts.slice(0, 4)) {
+      if (mine !== viewRequest) return;
       try {
         const candidate = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), routesList, more => {
-          if (mine !== viewRequest || !more.length || !showMore) return;
+          if (mine !== viewRequest || selectedRoute !== rt || !more.length || !showMore) return;
           detail.groups.push(...more);
           showMore();
           if (playing && P.managed === playing) {
@@ -2785,6 +2804,7 @@ async function openDetail(v, _fromBack) {
           }
         });
         if (rt !== routesList[0] && v.name && !NovaLocal.sameWork(v, candidate)) continue;
+        selectedRoute = rt;
         detail = candidate;
         if (detail && detail.groups && detail.groups.length) break;
       } catch (err) {
@@ -2799,8 +2819,7 @@ async function openDetail(v, _fromBack) {
     // Keep a single library identity even if another route served the detail.
     const identity = { srcId: v.srcId || detail.srcId, id: v.id || detail.id };
     const vodKey = NovaHistory.key(identity);
-    const saved = getProgress(vodKey) || (v._fromHistory && routesList
-      .map(rt => getProgress(NovaHistory.key(rt))).find(Boolean));
+    const saved = savedProgress || getProgress(vodKey);
     let activeGroupIdx = resolveSavedGroupIdx(detail.groups, saved);
     const getCurEps = () => detail.groups[activeGroupIdx]?.episodes || [];
     const likedList = get(K.LIKE, []);
@@ -2947,7 +2966,11 @@ async function openDetail(v, _fromBack) {
       set(K.LIKE, list);
       $("#btnLike").innerHTML = ico(isLiked ? "heartFill" : "heart") + (isLiked ? " 追剧收藏中" : " 收藏追更");
     };
-    if (v._fromHistory && getCurEps().length) $("#btnPlay0").click();
+    if (resume && getCurEps().length) {
+      const idx = resolveSavedEpisodeIdx(getCurEps(), saved, activeGroupIdx, detail.groups[activeGroupIdx]?.name);
+      if (saved && idx < 0) toast("暂时找不到上次观看的剧集，请选择线路或分集");
+      else $("#btnPlay0").click();
+    }
   } catch (e) {
     if (mine === viewRequest) {
       $("#view").innerHTML = backBar(v.name || "影片详情") + `<div class="empty">${esc(e.message || "加载失败")}<br><button class="btn ghost" id="detailSearchAgainBtn" style="margin-top:10px" type="button">全网重新搜索此片</button></div>`;
@@ -5992,8 +6015,9 @@ window.__nhOpenWatchTarget = (target) => {
   if (!vodId) return false;
   const liked = get(K.LIKE, []).find(x => String(x.id) === vodId &&
     (x.srcId === srcId || NovaLocal.resolveVodSource(x.srcId, getVodSources())?.id === srcId));
-  if (appMode !== "vod") switchMode("vod", "home");
-  openDetail(liked || { srcId, id: vodId, name: "追更剧集" });
+  const showTarget = () => openDetail(liked || { srcId, id: vodId, name: "追更剧集" });
+  if (appMode !== "vod") switchMode("vod", "home", showTarget);
+  else showTarget();
   return true;
 };
 

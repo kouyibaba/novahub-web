@@ -5,11 +5,12 @@ const vm = require('node:vm');
 const source = file => fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
 const noop = () => {};
 
-function fixture() {
+function fixture(initial = {}) {
   const values = new Map(), nodes = new Map(), timers = new Map(), handlers = new Map();
   let timerId = 0;
   const read = key => JSON.parse(values.get(key) ?? 'null');
   const write = (key, value) => values.set(key, JSON.stringify(value));
+  for (const [k,v] of Object.entries(initial)) write(k,v);
   function element(id) {
     if (nodes.has(id)) return nodes.get(id);
     const el = {
@@ -245,4 +246,69 @@ test("WebDAV refuses unencrypted URLs and aborts native requests", async () => {
   assert.ok(started);
   assert.equal(cancelled,started);
   assert.equal((await task).ok,false);
+});
+
+test("音乐页收到追剧通知，转场完成后仍停在正确详情", async () => {
+  const {ctx, run} = fixture();
+  let transition;
+  run("appMode='music';currentRoute='m_discover';_bootDone=true;routes.home=()=>{}");
+  ctx.document.startViewTransition = apply => {
+    transition = apply;
+    return {finished:Promise.resolve()};
+  };
+  ctx.openDetail = v => ctx.pushView(() => v);
+  assert.ok(ctx.__nhOpenWatchTarget('vod:a:1'));
+  transition?.();
+  assert.equal(run('currentRoute'), 'home');
+  assert.equal(run('viewStack.length'), 1);
+});
+
+test("续播首选上次的备用源，收藏和历史不保留自动播放指令", async () => {
+  const {ctx,run,read,write,element} = fixture();
+  const sources = [{id:'a',name:'主源'},{id:'b',name:'备用'}];
+  const routes = [{srcId:'a',id:'1'},{srcId:'b',id:'2'}];
+  write('progress', {'a:1': {idx:0,groupIdx:1,groupName:'备用 · 原画',epName:'第2集',time:72}});
+  ctx.getVodSources = () => sources;
+  ctx.NovaLocal.fetchVodDetail = async (src, id) => ({
+    srcId:src, id, name:'demo', desc:'sample',
+    groups:[{name:(src==='b'?'备用':'主源')+' · 原画',episodes:[{name:'第2集',url:src+'.mp4'}]}]
+  });
+  let played;
+  ctx.renderPagedEpisodes = noop;
+  ctx.play = (title,url,eps,idx,key,sec) => { played=[url,key,sec]; run("P.vodKey='a:1'"); };
+  await ctx.openDetail({srcId:'a',id:'1',name:'demo',routes,_fromHistory:true});
+  assert.deepEqual(played,['b.mp4','a:1',72]);
+  element('#btnLike').onclick();
+  assert.ok(!read('history')[0]._fromHistory);
+  assert.ok(!read('like')[0]._fromHistory);
+});
+
+test("更新后缺少原集时不自动改播第一集，也不覆盖旧进度", async () => {
+  const {ctx,write,read} = fixture();
+  write('progress', {'a:1':{idx:1,epName:'第2集',time:122}});
+  ctx.NovaLocal.fetchVodDetail = async () => ({srcId:'a',id:'1',name:'demo',desc:'sample',
+    groups:[{name:'A',episodes:[{name:'第1集',url:'first.mp4'}]}]});
+  ctx.renderPagedEpisodes = noop;
+  let plays = 0;
+  ctx.play = () => plays++;
+  await ctx.openDetail({srcId:'a',id:'1',name:'demo',_fromHistory:true});
+  assert.equal(plays, 0);
+  assert.equal(read('progress')['a:1'].time,122);
+});
+
+test("从旧版升级保留自定义源、停用状态和频道，重启不重复添加", () => {
+  const list = JSON.parse(source("sources.json"));
+  const custom = {id:'user',api:'https://fixture.invalid/api.php/provide/vod/',name:'自定义'};
+  const stored = {nh_v3_src_merged:true,source:[custom,{...list[0],enabled:false}],
+                  channels:[{name:'自定义台',url:'https://fixture.invalid/play.m3u8'}]};
+  const {read,run} = fixture(stored);
+  assert.equal(read('source').length,16);
+  assert.equal(read('source')[0].id,'user');
+  assert.equal(read('source')[1].enabled,false);
+  assert.equal(run('channels.length'),50);
+  assert.equal(read('channels').at(-1).name,'自定义台');
+  const reboot = fixture({source:read('source').slice(0,-1),nh_sources_320:true,
+                          channels:read('channels'),ch_ver:read('ch_ver')});
+  assert.equal(reboot.run('getVodSources().length'),15);
+  assert.equal(reboot.run('channels.length'),50);
 });

@@ -1,6 +1,6 @@
 {
   "version": "v3.2.0",
-  "build": 2026121401,
+  "build": 2026121402,
   "notes": "新增点播和电视直播来源、收藏与续播，优化换线、触控、追剧和备份。",
   "files": [
     "index.html",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "098152e63ec98c301c9c7dc1ce7719c2b7f49db1eed77e8c8a7cb387e8b7f4d0",
+    "index.html": "1287dc7395be4676e43fa79af13327205388574ae07a7f0428abdd1b77e5d68b",
     "style.css": "0705e3caccc92151c3e1dfe8c9a1a794095e2d81a11dcea766193d4de480edd8",
-    "app.js": "b38a9952822b6d0d3ca733adcf3641454fc6c9c1b63b6ea42a9bc36d4949a83b",
+    "app.js": "2ed568ee3e4c5e847dcb55749f8a9abe465451e85c6a532498497f4c294dc974",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "523608d18f5f8cd2acc2b6b8247f406d47e84ef0f3e2a855e60ba36e6403ba96",
     "source_importer.js": "e1e33569a1b7b9cb9e82f9de30d826e03c62ef8f6c8b49bf10f9761d1fe242e3",
