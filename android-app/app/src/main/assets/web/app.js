@@ -357,7 +357,19 @@ function goBack(fromPop = false) {
 
 let _appBackPending = false;
 let _appBackTimer;
+function dismissChartGenres() {
+  const sheet = $("#chartGenres");
+  if (!sheet?.open) return false;
+  if (sheet.close) sheet.close();
+  else { sheet.open = false; sheet.removeAttribute("open"); }
+  document.body.classList.remove("chart-picking");
+  const trigger = $("#chartGenre");
+  trigger?.setAttribute("aria-expanded","false");
+  trigger?.focus({preventScroll:true});
+  return true;
+}
 function requestAppBack() {
+  if (dismissChartGenres()) return true;
   if (_appBackPending) return true;
   const visible = (selector) => {
     const element = $(selector);
@@ -412,6 +424,7 @@ window.addEventListener("popstate", () => {
   _appBackPending = false;
   clearTimeout(_appBackTimer);
   if (_skipNextPop) { _skipNextPop = false; return; }
+  if (dismissChartGenres()) return;
   goBack(true);
 });
 const backBar = (title) => `<header class="back-bar"><button class="nav-back" type="button" aria-label="返回上一页" onclick="requestAppBack()">${ico("back")}</button><h1 class="back-bar-title">${esc(title)}</h1><span aria-hidden="true"></span></header>`;
@@ -674,6 +687,9 @@ function setSearchLoading(on) {
   }
 }
 function cancelActiveSearch(silent = false) {
+  dismissChartGenres();
+  doubanRequest?.abort();
+  doubanRequest = null;
   chartRequest?.abort();
   chartRequest = null;
   const hadActive = _searchLoading || !!_searchAbort;
@@ -2170,7 +2186,7 @@ const _homeState = {
   selectedTypeId: "",
   openDropdown: "",
   doubanTab: "movie_hot",
-  doubanCollapsed: false,
+  doubanCollapsed: get("nh_douban_collapsed", false) === true,
   likesUpdateMap: {},
   likesCheckedAt: 0,
   sourceCatsMap: new Map(),
@@ -2262,9 +2278,13 @@ function searchChartMovie(item) {
 
 let chartGenre = Number(get("nh_movie_genre", 11));
 let chartRequest = null;
+let doubanRequest = null;
 async function renderMovieCharts() {
   const mine = ++viewRequest;
   const genres = NovaLocal.MOVIE_GENRES;
+  const genreButtons = cls => genres.map(([id, name]) =>
+    `<button type="button" class="${cls}" data-genre="${id}" aria-pressed="${id === chartGenre}">${esc(name)}</button>`
+  ).join("");
   if (!genres.some(([id]) => id === chartGenre)) chartGenre = 11;
   $("#view").innerHTML = `
     <section class="movie-charts">
@@ -2272,21 +2292,28 @@ async function renderMovieCharts() {
         <button type="button" class="btn ghost" id="refreshChart">刷新</button>
       </header>
       <div class="chart-pick">
-        <div id="chartTabs" class="m-chips" role="group" aria-label="常用电影类型">
-          ${genres.slice(0, 6).map(([id,name]) => `<button type="button" class="m-chip" data-genre="${id}">${esc(name)}</button>`).join("")}
-        </div>
-        <label class="chart-all">全部类型 ${ico("chevronDown")}
-          <select id="chartGenre" aria-label="全部电影类型">
-            ${genres.map(([id,name]) => `<option value="${id}">${esc(name)}</option>`).join("")}
-          </select>
-        </label>
+        <div id="chartTabs" class="m-chips" role="group" aria-label="电影分类">${genreButtons("m-chip")}</div>
+        <button type="button" class="chart-all" id="chartGenre" aria-haspopup="dialog" aria-expanded="false" aria-controls="chartGenres">
+          全部分类 ${ico("chevronDown")}
+        </button>
       </div>
+      <dialog id="chartGenres" class="genre-sheet" aria-labelledby="genreTitle">
+        <div class="genre-panel">
+          <header class="genre-heading" id="genreHeading">
+            <h2 id="genreTitle">电影分类</h2>
+            <button type="button" id="genreClose" aria-label="关闭分类">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+          </header>
+          <div class="genre-grid">${genreButtons("genre-choice")}</div>
+        </div>
+      </dialog>
       <div class="chart-caption"><strong id="chartName"></strong><span id="chartTime" role="status"></span></div>
       <div class="chart-info">豆瓣高分区最多取 100 部，按评分排序，同分看评价人数</div>
       <ol class="chart-list" id="chartList"></ol>
     </section>`;
   const list = $("#chartList"), pick = $("#chartGenre"), status = $("#chartTime");
-  const refresh = $("#refreshChart");
+  const refresh = $("#refreshChart"), sheet = $("#chartGenres");
   const load = async (id, forceRefresh = false) => {
     const genre = genres.find(([code]) => code === id);
     if (!genre) return;
@@ -2295,13 +2322,17 @@ async function renderMovieCharts() {
     const active = () => mine === viewRequest && !ac.signal.aborted && chartRequest === ac;
     chartGenre = id;
     set("nh_movie_genre", id);
-    pick.value = String(id);
+    sheet.querySelectorAll("[data-genre]").forEach(btn =>
+      btn.setAttribute("aria-pressed",String(Number(btn.dataset.genre) === id)));
     $("#chartName").textContent = genre[1] + "榜";
     $("#chartTabs").querySelectorAll("[data-genre]").forEach(btn => {
       const on = Number(btn.dataset.genre) === id;
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-pressed",String(on));
-      if (on) btn.scrollIntoView?.({block:"nearest", inline:"nearest"});
+      if (on) {
+        const strip = $("#chartTabs");
+        strip.scrollLeft = btn.offsetLeft - (strip.clientWidth - btn.offsetWidth) / 2;
+      }
     });
     refresh.disabled = true;
     status.textContent = forceRefresh ? "正在刷新…" : "正在获取榜单…";
@@ -2339,7 +2370,38 @@ async function renderMovieCharts() {
   $("#chartTabs").querySelectorAll("[data-genre]").forEach(btn => {
     btn.onclick = () => load(Number(btn.dataset.genre));
   });
-  pick.onchange = () => load(Number(pick.value));
+  pick.onclick = () => {
+    if (sheet.open) return;
+    if (sheet.showModal) sheet.showModal();
+    else { sheet.open = true; sheet.setAttribute("open",""); }
+    document.body.classList.add("chart-picking");
+    pick.setAttribute("aria-expanded","true");
+    const current = sheet.querySelector('[data-genre][aria-pressed="true"]');
+    current?.focus({ preventScroll:true });
+    current?.scrollIntoView?.({ block:"nearest" });
+  };
+  sheet.onclick = e => {
+    if (e.target === sheet) return dismissChartGenres();
+    const btn = e.target.closest("[data-genre]");
+    if (!btn) return;
+    const id = Number(btn.dataset.genre);
+    dismissChartGenres();
+    if (id !== chartGenre) return load(id);
+  };
+  sheet.oncancel = e => { e.preventDefault(); dismissChartGenres(); };
+  $("#genreClose").onclick = dismissChartGenres;
+  const heading = $("#genreHeading");
+  let downY = null;
+  heading.onpointerdown = e => {
+    if (!e.isPrimary || e.target.closest("button")) return;
+    downY = e.clientY;
+    heading.setPointerCapture?.(e.pointerId);
+  };
+  heading.onpointerup = e => {
+    if (downY !== null && e.clientY - downY > 48) dismissChartGenres();
+    downY = null;
+  };
+  heading.onpointercancel = () => { downY = null; };
   refresh.onclick = () => load(chartGenre, true);
   await load(chartGenre);
 }
@@ -2358,9 +2420,9 @@ function renderHome() {
     ${likes.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("heart")} 我的追剧收藏</span><span id="likeUpdateHint" class="hint" style="margin:0;font-size:11.5px"></span></div><div class="grid" id="likeGrid"></div>` : ""}
     <div class="section-title" style="justify-content:space-between">
       <span>${ico("bolt")} 豆瓣热门</span>
-      <button class="btn ghost" id="toggleDoubanBtn" type="button" style="padding:3px 9px;font-size:11.5px">${_homeState.doubanCollapsed ? "展开" : "收起"}</button>
+      <button class="db-toggle" id="toggleDoubanBtn" type="button" aria-controls="doubanWrap" aria-expanded="${!_homeState.doubanCollapsed}"></button>
     </div>
-    <div id="doubanWrap" class="${_homeState.doubanCollapsed ? "hidden" : ""}">
+    <div id="doubanWrap" ${_homeState.doubanCollapsed ? "hidden" : ""}>
       <div class="m-chips" id="doubanTabs">
         ${(NovaLocal.DOUBAN_HOT_TABS || []).map((t) => `<button class="m-chip ${_homeState.doubanTab === t.id ? "active" : ""}" data-dbtab="${t.id}" type="button">${esc(t.name)}</button>`).join("")}
       </div>
@@ -2456,20 +2518,28 @@ function renderHome() {
     }
   }
 
-  let hotRequest = 0;
+  const toggle = $("#toggleDoubanBtn"), wrap = $("#doubanWrap"), grid = $("#doubanGrid");
+  let renderedTab = "";
+  const syncDouban = () => {
+    wrap.hidden = _homeState.doubanCollapsed;
+    toggle.setAttribute("aria-expanded", String(!wrap.hidden));
+    toggle.innerHTML = (wrap.hidden ? "展开" : "收起") + ico("chevronDown");
+  };
   const loadDoubanHot = async () => {
-    const request = ++hotRequest;
-    const grid = $("#doubanGrid");
-    if (!grid || _homeState.doubanCollapsed) return;
+    if (wrap.hidden || renderedTab === _homeState.doubanTab) return;
+    doubanRequest?.abort();
+    const request = doubanRequest = new AbortController();
+    const active = () => mine === viewRequest && doubanRequest === request && !wrap.hidden && !request.signal.aborted;
+    renderedTab = "";
     grid.innerHTML = `<div class="hint" style="padding:8px 2px">正在加载豆瓣高分热榜…</div>`;
     try {
-      const items = await NovaLocal.fetchDoubanHotList(_homeState.doubanTab, { limit: 18 });
-      if (mine !== viewRequest || request !== hotRequest || !$("#doubanGrid")) return;
+      const items = await NovaLocal.fetchDoubanHotList(_homeState.doubanTab, { limit: 18, signal:request.signal });
+      if (!active()) return;
       if (!items.length) {
-        $("#doubanGrid").innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜暂未返回数据，可直接在下方浏览片源片库</div>`;
+        grid.innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜暂未返回数据，可直接在下方浏览片源片库</div>`;
         return;
       }
-      $("#doubanGrid").innerHTML = items.map((it, idx) => `
+      grid.innerHTML = items.map((it, idx) => `
         <button class="db-card" data-dbi="${idx}" type="button" title="${esc(it.name)}">
           <div class="db-poster-wrap">
             ${dbPoster(it)}
@@ -2484,18 +2554,22 @@ function renderHome() {
           searchChartMovie(items[Number(btn.dataset.dbi)]);
         };
       });
+      renderedTab = _homeState.doubanTab;
     } catch {
-      if (mine === viewRequest && request === hotRequest && $("#doubanGrid")) {
-        $("#doubanGrid").innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜连接较慢，可直接浏览下方片源片库</div>`;
-      }
+      if (active()) grid.innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜连接较慢，可直接浏览下方片源片库</div>`;
+    } finally {
+      if (doubanRequest === request) doubanRequest = null;
     }
   };
-  $("#toggleDoubanBtn")?.addEventListener("click", () => {
+  syncDouban();
+  toggle.onclick = () => {
     _homeState.doubanCollapsed = !_homeState.doubanCollapsed;
-    $("#doubanWrap")?.classList.toggle("hidden", _homeState.doubanCollapsed);
-    $("#toggleDoubanBtn").textContent = _homeState.doubanCollapsed ? "展开" : "收起";
-    if (!_homeState.doubanCollapsed) loadDoubanHot();
-  });
+    syncDouban();
+    set("nh_douban_collapsed", wrap.hidden);
+    if (!wrap.hidden) return loadDoubanHot();
+    doubanRequest?.abort();
+    doubanRequest = null;
+  };
   $("#doubanTabs")?.querySelectorAll(".m-chip[data-dbtab]").forEach((b) => {
     b.onclick = () => {
       if (b.dataset.dbtab === _homeState.doubanTab) return;
@@ -5922,7 +5996,8 @@ function renderMe() {
     try {
       const wInfo = JSON.parse(window.NovaNative.getWebAssetVersion() || "{}");
       if (wInfo.version && $("#webAssetVerSub")) {
-        $("#webAssetVerSub").textContent = `当前界面版本：${wInfo.version} (${wInfo.source === "hotfix" ? "已应用云端热更包" : "APK内置离线秒开包"})`;
+        const build = wInfo.build ? " · " + wInfo.build : "";
+        $("#webAssetVerSub").textContent = `${wInfo.version}${build} · ${wInfo.source === "hotfix" ? "已应用热更新" : "安装包内置界面"}`;
       }
     } catch {}
   }
@@ -5945,6 +6020,8 @@ function renderMe() {
       localStorage.clear();
       for (const k of Object.keys(_mem)) delete _mem[k];
       pendingStorage.clear();
+      _homeState.doubanCollapsed = false;
+      chartGenre = 11;
       sources = BUILTIN_VOD_SOURCES.slice();
       set(K.SOURCE, sources);
       channels = DEFAULT_CHANNELS.slice();

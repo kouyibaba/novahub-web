@@ -1801,6 +1801,7 @@
         "Referer": "https://movie.douban.com/",
       },
       timeoutMs: 6500,
+      signal: opts.signal,
     });
     const list = (data && Array.isArray(data.subjects)) ? data.subjects : [];
     const out = list
