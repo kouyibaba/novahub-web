@@ -429,6 +429,7 @@
       id,
       srcId: src.id,
       srcName: src.name,
+      doubanId: String(vod.vod_douban_id || "").trim(),
       name,
       pic,
       remark,
@@ -450,7 +451,9 @@
       if (!item) continue;
       const title = normalizeVodTitleKey(item.name);
       if (!title) continue;
-      const key = [title, item.year || "", item.section || classifyVodSection(item.typeName, item.name)].join("|");
+      let key = [title, item.year || "", item.section || classifyVodSection(item.typeName, item.name)].join("|");
+      const known = map.get(key);
+      if (+known?.doubanId > 0 && +item.doubanId > 0 && item.doubanId !== known.doubanId) key += "|" + item.doubanId;
       if (!map.has(key)) {
         const clone = {
           ...item,
@@ -523,18 +526,60 @@
     return filtered;
   }
 
-  /** 挑选启用且通过成人过滤策略的优选片源（按测速延迟升序） */
+  // 最近的播放表现权重较高，两周后恢复中性。
+  function routeHealth(id, records, now = Date.now()) {
+    const entry = records?.["src:" + id];
+    if (!entry || !Number.isFinite(entry.cost)) return 0;
+    const age = Math.max(0, now - entry.at);
+    return age < 14 * 86400000 ? (entry.cost - 4000) * Math.exp(-age / (4 * 86400000)) : 0;
+  }
+
+  // Keep only bounded, device-local timing data. URLs and film names are never stored.
+  function nextRouteStats(records, id, event, elapsed, at = Date.now()) {
+    const key = "src:" + id;
+    const old = records[key];
+    const cost = event === "start" ? Math.max(200,Math.min(12000,elapsed)) : event === "stall" ? 15000 : 23000;
+    const entry = {at, cost:Math.round((4000 + routeHealth(id,records,at)) * .55 + cost * .45),
+      starts:(old?.starts || 0) + (event === "start" ? 1 : 0),
+      errors:(old?.errors || 0) + (event === "error" ? 1 : 0),
+      stalls:(old?.stalls || 0) + (event === "stall" ? 1 : 0)};
+    return Object.fromEntries([[key,entry], ...Object.entries(records)
+      .filter(([k,v]) => k !== key && v?.at > at - 14 * 86400000)
+      .sort((a,b) => b[1].at-a[1].at).slice(0,79)]);
+  }
+
+  function matchChartMovie(target, cards, allowConsensus = false) {
+    if (!target?.name || target.type !== "movie") return null;
+    const title = s => String(s || "").trim().toLowerCase()
+      .replace(/[（(【](?:原声|國語|国语|粤语|粵語|普通话|英语|日语|国配)版?[）)】]$/, "")
+      .replace(/[\s·•:：\-—_《》]/g,"");
+    const candidates = cards.filter(c => c && title(c.name) === title(target.name)
+      && !["tv","variety","short"].includes(c.section || classifyVodSection(c.typeName,c.name))
+      && !/预告|花絮|解说|片段|trailer|更新至|全\d+集/i.test([c.name,c.typeName,c.remark].join(" "))
+      && !(target.year && c.year && String(c.year) !== String(target.year))
+      && !(target.id && +c.doubanId > 0 && String(c.doubanId) !== String(target.id)));
+    const exact = candidates.find(c => +c.doubanId > 0 && String(c.doubanId) === String(target.id));
+    if (exact) return exact;
+    if (target.year) return candidates.find(c => String(c.year) === String(target.year)) || null;
+    if (!allowConsensus || new Set(candidates.map(c => c.year).filter(Boolean)).size !== 1) return null;
+    return candidates.find(c => c.year && new Set(c.routes?.map(r=>r.srcId)).size >= 2) || null;
+  }
+
   function selectActiveVodSources(allSources, allowAdult) {
     const list = (Array.isArray(allSources) ? allSources : []).filter((s) => {
       if (!s || s.enabled === false || !s.api) return false;
       if (!allowAdult && Importer.isAdultSource(s)) return false;
       return true;
     });
+    let stats = {};
+    try { stats = JSON.parse(root.localStorage?.getItem("vod_route_stats") || "{}"); } catch {}
+    const now = Date.now();
     list.sort((a, b) => {
       const aAlive = a.alive === true ? 0 : (a.alive === false ? 2 : 1);
       const bAlive = b.alive === true ? 0 : (b.alive === false ? 2 : 1);
       if (aAlive !== bAlive) return aAlive - bAlive;
-      return (a.latency || 5000) - (b.latency || 5000);
+      return routeHealth(a.id,stats,now) - routeHealth(b.id,stats,now)
+        || (a.latency || 5000) - (b.latency || 5000);
     });
     return list;
   }
@@ -885,6 +930,7 @@
    */
   function sameWork(a, b) {
     if (!a?.name || !b?.name || normalizeVodTitleKey(a.name) !== normalizeVodTitleKey(b.name)) return false;
+    if (+a.doubanId > 0 && +b.doubanId > 0 && String(a.doubanId) !== String(b.doubanId)) return false;
     if (a.year && b.year && String(a.year) !== String(b.year)) return false;
     return !a.typeName || !b.typeName || classifyVodSection(a.typeName, a.name) === classifyVodSection(b.typeName, b.name);
   }
@@ -897,7 +943,7 @@
       const sep = sObj.api.includes("?") ? "&" : "?";
       const data = await fetchJson(`${sObj.api}${sep}ac=detail&ids=${encodeURIComponent(vId)}`, { timeoutMs: 6500 });
       const vod = data && Array.isArray(data.list) ? data.list[0] : null;
-      if (!vod) return null;
+      if (!vod || (vod.vod_id && String(vod.vod_id) !== String(vId))) return null;
       const groups = parseVodPlayGroups(vod.vod_play_from, vod.vod_play_url);
       return { vod, groups, src: sObj };
     };
@@ -959,6 +1005,7 @@
       id: String(vod.vod_id || vodId),
       srcId: primarySrc.id,
       srcName: primarySrc.name,
+      doubanId: String(vod.vod_douban_id || "").trim(),
       api: primarySrc.api,
       name: String(vod.vod_name || "").trim(),
       pic: String(vod.vod_pic || "").trim(),
@@ -1813,6 +1860,7 @@
           name: title,
           rate: String(it.rate || "").trim(),
           pic: doubanPoster(it.cover || it.cover_url),
+          year: String(it.year || it.release_date || "").match(/^\d{4}/)?.[0] || "",
           isNew: !!it.is_new,
           tag: tab.name,
           type: tab.type,
@@ -1970,10 +2018,12 @@
         try {
           const sep = src.api.includes("?") ? "&" : "?";
           const data = await fetchJson(`${src.api}${sep}ac=detail&ids=${encodeURIComponent(item.id)}`, {
-            timeoutMs: opts.timeoutMs || 5500,
+            timeoutMs: opts.timeoutMs || 5500, signal: opts.signal,
           });
           const raw = data && Array.isArray(data.list) && data.list[0] ? data.list[0] : null;
           if (!raw) return;
+          if (raw.vod_id && String(raw.vod_id) !== String(item.id)) return;
+          opts.onChecked?.(vodKey);
           const groups = parseVodPlayGroups(raw.vod_play_from, raw.vod_play_url);
           const latestCount = groups.reduce((mx, g) => Math.max(mx, g.episodes.length), 0);
           const latestRemark = String(raw.vod_remarks || "").trim();
@@ -2015,6 +2065,7 @@
     mergeVodCards,
     parseVodPlayGroups,
     selectActiveVodSources,
+    matchChartMovie, routeHealth, nextRouteStats,
     fetchVodSourceCategories,
     pickCandidateTypeIdsForSection,
     fetchVodHomeFeed,

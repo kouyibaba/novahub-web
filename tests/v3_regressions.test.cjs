@@ -505,3 +505,225 @@ test("请求未返回时收起豆瓣，慢响应不会撑开首页或覆盖新�
   assert.match(element("#doubanGrid").innerHTML,/新榜单/);
   assert.doesNotMatch(element("#doubanGrid").innerHTML,/旧榜单/);
 });
+
+test("豆瓣直达排除同名不同年、编号冲突、预告与剧集，缺年份时要求多源一致", () => {
+  const {ctx} = fixture();
+  const match = ctx.NovaLocal.matchChartMovie;
+  const target = {name:"风", type:"movie", year:"2020", id:"999"};
+  const film = {name:"风",year:"2020",section:"movie",srcId:"a",id:"1"};
+  assert.equal(match(target,[film]),film);
+  for (const change of [{year:"2014"},{doubanId:"77"},{remark:"预告片"},{section:"tv"},{name:"风2"}])
+    assert.equal(match(target,[{...film,...change}],true),null);
+  const noYear = {...target,year:""};
+  const many = {...film,routes:[{srcId:"a"},{srcId:"b"}]};
+  assert.equal(match(noYear,[film],true),null);
+  assert.equal(match(noYear,[many]),null);
+  assert.equal(match(noYear,[many],true),many);
+  assert.equal(match(noYear,[many,{...film,year:"1999"}],true),null);
+  assert.equal(match(noYear,[{...film,doubanId:"999"}]).id,"1");
+  assert.equal(match({...target,type:"tv"},[film]),null);
+});
+
+test("榜单匹配只起播一次，返回和临时离开不自动打开，错误详情不播放", async () => {
+  const {ctx,run,read} = fixture();
+  const film = {name:"风",year:"2020",type:"movie",id:"12345"};
+  const hit = {name:"风",year:"2020",id:"9",srcId:"a",doubanId:"12345",typeName:"剧情片"};
+  const detail = {...hit,desc:"简介",groups:[{name:"线路",episodes:[{name:"正片",url:"ok.mp4"}]}]};
+  let plays = 0, calls = 0;
+  ctx.play = () => { plays++; run("P.vodKey='a:9'"); };
+  ctx.renderPagedEpisodes = ctx.renderSearchResults = noop;
+  ctx.NovaLocal.searchVodMulti = async (q,opts) => {
+    opts.onPartial([hit]);
+    assert.ok(opts.signal.aborted);
+    return [hit];
+  };
+  ctx.NovaLocal.fetchVodDetail = async () => {calls++;return detail;};
+  await ctx.searchChartMovie(film);
+  assert.equal(plays,1);
+  assert.equal(calls,1);
+  assert.equal(read("history")[0].doubanId,film.id);
+  assert.ok(!read("history")[0]._quickTarget);
+  await run("viewStack[viewStack.length - 1]()");
+  assert.equal(plays,1);
+  for (const change of [{year:"2004"},{episodeCount:5},{doubanId:"555"},{groups:[{episodes:[{name:"预告片"}]}]}]) {
+    ctx.NovaLocal.fetchVodDetail = async () => ({...detail,...change});
+    await ctx.openDetail({...hit,_quickTarget:film});
+    assert.equal(plays,1);
+  }
+  let release;
+  ctx.NovaLocal.searchVodMulti = () => new Promise(resolve => {release=resolve;});
+  ctx.openDetail = () => assert.fail("不能在其他页面打开");
+  const pending = ctx.searchChartMovie(film);
+  ctx.cancelActiveSearch(true);
+  release([hit]);
+  await pending;
+  assert.equal(plays,1);
+});
+
+test("线路记录限量、自动过期，优先续播再考虑本机表现", () => {
+  const {ctx,write,run,read} = fixture();
+  const {nextRouteStats,routeHealth} = ctx.NovaLocal;
+  let stats = {};
+  for (let i = 0; i < 100; i++) stats = nextRouteStats(stats, "test"+i, "start", 500);
+  stats = nextRouteStats(stats,"a","error");
+  stats = nextRouteStats(stats,"b","start",370);
+  assert.equal(Object.keys(stats).length,80);
+  assert.equal(routeHealth("a",stats,Date.now()+15*86400000),0);
+  write("vod_route_stats",stats);
+  const r = [{srcId:"a"},{srcId:"b"},{srcId:"c"}];
+  assert.deepEqual(ctx.rankRoutes(r).map(x=>x.srcId),["b","c","a"]);
+  assert.equal(ctx.rankRoutes(r, r[0])[0],r[0]);
+  run("P.mountToken=5; P.sample={token:5,id:'c',at:Date.now()-300};recordRoute(4,'error');recordRoute(5,'start');recordRoute(5,'start')");
+  assert.equal(read("vod_route_stats")["src:c"].starts,1);
+  assert.equal(read("vod_route_stats")["src:c"].errors,0);
+});
+
+test("连续缓冲才切到同集同语言，暂停、恢复、后台和关闭自动换线均不切换", () => {
+  const {ctx,run,element,write,timers} = fixture();
+  let played;
+  ctx.mountSource = (url,at) => {played=[url,at];};
+  ctx.renderEpisodes = ctx.toast = noop;
+  const v = element("#video");
+  Object.assign(v,{currentTime:58,readyState:2,paused:false});
+  run(`P.mountToken=3;P._net.visible=true;P.eps=[{name:"第02集",url:"orig"}];P.idx=0;
+    P.managed={attempts:0, activeGroupIdx:0, allGroups:[{name:"国语"}],tried:new Set(),backupGroups:[
+      {name:"粤语",episodes:[{name:"第2集",url:"wrong-lang"}]},
+      {name:"国语",episodes:[{name:"第3集",url:"wrong-ep"}]},
+      {name:"国语",episodes:[{name:"第2集",url:"orig"}]},
+      {name:"国语",episodes:[{name:"第2集",url:"correct"}]}
+    ]}`);
+  const wait = () => {
+    ctx.watchBuffering(v);
+    const id = run("P._net.autoSwitch");
+    const timer = timers.get(id);
+    assert.equal(timer.ms,12000);
+    return timer.fn;
+  };
+  const pause=wait(); v.paused=true; pause(); v.paused=false;
+  const resume=wait(); v.currentTime+=3; resume();
+  const background=wait(); ctx.document.hidden=true; background(); ctx.document.hidden=false;
+  write("vod_auto_stall",false); wait()();
+  assert.equal(played,undefined);
+  write("vod_auto_stall",true); wait()();
+  assert.deepEqual(played,["correct",61]);
+});
+
+test("想看迁移到真实片源，保留片单，已看不在今晚推荐，恢复备份保留本机标记", () => {
+  const {ctx,read,write} = fixture();
+  const film = {type:"movie",srcId:"douban",id:"456",doubanId:"456",name:"风",year:"2020",rate:"9.2"};
+  ctx.writeShelf(film,{status:"want",lists:["周末"]});
+  assert.equal(ctx.shelfRows("want").length,1);
+  const real = {...film,id:"abc",srcId:"other"};
+  ctx.updateShelfPlayback(real,false);
+  assert.equal(read("vod_library").length,1);
+  assert.equal(ctx.shelfRows("watching")[0].id,"abc");
+  assert.equal(ctx.shelfRows("want").length,0);
+  ctx.updateShelfPlayback(real,true);
+  write("history",[real,{name:"海",srcId:"a",id:"1",year:"2005"}]);
+  assert.equal(ctx.shelfRows("watching").length,1);
+  assert.equal(ctx.shelfRows("list:周末").length,1);
+  assert.equal(ctx.shelfRows("watched").length,1);
+  const items=[film,{name:"海",year:"2015",rate:"9"},{name:"海",year:"2005",rate:"9"},{name:"春",rate:"7.9"}];
+  assert.deepEqual(ctx.tonightPool(items,8),[items[1]]);
+  const stored = read("vod_library")[0];
+  ctx.restore({data:{vod_library:[{...stored,status:"want",lists:["云端"]}]}});
+  assert.deepEqual(read("vod_library")[0].lists,["周末","云端"]);
+  assert.equal(read("vod_library")[0].status,"watched");
+  assert.throws(()=>ctx.backupData({vod_library:[{...stored,days:[8]}]}),/影视库/);
+});
+
+test("追剧排期跨月跨年，检查超过十二条收藏并忽略离开后的响应", async () => {
+  const likes = Array.from({length:14}, (_,i)=>({srcId:"src",id:String(i+1),name:"剧集"+i,episodeCount:1}));
+  const {ctx,read,element,write} = fixture();
+  write("like",likes);
+  const week = ctx.nextWeek(new Date(2026,11,31));
+  assert.equal(week[1].date,1);
+  assert.equal(week[2].day,6);
+  ctx.writeShelf(likes[0],{days:[new Date().getDay()]});
+  const batches=[];
+  const update = {hasNew:true,latestCount:2,delta:1,latestRemark:"更新至2集"};
+  ctx.NovaLocal.checkVodLikesUpdate = async (batch,src,opts) => {
+    batches.push(batch.length);
+    const k = ctx.NovaHistory.key(batch[0]);
+    opts.onChecked(k);
+    return {[k]:update};
+  };
+  ctx.openCalendar();
+  assert.match(element("#plannedShows").innerHTML,/剧集0/);
+  await element("#scanLikes").onclick();
+  assert.deepEqual(batches,[12,2]);
+  assert.match(element("#scanStatus").textContent,/12 部暂时无法确认/);
+  assert.match(element("#newEpisodes").innerHTML,/更新至2集/);
+  assert.ok(read("vod_updates")["src:1"].foundAt);
+  ctx.clearVodUpdate("src:1");
+  write("like",likes.map(x=>({...x,episodeCount:2})));
+  ctx.rememberVodUpdates({"src:1":update},likes);
+  assert.equal(read("vod_updates")["src:1"],undefined);
+  let release,signal;
+  ctx.NovaLocal.checkVodLikesUpdate = (batch,src,opts) => new Promise(resolve=>{release=resolve;signal=opts.signal;});
+  const pending=element("#scanLikes").onclick();
+  ctx.cancelActiveSearch(true);
+  assert.ok(signal.aborted);
+  release({"src:1":update});
+  await pending;
+  assert.equal(read("vod_updates")["src:1"],undefined);
+});
+
+test("自定义首页清洗重复和无效配置，隐藏的栏目不发请求", () => {
+  const {ctx,element} = fixture({vod_home_layout:[{id:"Feed",hidden:true},{id:"Douban",hidden:true},{id:"invalid"},{id:"Feed"}]});
+  let calls = 0;
+  ctx.NovaLocal.fetchDoubanHotList = ctx.NovaLocal.fetchVodHomeFeed = async () => {calls++;return [];};
+  const order=[];
+  element("#homeModules").appendChild = el => { if (el.id) order.push(el.id); };
+  for (const id of ["Feed","Douban","Resume","Likes"]) element("#home"+id).id = id;
+  ctx.renderHome();
+  assert.deepEqual(order,["Feed","Douban","Resume","Likes"]);
+  assert.equal(element("#homeFeed").hidden,true);
+  assert.equal(calls,0);
+  assert.match(element("#view").innerHTML,/今晚看什么/);
+});
+
+test("今晚看什么换片不重复，想看可以直接加入和撤销", async () => {
+  const {ctx,element,read} = fixture();
+  const items = ["风","海","雨"].map((name,i) => ({id:String(i+1),name,type:"movie",rate:9,year:2020}));
+  ctx.NovaLocal.fetchMovieTop10 = async () => ({items,at:Date.now(),from:"bundled"});
+  const state={genre:11,min:8,id:""};
+  await ctx.openTonight(state);
+  assert.match(element("#tonightHint").textContent,/离线榜单/);
+  const first=state.id;
+  element("#nightWant").click();
+  assert.equal(read("vod_library")[0].id,first);
+  assert.equal(read("vod_library")[0].status,"want");
+  element("#nightWant").click();
+  assert.deepEqual(read("vod_library"),[]);
+  const ids=new Set([first]);
+  element("#nightNext").click();
+  ids.add(state.id);
+  element("#nightNext").click();
+  ids.add(state.id);
+  assert.equal(ids.size,3);
+  const last=state.id;
+  element("#nightNext").click();
+  assert.notEqual(state.id,last);
+});
+
+test("底部选择器保留设置值、触发原事件，返回键先关面板", () => {
+  const {ctx,element} = fixture();
+  const select=element("#selVodConc");
+  Object.assign(select, {id:"selVodConc",options:[{text:"4 路"},{text:"8 路"}], selectedIndex:0,
+    after:b=>{b.isConnected=true;}, dispatchEvent:e=>assert.equal(e.type,"change")});
+  ctx.Event = Event;
+  const root = {querySelectorAll:()=>[select]};
+  ctx.syncChoices(root);
+  assert.equal(select.hidden,true);
+  const dialog = element("dialog");
+  dialog.remove=noop;
+  select.choice.click();
+  assert.match(dialog.innerHTML,/并发片源路数/);
+  assert.equal(ctx.requestAppBack(),true);
+  assert.equal(select.selectedIndex,0);
+  select.choice.click();
+  dialog.onclick({target:{closest:sel=>sel==="[data-choice]"?{dataset:{choice:"1"}}:null}});
+  assert.equal(select.selectedIndex,1);
+  assert.match(select.choice.innerHTML,/8 路/);
+});

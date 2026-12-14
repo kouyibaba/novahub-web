@@ -29,6 +29,7 @@ const get = (k, d) => {
 const SYNC_KEYS = [
   K.LIKE,
   K.HISTORY,
+  "vod_library",
   "history_deleted",
   "history_cleared_at",
   "channels",
@@ -142,6 +143,10 @@ const IC = {
   chevronRight: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>`,
   chevronDown: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
   plus: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>`,
+  moon: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13A9 9 0 1 1 11 3a7 7 0 0 0 9.6 10ZM17 2v6m-3-3h6"/></svg>`,
+  library: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16M8 4v16M12 6v14m3-15 5 14"/></svg>`,
+  calendar: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM8 3v4m8-4v4M3 10h18m-13 5 2 2 5-4"/></svg>`,
+  sliders: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></svg>`,
   bolt: `<svg class="svg-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M13.5 2 5 13.5h6.2L9.8 22 19 10.2h-6.3L13.5 2Z"/></svg>`,
   database: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>`,
   upload: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/></svg>`,
@@ -259,6 +264,77 @@ function toast(msg, ms = 1800) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.add("hidden"), ms);
 }
+let activeChoice = null;
+function closeChoice() {
+  if (!activeChoice) return false;
+  const {sheet, trigger} = activeChoice;
+  activeChoice = null;
+  sheet.close?.();
+  sheet.remove();
+  document.body.classList.remove("chart-picking");
+  trigger.setAttribute("aria-expanded","false");
+  trigger.focus({preventScroll:true});
+  return true;
+}
+
+function pickOptions(trigger, title, labels, selected, choose, grid = false) {
+  closeChoice();
+  const sheet = document.createElement("dialog");
+  sheet.className = "genre-sheet";
+  sheet.setAttribute("aria-label", title);
+  sheet.innerHTML = `<div class="genre-panel">
+    <header class="genre-heading"><h2>${esc(title)}</h2><button class="btn ghost" type="button" data-cancel>取消</button></header>
+    <div class="genre-grid ${grid ? "" : "option-list"}">
+      ${labels.map((text,i) => `<button type="button" class="genre-choice" data-choice="${i}" aria-pressed="${selected === i}">${esc(text)}</button>`).join("")}
+    </div></div>`;
+  activeChoice = {sheet,trigger};
+  syncOverlayHost(sheet);
+  document.body.classList.add("chart-picking");
+  trigger.setAttribute("aria-expanded","true");
+  sheet.oncancel = e => { e.preventDefault(); closeChoice(); };
+  sheet.onclick = e => {
+    if (e.target === sheet || e.target.closest("[data-cancel]")) return closeChoice();
+    const b = e.target.closest("[data-choice]");
+    if (!b) return;
+    closeChoice();
+    if (trigger.isConnected) choose(+b.dataset.choice);
+  };
+  if (sheet.showModal) sheet.showModal();
+  else sheet.setAttribute("open","");
+  sheet.querySelector('[aria-pressed="true"]')?.focus();
+}
+
+// The hidden select remains the value source for the music, settings and player handlers.
+function syncChoices(root) {
+  const names = {rateSel:"播放倍速",qualitySel:"画质",mBrSel:"播放音质",nhPromptSel:"选择歌单",
+    selVodConc:"并发片源路数",selVodTimeout:"片源等待时间",selDefMusicBr:"默认播放音质"};
+  root?.querySelectorAll("select").forEach(sel => {
+    const title = names[sel.id];
+    if (!title) return;
+    if (!sel.choice) {
+      const b = sel.choice = document.createElement("button");
+      b.type = "button";
+      b.className = "ui-select custom-choice";
+      b.setAttribute("aria-haspopup","dialog");
+      sel.hidden = true;
+      sel.after(b);
+      b.onclick = () => {
+        const options = Array.from(sel.options);
+        pickOptions(b, title, options.map(o => o.text), sel.selectedIndex, i => {
+          if (sel.options[i] !== options[i] || options[i].disabled) return;
+          sel.selectedIndex = i;
+          syncChoices(root);
+          sel.dispatchEvent(new Event("change",{bubbles:true}));
+        });
+      };
+    }
+    const label = sel.options[sel.selectedIndex]?.text || title;
+    sel.choice.hidden = sel.classList.contains("hidden");
+    sel.choice.setAttribute("aria-label", title + "，" + label);
+    sel.choice.innerHTML = `<span>${esc(label)}</span>${ico("chevronDown")}`;
+  });
+}
+
 function modal(title, bodyHtml) {
   return new Promise((resolve) => {
     const m = $("#modal");
@@ -273,6 +349,7 @@ function modal(title, bodyHtml) {
     }
     $("#modalTitle").textContent = title;
     $("#modalBody").innerHTML = bodyHtml;
+    syncChoices($("#modalBody"));
     m.classList.remove("hidden");
     const resetBtns = () => {
       if (okBtn) { okBtn.textContent = "确定"; okBtn.onclick = null; }
@@ -369,6 +446,7 @@ function dismissChartGenres() {
   return true;
 }
 function requestAppBack() {
+  if (typeof closeChoice === "function" && closeChoice()) return true;
   if (dismissChartGenres()) return true;
   if (_appBackPending) return true;
   const visible = (selector) => {
@@ -424,6 +502,7 @@ window.addEventListener("popstate", () => {
   _appBackPending = false;
   clearTimeout(_appBackTimer);
   if (_skipNextPop) { _skipNextPop = false; return; }
+  if (typeof closeChoice === "function" && closeChoice()) return;
   if (dismissChartGenres()) return;
   goBack(true);
 });
@@ -688,6 +767,9 @@ function setSearchLoading(on) {
 }
 function cancelActiveSearch(silent = false) {
   dismissChartGenres();
+  closeChoice();
+  calendarRequest?.abort();
+  calendarRequest = null;
   doubanRequest?.abort();
   doubanRequest = null;
   chartRequest?.abort();
@@ -1776,6 +1858,7 @@ function renderMusicDiscover() {
       ${brSelectHtml()}
     </div>
     <div id="mListWrap"></div>`;
+  syncChoices($("#view"));
   $("#mBrSel").onchange = (e) => changeBr(e.target.value);
   $("#mPersonalRoamBtn")?.addEventListener("click", startPersonalRoam);
   if (typeof bindAdminBanners === "function") bindAdminBanners($("#view"));
@@ -1941,6 +2024,7 @@ function renderMusicPlayer() {
   $("#view").querySelectorAll(".m-artist-link[data-art]").forEach((btn) => {
     btn.onclick = () => searchArtistSongs(btn.dataset.art);
   });
+  syncChoices($("#view"));
   $("#mBrSel").onchange = (e) => {
 
     changeBr(e.target.value);
@@ -1976,34 +2060,16 @@ function getMusicFavGroups() {
   return ["全部", "我喜欢的音乐", ...new Set([...custom, ...fromFavs].filter((g) => g && g !== "全部" && g !== "我喜欢的音乐"))];
 }
 
-function nhPrompt(title, defVal, onOk, options = null) {
-  const old = document.getElementById("nhPromptMask");
-  if (old) old.remove();
-  const mask = document.getElementById("nhPromptMask") || document.createElement("div");
-  mask.id = "nhPromptMask";
-  mask.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:24px;backdrop-filter:blur(4px)";
-  const selHtml = Array.isArray(options) && options.length
-    ? `<select id="nhPromptSel" style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(212,175,55,.35);background:#0c0d11;color:#f3ead8;font-size:14px;outline:none;margin-bottom:10px">${options.map((o) => `<option value="${esc(o)}" ${o === defVal ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`
-    : "";
-  mask.innerHTML = `<div style="width:100%;max-width:340px;background:#14151a;border:1px solid rgba(212,175,55,.35);border-radius:14px;padding:18px;box-shadow:0 16px 40px rgba(0,0,0,.6)">
-    <div style="font-size:15px;font-weight:600;color:#f3ead8;margin-bottom:12px">${esc(title)}</div>
-    ${selHtml}
-    <input id="nhPromptInp" type="text" value="${esc(defVal || "")}" placeholder="或输入新分组名称" style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0c0d11;color:#fff;font-size:14px;outline:none;margin-bottom:14px" />
-    <div style="display:flex;gap:10px;justify-content:flex-end">
-      <button id="nhPromptCancel" class="btn ghost sm" style="padding:7px 14px">取消</button>
-      <button id="nhPromptOk" class="btn sm" style="padding:7px 16px;background:linear-gradient(135deg,#e7c66b,#b68928);color:#111;border:none;border-radius:8px;font-weight:600">确定</button>
-    </div>
-  </div>`;
-  document.body.appendChild(mask);
-  const inp = mask.querySelector("#nhPromptInp");
-  const sel = mask.querySelector("#nhPromptSel");
-  if (sel) sel.onchange = () => { inp.value = sel.value; };
-  inp.focus();
-  const close = () => mask.remove();
-  mask.querySelector("#nhPromptCancel").onclick = close;
-  mask.onclick = (e) => { if (e.target === mask) close(); };
-  mask.querySelector("#nhPromptOk").onclick = () => { const v = inp.value.trim(); close(); if (v) onOk(v); };
-  inp.onkeydown = (e) => { if (e.key === "Enter") mask.querySelector("#nhPromptOk").click(); };
+async function nhPrompt(title, defVal, onOk, options = null) {
+  const select = options?.length ? `<select id="nhPromptSel">${options.map(o =>
+    `<option value="${esc(o)}" ${o === defVal ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>` : "";
+  const task = modal(title, `<div class="shelf-form">${select}<input id="nhPromptInp" type="text"
+    aria-label="歌单分组名称" placeholder="输入新分组名称" value="${esc(defVal || "")}"></div>`);
+  const input = $("#nhPromptInp");
+  if (select) $("#nhPromptSel").onchange = e => { input.value = e.target.value; };
+  else input.focus();
+  input.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) $("#modalOk").click(); };
+  if (await task && input.value.trim()) onOk(input.value.trim());
 }
 
 function renderMusicFav() {
@@ -2187,7 +2253,7 @@ const _homeState = {
   openDropdown: "",
   doubanTab: "movie_hot",
   doubanCollapsed: get("nh_douban_collapsed", false) === true,
-  likesUpdateMap: {},
+  likesUpdateMap: get("vod_updates", {}),
   likesCheckedAt: 0,
   sourceCatsMap: new Map(),
   page: 1,
@@ -2273,7 +2339,7 @@ function searchChartMovie(item) {
   if (!item?.name) return;
   $("#searchInput").value = item.name;
   syncSearchClear();
-  doSearch(item.name);
+  return doSearch(item.name, false, item.type === "movie" ? item : null);
 }
 
 let chartGenre = Number(get("nh_movie_genre", 11));
@@ -2348,7 +2414,7 @@ async function renderMovieCharts() {
       list.innerHTML = result.items.map((item,i) => {
         const meta = [item.year,item.region].filter(Boolean).join(" · ");
         const votes = item.votes >= 10000 ? (item.votes / 10000).toFixed(1) + "万" : item.votes;
-        return `<li><button type="button" class="chart-movie" data-rank="${i}" aria-label="第${i+1}名，${esc(item.name)}，${esc(item.rate)}分，点击搜片">
+        return `<li><button type="button" class="chart-movie" data-rank="${i}" aria-label="第${i+1}名，${esc(item.name)}，${esc(item.rate)}分，匹配片源播放">
           <span class="chart-place">${String(i+1).padStart(2,"0")}</span>
           <span class="chart-pic">${dbPoster(item)}</span>
           <span class="chart-main"><strong>${esc(item.name)}</strong><small>${esc(meta)}</small></span>
@@ -2406,6 +2472,368 @@ async function renderMovieCharts() {
   await load(chartGenre);
 }
 
+const SHELF_STATUS = {want:"想看", watching:"在看", watched:"已看"};
+const WEEK = ["日","一","二","三","四","五","六"];
+
+function shelfId(item) {
+  const db = item.srcId === "douban" ? item.id : item.doubanId;
+  return +db > 0 ? "douban:" + db : NovaHistory.key(item);
+}
+
+function sameShelfItem(a, b) {
+  return shelfId(a) === shelfId(b) || NovaHistory.key(a) === NovaHistory.key(b);
+}
+
+function shelfRecord(item) {
+  return get("vod_library", []).find(x => sameShelfItem(x, item));
+}
+
+function writeShelf(item, fields) {
+  const entries = get("vod_library", []);
+  const old = entries.find(x => sameShelfItem(x, item));
+  const next = entries.filter(x => !sameShelfItem(x, item));
+  const source = old && item.srcId === "douban" ? old : item;
+  const {srcId, id, name, pic, year, typeName, section, type, remark, routes, doubanId} = source;
+  const row = {status:"", lists:[], days:[], ...old, srcId, id, name, pic, year, typeName, section,
+    type, remark, routes, doubanId: doubanId || old?.doubanId, ...fields, at: Date.now()};
+  if (row.status || row.lists.length || row.days.length) next.unshift(row);
+  set("vod_library", next);
+}
+
+function updateShelfPlayback(item, finished) {
+  const old = shelfRecord(item);
+  // The history already provides the default watching list. Don't duplicate every history entry.
+  if (finished && old?.status !== "watched") writeShelf(item, {status:"watched"});
+  else if (!finished && old?.status === "want") writeShelf(item, {status:"watching"});
+}
+
+function shelfLists() {
+  return [...new Set(get("vod_library", []).flatMap(x => x.lists))];
+}
+
+async function editShelf(item) {
+  const old = shelfRecord(item) || {status:"", lists:[], days:[]};
+  const lists = shelfLists();
+  const liked = get(K.LIKE, []).some(x => sameShelfItem(x,item));
+  const checked = yes => yes ? " checked" : "";
+  const ok = await modal("影视库 · " + item.name, `
+    <div class="shelf-form">
+      <h4>观看状态</h4>
+      <div class="shelf-picks">${Object.entries({...SHELF_STATUS, "":"不标记"}).map(([id,label]) =>
+        `<label><input type="radio" name="watchStatus" value="${id}"${checked(old.status === id)}><span>${label}</span></label>`).join("")}</div>
+      ${liked ? `<h4>每周追剧计划</h4>
+        <div class="shelf-picks week-picks">${[1,2,3,4,5,6,0].map(d =>
+          `<label><input type="checkbox" name="planDay" value="${d}"${checked(old.days.includes(d))}><span>${WEEK[d]}</span></label>`).join("")}</div>` : ""}
+      <h4>加入片单</h4>
+      <div class="shelf-picks">${lists.map((name,i) =>
+        `<label><input type="checkbox" name="watchList" value="${i}"${checked(old.lists.includes(name))}><span>${esc(name)}</span></label>`).join("")}</div>
+      <input type="text" id="newList" autocomplete="off" maxlength="24" placeholder="新建片单，例如 周末和家人看" aria-label="新建片单">
+    </div>`);
+  if (!ok) return false;
+  const selected = key => Array.from(document.querySelectorAll(`#modalBody input[name="${key}"]:checked`), el => el.value);
+  const names = selected("watchList").map(i => lists[i]);
+  const name = $("#newList").value.trim();
+  if (name && !names.includes(name)) names.push(name);
+  writeShelf(item, {status:selected("watchStatus")[0] || "", lists:names, days:liked ? selected("planDay").map(Number) : []});
+  toast("影视库已保存");
+  return true;
+}
+
+function shelfRows(filter) {
+  const records = get("vod_library", []);
+  if (filter === "liked") return get(K.LIKE, []);
+  if (filter.startsWith("list:")) return records.filter(row => row.lists.includes(filter.slice(5)));
+  const result = records.filter(row => row.status === filter);
+  if (filter === "watching") {
+    for (const item of historyState().history) {
+      if (!item.srcId || String(item.id).startsWith("ep-")) continue;
+      if (records.some(r => r.status && sameShelfItem(r,item)) || result.some(r => sameShelfItem(r,item))) continue;
+      result.push(item);
+    }
+    result.sort((a,b) => b.at-a.at);
+  }
+  return result;
+}
+
+function paintShelfRows(container, rows, describe, refresh, empty, editLabel = "编辑") {
+  container.innerHTML = rows.length ? rows.map((x,i) => `
+    <article class="shelf-row">
+      <button type="button" class="shelf-open" data-shelf="${i}">
+        <span class="shelf-cover">${x.srcId === "douban" ? dbPoster(x) : x.pic
+          ? `<img src="${esc(x.pic)}" alt="" loading="lazy" onerror="_imgPh(this,'film','resume-ph')">` : ico("film")}</span>
+        <span><b>${esc(x.name)}</b><small>${esc(describe(x))}</small></span>
+      </button>
+      <button type="button" class="btn ghost" data-edit="${i}">${editLabel}</button>
+    </article>`).join("") : `<div class="shelf-empty">${esc(empty)}</div>`;
+  container.querySelectorAll("img[data-no-cover]").forEach(window._dbPosterRetry);
+  container.querySelectorAll("[data-shelf]").forEach(b => b.onclick = () => {
+    const x = rows[+b.dataset.shelf];
+    if (x.srcId === "douban") return searchChartMovie(x);
+    const {lists, days, status, at, ...film} = x;
+    openDetail(film);
+  });
+  container.querySelectorAll("[data-edit]").forEach(b => b.onclick = async () => {
+    const mine = viewRequest;
+    if (await editShelf(rows[+b.dataset.edit]) && mine === viewRequest) refresh();
+  });
+}
+
+function openShelf(state = {tab:"want"}, back = false) {
+  if (!back) pushView(() => openShelf(state,true));
+  cancelActiveSearch(true);
+  window.scrollTo(0,0);
+  const paint = () => {
+    const tabs = [...Object.entries(SHELF_STATUS), ["liked","收藏"], ...shelfLists().map(n => ["list:" + n,n])];
+    if (!tabs.some(([id]) => id === state.tab)) state.tab = "want";
+    const rows = shelfRows(state.tab);
+    $("#view").innerHTML = backBar("我的影视库") + `<div class="m-chips shelf-tabs" id="shelfTabs">
+      ${tabs.map(([id,label],i) => `<button class="m-chip ${state.tab === id ? "active" : ""}" data-tab="${i}">${esc(label)}</button>`).join("")}
+      </div><div class="shelf-head"><h2>${esc(tabs.find(([id]) => id === state.tab)[1])}</h2><small>${rows.length} 部</small></div><div id="shelfRows"></div>`;
+    $("#shelfTabs").querySelectorAll("[data-tab]").forEach(b => {
+      b.onclick = () => { state.tab = tabs[+b.dataset.tab][0]; paint(); };
+      if (b.classList.contains("active")) b.scrollIntoView({block:"nearest",inline:"nearest"});
+    });
+    paintShelfRows($("#shelfRows"), rows, x => {
+      const p = getProgress(NovaHistory.key(x));
+      return [x.year, p?.epName || x.remark, p?.time ? "上次看到 " + fmt(p.time) : ""].filter(Boolean).join(" · ") || "查看详情";
+    }, paint, state.tab === "liked" ? "在影片详情点「收藏追更」，就能在这里找到它。" : "在影片详情点「影视库」，可以标记状态、创建片单。");
+  };
+  paint();
+}
+
+function clearVodUpdate(key) {
+  delete _homeState.likesUpdateMap[key];
+  set("vod_updates", _homeState.likesUpdateMap);
+}
+
+function rememberVodUpdates(result, batch) {
+  const seen = _homeState.likesUpdateMap;
+  const likes = get(K.LIKE, []);
+  for (const item of batch) {
+    const key = NovaHistory.key(item);
+    const fresh = result[key];
+    const current = likes.find(x => NovaHistory.key(x) === key);
+    // Ignore a response that predates opening the updated detail or removing the favorite.
+    if (!current || current.episodeCount !== item.episodeCount || current.remark !== item.remark || !fresh) continue;
+    const old = seen[key];
+    const same = old && old.latestCount === fresh.latestCount && old.latestRemark === fresh.latestRemark;
+    seen[key] = {...fresh, foundAt:same ? old.foundAt : Date.now()};
+  }
+  const keys = new Set(likes.map(NovaHistory.key));
+  _homeState.likesUpdateMap = Object.fromEntries(Object.entries(seen).filter(([key]) => keys.has(key)));
+  set("vod_updates", _homeState.likesUpdateMap);
+}
+
+function nextWeek(start = new Date()) {
+  return Array.from({length:7}, (_,i) => {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate()+i);
+    return {day:date.getDay(), date:date.getDate(), label:i === 0 ? "今天" : i === 1 ? "明天" : "周" + WEEK[date.getDay()]};
+  });
+}
+
+let calendarRequest;
+function openCalendar(state = {day:0}, back = false) {
+  if (!back) pushView(() => openCalendar(state,true));
+  cancelActiveSearch(true);
+  const mine = viewRequest;
+  const week = nextWeek();
+  window.scrollTo(0,0);
+  $("#view").innerHTML = backBar("追剧日历") + `
+    <div class="shelf-head"><h2>发现更新</h2><button class="btn ghost" id="scanLikes">检查更新</button></div>
+    <div class="hint" id="scanStatus" role="status">按片源返回的集数和更新说明判断</div>
+    <div id="newEpisodes"></div>
+    <div class="shelf-head"><h2>我的追剧计划</h2><small>自行安排，每周重复</small></div>
+    <div class="calendar-days" id="calendarDays"></div>
+    <div id="plannedShows"></div>
+    <div class="shelf-head"><h2>全部追剧收藏</h2></div>
+    <div id="scheduleLikes"></div>`;
+  const paint = () => {
+    const likes = get(K.LIKE, []), updates = _homeState.likesUpdateMap;
+    const update = x => updates[NovaHistory.key(x)];
+    const fresh = likes.filter(x => update(x)?.hasNew).sort((a,b) => update(b).foundAt - update(a).foundAt);
+    $("#scanLikes").disabled = !likes.length || !!calendarRequest;
+    paintShelfRows($("#newEpisodes"),fresh, x => {
+      const u = update(x);
+      const date = new Date(u.foundAt);
+      return [u.latestRemark || "新增 " + u.delta + " 集", (date.getMonth()+1) + "月" + date.getDate() + "日发现"].join(" · ");
+    }, paint, "暂无新集记录");
+    const plans = new Map();
+    for (const item of get("vod_library", [])) {
+      plans.set(shelfId(item), item.days);
+      plans.set(NovaHistory.key(item), item.days);
+    }
+    const days = x => plans.get(shelfId(x)) || plans.get(NovaHistory.key(x)) || [];
+    const planned = day => likes.filter(x => days(x).includes(day));
+    $("#calendarDays").innerHTML = week.map((d,i) =>
+      `<button type="button" data-day="${i}" aria-pressed="${state.day === i}" aria-label="${d.label}，${planned(d.day).length} 部"><small>${d.label}</small><b>${d.date}</b><i class="${planned(d.day).length ? "has-shows" : ""}"></i></button>`).join("");
+    $("#calendarDays").querySelectorAll("[data-day]").forEach(b => b.onclick = () => { state.day = +b.dataset.day; paint(); });
+    paintShelfRows($("#plannedShows"), planned(week[state.day].day), x => x.remark || "查看剧集", paint, "这天还没有安排，点下方「排期」选择每周追剧日。");
+    paintShelfRows($("#scheduleLikes"), likes, x => days(x).map(d => "周" + WEEK[d]).join(" · ") || "尚未排期", paint,
+      "在影片详情点「收藏追更」后，就可以安排追剧日。", "排期");
+  };
+  paint();
+  $("#scanLikes").onclick = async () => {
+    if (calendarRequest) return;
+    const ac = calendarRequest = new AbortController();
+    const likes = get(K.LIKE, []), checked = new Set();
+    const current = () => !ac.signal.aborted && mine === viewRequest;
+    $("#scanLikes").disabled = true;
+    try {
+      for (let i = 0; i < likes.length; i+=12) {
+        $("#scanStatus").textContent = `正在检查 ${i+1}–${Math.min(i+12,likes.length)} / ${likes.length}`;
+        const batch = likes.slice(i,i+12);
+        const res = await NovaLocal.checkVodLikesUpdate(batch,getVodSources(),{signal:ac.signal,onChecked:k=>checked.add(k)});
+        if (!current()) return;
+        rememberVodUpdates(res,batch);
+      }
+      $("#scanStatus").textContent = `已检查 ${checked.size} 部` + (checked.size < likes.length ? ` · ${likes.length-checked.size} 部暂时无法确认` : "");
+    } catch {
+      if (current()) $("#scanStatus").textContent = "检查未完成，请稍后再试";
+    } finally {
+      if (calendarRequest === ac) calendarRequest = null;
+      if (current()) paint();
+    }
+  };
+}
+
+function tonightPool(items, min) {
+  const watched = [...historyState().history, ...get("vod_library", []).filter(x => ["watched","watching"].includes(x.status))];
+  return items.filter(f => Number(f.rate) >= min && !watched.some(x =>
+    +x.doubanId > 0 ? String(x.doubanId) === String(f.id) : x.name === f.name && (!x.year || !f.year || String(x.year) === String(f.year))));
+}
+
+function openTonight(state = {genre:chartGenre, min:8, id:""}, back = false) {
+  if (!back) pushView(() => openTonight(state,true));
+  cancelActiveSearch(true);
+  window.scrollTo(0,0);
+  const mine = viewRequest;
+  const genres = NovaLocal.MOVIE_GENRES;
+  if (!genres.some(([id]) => id === state.genre)) state.genre = 11;
+  $("#view").innerHTML = backBar("今晚看什么") + `<div class="tonight">
+    <div class="tonight-filters"><button class="btn ghost" id="nightGenre" aria-haspopup="dialog"></button>
+      <div id="nightRates">${[0,8,8.5,9].map(n => `<button data-min="${n}">${n ? n+"+" : "不限"}</button>`).join("")}</div>
+    </div>
+    <div id="tonightCard" aria-live="polite"></div>
+    <div class="hint" id="tonightHint"></div></div>`;
+  const button = $("#nightGenre"), card = $("#tonightCard"), hint = $("#tonightHint");
+  let result, deck = [];
+  function draw() {
+    const eligible = tonightPool(result.items,state.min);
+    let item = eligible.find(x => x.id === state.id);
+    if (!item) {
+      if (!deck.length) deck = eligible.slice();
+      item = deck.splice(Math.floor(Math.random() * deck.length),1)[0];
+    }
+    if (!item) {
+      card.innerHTML = '<div class="shelf-empty">这类电影里没有符合条件的未看影片，试试换个分类或降低评分。</div>';
+      return;
+    }
+    state.id = item.id;
+    deck = deck.filter(x => x.id !== item.id);
+    const film = {...item, srcId:"douban", doubanId:item.id};
+    const wanted = shelfRecord(film)?.status === "want";
+    const genre = genres.find(([id]) => id === state.genre)[1];
+    card.innerHTML = `<article class="night-feature">
+        <div class="night-poster">${dbPoster(item)}</div>
+        <div class="night-info"><small>${esc(genre)} · TOP ${result.items.indexOf(item)+1}</small>
+          <h2>${esc(item.name)}</h2>
+          <p>${esc([item.year,item.region].filter(Boolean).join(" · "))}</p>
+          <div class="night-rating">${esc(item.rate)}<small> 豆瓣评分</small></div>
+        </div>
+      </article>
+      <div class="night-actions"><button class="btn primary" id="nightPlay">${ico("play")} 播放</button>
+        <button class="btn ghost" id="nightWant" aria-pressed="${wanted}">${ico(wanted ? "heartFill" : "heart")} ${wanted ? "已想看" : "想看"}</button>
+        <button class="btn ghost" id="nightNext" ${eligible.length < 2 ? "disabled" : ""}>换一部</button></div>`;
+    card.querySelectorAll("img[data-no-cover]").forEach(window._dbPosterRetry);
+    $("#nightPlay").onclick = () => searchChartMovie(item);
+    $("#nightWant").onclick = () => {
+      writeShelf(film,{status:wanted ? "" : "want"});
+      draw();
+      toast(wanted ? "已移出想看" : "已加入影视库 · 想看");
+    };
+    $("#nightNext").onclick = () => {
+      if (!deck.length) deck = eligible.filter(x => x.id !== state.id);
+      state.id = "";
+      draw();
+    };
+  }
+  function filter() {
+    $("#nightRates").querySelectorAll("button").forEach(b => {
+      b.setAttribute("aria-pressed", String(+b.dataset.min === state.min));
+      b.onclick = () => { state.min = +b.dataset.min; state.id = ""; deck = []; filter(); };
+    });
+    if (result) draw();
+  }
+  async function load() {
+    chartRequest?.abort();
+    const ac = chartRequest = new AbortController();
+    result = null;
+    deck = [];
+    button.innerHTML = esc(genres.find(([id]) => id === state.genre)[1]) + ico("chevronDown");
+    card.innerHTML = renderSkeletonHtml("list",2);
+    hint.textContent = "正在挑选没看过的高分电影…";
+    try {
+      const res = await NovaLocal.fetchMovieTop10(state.genre,{signal:ac.signal});
+      if (ac.signal.aborted || mine !== viewRequest) return;
+      result = res;
+      hint.textContent = (["stale","bundled"].includes(res.from) ? "离线榜单" : "豆瓣榜单") + " · " +
+        new Date(res.at).toLocaleDateString("zh-CN") + " · 已过滤历史和已看影片";
+      draw();
+    } catch {
+      if (!ac.signal.aborted && mine === viewRequest) {
+        card.innerHTML = '<button class="btn ghost" id="retryTonight">重新加载</button>';
+        hint.textContent = "当前分类暂时不可用";
+        $("#retryTonight").onclick = load;
+      }
+    }
+  }
+  button.onclick = () => pickOptions(button,"电影分类",genres.map(g=>g[1]),genres.findIndex(g=>g[0]===state.genre),i => {
+    state.genre = genres[i][0];
+    state.id = "";
+    load();
+  }, true);
+  filter();
+  return load();
+}
+
+const HOME_MODULES = {Resume:"继续观看", Likes:"追剧收藏", Douban:"豆瓣热门", Feed:"影视片库"};
+function homeLayout(saved = get("vod_home_layout", [])) {
+  const defaults = Object.keys(HOME_MODULES);
+  const out = [];
+  for (const row of Array.isArray(saved) ? saved : []) {
+    if (defaults.includes(row?.id) && !out.some(x=>x.id===row.id)) out.push({id:row.id, hidden:!!row.hidden});
+  }
+  for (const id of defaults) if (!out.some(x => x.id === id)) out.push({id,hidden:false});
+  return out;
+}
+
+async function customizeHome() {
+  let layout = homeLayout();
+  const task = modal("自定义首页", `<div id="layoutRows"></div>
+    <button class="btn ghost" id="layoutReset">恢复默认布局</button>`);
+  const box = $("#layoutRows");
+  const paint = () => {
+    box.innerHTML = layout.map(({id, hidden},i) => `<div class="layout-row">
+      <label><input type="checkbox" data-show="${i}" ${hidden ? "" : "checked"}>${HOME_MODULES[id]}</label>
+      ${[-1,1].map(n => `<button type="button" data-move="${i}" data-step="${n}" aria-label="${n<0?"上移":"下移"}${HOME_MODULES[id]}" ${!layout[i+n] ? "disabled" : ""}>${ico("chevronDown")}</button>`).join("")}
+    </div>`).join("");
+    box.querySelectorAll("[data-show]").forEach(b => b.onchange = () => { layout[+b.dataset.show].hidden = !b.checked; });
+    box.querySelectorAll("[data-move]").forEach(b => b.onclick = () => {
+      const i = +b.dataset.move, j = i + Number(b.dataset.step);
+      if (!layout[j]) return;
+      [layout[i],layout[j]] = [layout[j],layout[i]];
+      paint();
+    });
+  };
+  paint();
+  $("#layoutReset").onclick = () => { layout = homeLayout([]); paint(); };
+  if (await task) {
+    set("vod_home_layout",layout);
+    cancelActiveSearch(true);
+    renderHome();
+  }
+}
+
 function renderHome() {
   const mine = ++viewRequest;
   const likes = get(K.LIKE, []);
@@ -2416,8 +2844,17 @@ function renderHome() {
   }
 
   $("#view").innerHTML = `
-    ${rows.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("clock")} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="resume-rail" id="histGrid"></div>` : ""}
+    <nav class="cinema-nav" aria-label="影视快捷入口">
+      <button type="button" id="openTonight">${ico("moon")}今晚看什么</button>
+      <button type="button" id="openShelf">${ico("library")}影视库</button>
+      <button type="button" id="openCalendar">${ico("calendar")}追剧日历</button>
+      <button type="button" id="customizeHome">${ico("sliders")}自定义</button>
+    </nav>
+    <div id="homeModules">
+    <section id="homeResume">${rows.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("clock")} 继续观看</span><div><button class="btn ghost" id="manageHistory">管理</button><button class="btn ghost" id="clearHistory">清空</button></div></div><div class="resume-rail" id="histGrid"></div>` : ""}
+    </section><section id="homeLikes">
     ${likes.length ? `<div class="section-title" style="justify-content:space-between"><span>${ico("heart")} 我的追剧收藏</span><span id="likeUpdateHint" class="hint" style="margin:0;font-size:11.5px"></span></div><div class="grid" id="likeGrid"></div>` : ""}
+    </section><section id="homeDouban">
     <div class="section-title" style="justify-content:space-between">
       <span>${ico("bolt")} 豆瓣热门</span>
       <button class="db-toggle" id="toggleDoubanBtn" type="button" aria-controls="doubanWrap" aria-expanded="${!_homeState.doubanCollapsed}"></button>
@@ -2428,6 +2865,7 @@ function renderHome() {
       </div>
       <div class="db-strip" id="doubanGrid"><div class="hint" style="padding:8px 2px">正在载入豆瓣高分热榜…</div></div>
     </div>
+    </section><section id="homeFeed">
     <div class="section-title" style="justify-content:space-between">
       <span id="homeSectionLabel">${ico("film")} ${_homeState.selectedSource ? "节点片库" : "多源聚合热映"}</span>
       <div style="display:flex;align-items:center;gap:6px">
@@ -2440,9 +2878,27 @@ function renderHome() {
       <div class="vod-dd" id="homeCatBar"></div>
     </div>
     <div class="grid" id="homeGrid">${renderSkeletonHtml("grid", 12, true)}</div>
-    <div class="home-more-wrap hidden" id="homeMoreWrap"><button class="btn ghost" id="homeLoadMoreBtn" type="button">加载更多</button></div>`;
+    <div class="home-more-wrap hidden" id="homeMoreWrap"><button class="btn ghost" id="homeLoadMoreBtn" type="button">加载更多</button></div>
+    </section></div>`;
+  $("#openTonight").onclick = () => openTonight();
+  $("#openShelf").onclick = () => openShelf();
+  $("#openCalendar").onclick = () => openCalendar();
+  $("#customizeHome").onclick = customizeHome;
+  const layout = homeLayout();
+  const modules = $("#homeModules");
+  for (const section of layout) {
+    const block = $("#home" + section.id);
+    block.hidden = section.hidden || (section.id==="Resume" && !rows.length) || (section.id==="Likes" && !likes.length);
+    modules.appendChild(block);
+  }
+  if (layout.every(x => $("#home"+x.id).hidden)) {
+    const hint = document.createElement("div");
+    hint.className = "shelf-empty";
+    hint.textContent = "当前没有可显示的内容，点「自定义」选择首页栏目。";
+    modules.appendChild(hint);
+  }
 
-  if (rows.length) {
+  if (rows.length && !$("#homeResume").hidden) {
     const rail = $("#histGrid");
     rail.innerHTML = rows.slice(0,12).map((item,i) => {
       const p = getProgress(NovaHistory.key(item));
@@ -2496,7 +2952,7 @@ function renderHome() {
     const hint = $("#likeUpdateHint");
     if (hint) hint.textContent = newCnt > 0 ? `${newCnt} 部剧有新更新` : "自动监测更新";
   };
-  if (likes.length) {
+  if (likes.length && !$("#homeLikes").hidden) {
     paintLikesWithBadges();
     if (likes.length > 12) {
       const more = document.createElement("button");
@@ -2512,7 +2968,7 @@ function renderHome() {
       set("like_cursor", (cursor + batch.length) % likes.length);
       NovaLocal.checkVodLikesUpdate(batch, getVodSources()).then((res) => {
         if (!res || !Object.keys(res).length) return;
-        _homeState.likesUpdateMap = { ..._homeState.likesUpdateMap, ...res };
+        rememberVodUpdates(res, batch);
         if (mine === viewRequest && currentRoute === "home") paintLikesWithBadges();
       }).catch(() => {});
     }
@@ -2578,7 +3034,7 @@ function renderHome() {
       loadDoubanHot();
     };
   });
-  if (!_homeState.doubanCollapsed) loadDoubanHot();
+  if (!_homeState.doubanCollapsed && !$("#homeDouban").hidden) loadDoubanHot();
 
   bindHomeDropdownDismiss();
   _homeState.openDropdown = "";
@@ -2832,9 +3288,11 @@ function renderHome() {
     }
   };
 
-  renderBars(!!_homeState.selectedSource);
-  if (_homeState.selectedSource) ensureSingleSourceCats(_homeState.selectedSource, false);
-  loadFeed(false, false);
+  if (!$("#homeFeed").hidden) {
+    renderBars(!!_homeState.selectedSource);
+    if (_homeState.selectedSource) ensureSingleSourceCats(_homeState.selectedSource, false);
+    loadFeed(false, false);
+  }
 
   $("#refreshHomeVod")?.addEventListener("click", () => {
     _homeState.page = 1;
@@ -2995,10 +3453,16 @@ function renderPagedEpisodes(container, eps, activeIdx, onSelect, stateObj, show
 async function openDetail(v, _fromBack) {
   if (!v || !v.id) return toast("该记录缺少影片 ID，请重新搜索");
   // “继续观看”仅作用于这次点击，返回详情、收藏与追剧通知不应触发自动播放。
-  const resume = !!v._fromHistory && !_fromBack;
+  const quick = !_fromBack && v._quickTarget;
+  const resume = (!!v._fromHistory || !!quick) && !_fromBack;
+  if (_searchAbort) cancelActiveSearch(true);
   v = { ...v };
+  delete v._quickTarget;
   delete v._fromHistory;
-  if (!_fromBack) pushView(() => openDetail(v, true));
+  if (!_fromBack) {
+    pushView(() => openDetail(v, true));
+    window.scrollTo(0,0);
+  }
   const mine = ++viewRequest;
   $("#view").innerHTML = backBar(v.name || "影片详情") + renderSearchLoadingHtml(v.name || "", "正在直连片源获取高清线路与分集…");
   try {
@@ -3010,7 +3474,7 @@ async function openDetail(v, _fromBack) {
       const src = NovaLocal.resolveVodSource(rt.srcId, getVodSources());
       return src && String(savedProgress.groupName).startsWith(src.name + " · ");
     });
-    const attempts = preferred ? [preferred, ...routesList.filter(rt => rt !== preferred)] : routesList;
+    const attempts = rankRoutes(routesList, preferred);
     let detail = null;
     let lastErr = null;
     let showMore;
@@ -3019,7 +3483,7 @@ async function openDetail(v, _fromBack) {
     for (const rt of attempts.slice(0, 4)) {
       if (mine !== viewRequest) return;
       try {
-        const candidate = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), routesList, more => {
+        const candidate = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), attempts, more => {
           if (mine !== viewRequest || selectedRoute !== rt || !more.length || !showMore) return;
           detail.groups.push(...more);
           showMore();
@@ -3044,6 +3508,17 @@ async function openDetail(v, _fromBack) {
     // Keep a single library identity even if another route served the detail.
     const identity = { srcId: v.srcId || detail.srcId, id: v.id || detail.id };
     const vodKey = NovaHistory.key(identity);
+    // Recheck the returned detail, including its episode labels, before autoplay.
+    const confirmed = quick && NovaLocal.matchChartMovie(quick, [{
+      ...detail, year: detail.year || v.year,
+      doubanId: +detail.doubanId > 0 ? detail.doubanId : v.doubanId
+    }]);
+    if (confirmed) { v.doubanId = quick.id; v.type = "movie"; }
+    const libraryItem = {
+      ...v, ...identity, name: detail.name, pic: detail.pic || v.pic, year: detail.year || v.year,
+      typeName: detail.typeName || v.typeName, remark: detail.remark, routes: routesList,
+      doubanId: +detail.doubanId > 0 ? detail.doubanId : v.doubanId
+    };
     const saved = savedProgress || getProgress(vodKey);
     let activeGroupIdx = resolveSavedGroupIdx(detail.groups, saved);
     const getCurEps = () => detail.groups[activeGroupIdx]?.episodes || [];
@@ -3051,10 +3526,10 @@ async function openDetail(v, _fromBack) {
     const likedIdx = likedList.findIndex((x) => NovaHistory.key(x) === vodKey);
     let isLiked = likedIdx >= 0;
 
-    if (isLiked && detail.episodeCount > 0) {
+    if (isLiked && detail.episodeCount > 0 && selectedRoute?.srcId === identity.srcId) {
       likedList[likedIdx] = { ...likedList[likedIdx], episodeCount: detail.episodeCount, remark: detail.remark || likedList[likedIdx].remark };
       set(K.LIKE, likedList);
-      delete _homeState.likesUpdateMap[vodKey];
+      clearVodUpdate(vodKey);
     }
 
     const badge = detail.seasonBadge || "";
@@ -3079,6 +3554,7 @@ async function openDetail(v, _fromBack) {
         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
           <button class="btn primary" id="btnPlay0">${ico("play")} 立即播放</button>
           <button class="btn ghost" id="btnLike">${ico(isLiked ? "heartFill" : "heart")} ${isLiked ? "追剧收藏中" : "收藏追更"}</button>
+          <button class="btn ghost" id="btnLibrary">${ico("list")} 影视库</button>
           <button class="btn ghost" id="btnVodDetailDownload">${ico("download")} 下载</button>
         </div>
       </div>
@@ -3093,10 +3569,10 @@ async function openDetail(v, _fromBack) {
       const curGrp = detail.groups[activeGroupIdx] || null;
       const backupGroups = detail.groups.filter((_, gi) => gi !== activeGroupIdx);
       const managedCtx = {
-        item: { name: detail.name, year: detail.year, typeName: detail.typeName, pic: detail.pic },
+        item: { name: detail.name, year: detail.year, typeName: detail.typeName, pic: detail.pic, doubanId: libraryItem.doubanId },
         allGroups: detail.groups,
         generation: 0,
-        libraryItem: { ...v, ...identity, name: detail.name, pic: detail.pic, routes: routesList },
+        libraryItem,
         activeGroupIdx,
         routes: routesList.slice(),
         backupGroups: backupGroups.slice(),
@@ -3106,16 +3582,7 @@ async function openDetail(v, _fromBack) {
       playing = managedCtx;
       play(detail.name + " · " + eps[idx].name, eps[idx].url, eps, idx, vodKey, time, false, managedCtx);
       historyBlocked.delete(vodKey);
-      addHistory({
-        ...v,
-        ...identity,
-        srcName: detail.srcName,
-        name: detail.name,
-        pic: detail.pic,
-        remark: detail.remark,
-        seasonBadge: badge,
-        routes: routesList,
-      });
+      addHistory({ ...libraryItem, srcName: detail.srcName, seasonBadge: badge });
       P.historyVersion = {
         deleted_at: get("history_deleted", {})[vodKey] || 0,
         cleared_at: get("history_cleared_at", 0),
@@ -3166,32 +3633,27 @@ async function openDetail(v, _fromBack) {
       if (!ep) return toast("暂无可下载的剧集");
       downloadVodEpisode(detail.name, ep.name, ep.url);
     });
+    $("#btnLibrary").onclick = () => editShelf(libraryItem);
     $("#btnLike").onclick = () => {
       const list = get(K.LIKE, []);
       const i = list.findIndex((x) => NovaHistory.key(x) === vodKey);
       if (i < 0) {
-        list.unshift({
-          ...v,
-          ...identity,
-          srcName: detail.srcName,
-          name: detail.name,
-          pic: detail.pic,
-          remark: detail.remark,
-          seasonBadge: badge,
-          episodeCount: detail.episodeCount,
-          routes: routesList,
-        });
+        list.unshift({ ...libraryItem, srcName: detail.srcName, seasonBadge: badge, episodeCount: detail.episodeCount });
         isLiked = true;
         toast("已加入追剧收藏，更新新集时将自动在手机通知栏提醒");
       } else {
         list.splice(i, 1);
+        clearVodUpdate(vodKey);
         isLiked = false;
         toast("已取消追剧收藏");
       }
       set(K.LIKE, list);
       $("#btnLike").innerHTML = ico(isLiked ? "heartFill" : "heart") + (isLiked ? " 追剧收藏中" : " 收藏追更");
     };
-    if (resume && getCurEps().length) {
+    if (quick && (!confirmed || getCurEps().length !== 1 || detail.episodeCount > 1 ||
+        /预告|片段|解说|花絮|特辑|番外|彩蛋|trailer|第\d+集/i.test(getCurEps()[0]?.name))) {
+      toast("请先确认影片和分集");
+    } else if (resume && getCurEps().length) {
       const idx = resolveSavedEpisodeIdx(getCurEps(), saved, activeGroupIdx, detail.groups[activeGroupIdx]?.name);
       if (saved && idx < 0) toast("暂时找不到上次观看的剧集，请选择线路或分集");
       else $("#btnPlay0").click();
@@ -3395,8 +3857,11 @@ function renderSearchResults(q, isStreaming = false) {
   });
 }
 
-async function doSearch(q, _fromBack) {
-  if (!_fromBack) pushView(() => doSearch(q, true));
+async function doSearch(q, _fromBack, movie = null) {
+  if (!_fromBack) {
+    pushView(() => doSearch(q, true));
+    window.scrollTo(0,0);
+  }
   cancelActiveSearch(true);
   const mine = ++viewRequest;
   if (_fromBack && _searchCache.has(q) && Date.now() - _searchCache.get(q).ts < 180000) {
@@ -3407,8 +3872,19 @@ async function doSearch(q, _fromBack) {
   const ac = new AbortController();
   _searchAbort = ac;
   setSearchLoading(true);
-  $("#view").innerHTML = backBar("搜索：" + q) + renderSearchLoadingHtml(q, "正在多源并发检索（自动提取季数与聚合多线路）…");
+  $("#view").innerHTML = backBar("搜索：" + q) + renderSearchLoadingHtml(q, movie ? "正在核对片名和年份，匹配后直接播放…" : "正在多源并发检索（自动提取季数与聚合多线路）…");
 
+  const playMatch = (cards, complete) => {
+    if (!movie || ac.signal.aborted || mine !== viewRequest) return false;
+    const hit = NovaLocal.matchChartMovie(movie, cards, complete);
+    if (!hit || (!complete && !(+hit.doubanId > 0) && !(hit.routes?.length >= 2))) return false;
+    ac.abort();
+    if (_searchAbort === ac) _searchAbort = null;
+    setSearchLoading(false);
+    // Keep the search page on the stack. Returning to it must never start another movie.
+    openDetail({ ...hit, _quickTarget: { ...movie, year: movie.year || hit.year } });
+    return true;
+  };
   let lastPaintAt = 0;
   try {
     const finalResults = await NovaLocal.searchVodMulti(q, {
@@ -3423,13 +3899,15 @@ async function doSearch(q, _fromBack) {
         if (!fromCache && now - lastPaintAt < 260) return;
         lastPaintAt = now;
         _searchCache.set(q, { ts: now, results: partialList, activeCat: _searchCache.get(q)?.activeCat || "全部" });
-        renderSearchResults(q, !fromCache);
+        if (!playMatch(partialList, false)) renderSearchResults(q, !fromCache);
       },
     });
     if (mine !== viewRequest || ac.signal.aborted) return;
     if (_searchCache.size >= 25) _searchCache.delete(_searchCache.keys().next().value);
     _searchCache.set(q, { ts: Date.now(), results: finalResults, activeCat: _searchCache.get(q)?.activeCat || "全部" });
+    if (playMatch(finalResults, true)) return;
     renderSearchResults(q, false);
+    if (movie && finalResults.length) toast("无法确认是同一部电影，请选择片源");
   } catch (e) {
     if (mine === viewRequest) $("#view").innerHTML = backBar("搜索：" + q) + `<div class="empty">${esc(e.message || "搜索失败")}</div>`;
   } finally {
@@ -3504,6 +3982,8 @@ function updatePlayerLoadingSpeed(bps) {
 }
 
 function hidePlayerLoading() {
+  clearTimeout(P._net.autoSwitch);
+  P._net.autoSwitch = null;
   clearTimeout(P._net.stallTimer);
   P._net.stallTimer = null;
   P._net.visible = false;
@@ -3624,6 +4104,7 @@ function syncVodToolButtons() {
   $("#btnFsEp")?.classList.toggle("hidden", !hasMulti);
   if ($("#btnFsEp")) $("#btnFsEp").textContent = isLive ? "换台" : "选集";
   $("#rateSel")?.classList.toggle("hidden", isLive);
+  syncChoices($("#playerLayer"));
   const title = $("#fsEpDrawer .fs-ep-head span");
   if (title) title.textContent = isLive ? "换台" : "选集";
   const fav = $("#playerFav");
@@ -3821,29 +4302,64 @@ function renderEpisodes() {
     renderPagedEpisodes(fsBody, P.eps, P.idx, (i) => { selectEpisodeIndex(i); openFsEpDrawer(false); }, P._epState, false);
   }
 }
-async function retryManagedPlayback(mountToken) {
+function rankRoutes(routes, preferred) {
+  const stats = get("vod_route_stats", {});
+  const now = Date.now();
+  return routes.slice().sort((a,b) => Number(b === preferred) - Number(a === preferred) ||
+    NovaLocal.routeHealth(a.srcId, stats, now) - NovaLocal.routeHealth(b.srcId, stats, now));
+}
+
+function recordRoute(token, event) {
+  const sample = P.sample;
+  if (!sample?.id || token !== P.mountToken || token !== sample.token || sample[event]) return;
+  sample[event] = true;
+  set("vod_route_stats", NovaLocal.nextRouteStats(get("vod_route_stats", {}), sample.id, event, Date.now() - sample.at));
+}
+
+// A buffering event alone is not a failure. Only switch when playback really stayed stuck.
+function watchBuffering(v) {
+  if (P.isLive || !P.managed || P._net.autoSwitch || v.seeking || v.paused) return;
+  const token = P.mountToken, position = v.currentTime;
+  P._net.autoSwitch = setTimeout(() => {
+    if (token !== P.mountToken) return;
+    P._net.autoSwitch = null;
+    if (!P._net.visible || document.hidden || v.paused || v.ended || v.seeking || v.readyState >= 3 ||
+        Math.abs(v.currentTime - position) > .5 || $("#playerLayer").classList.contains("hidden")) return;
+    recordRoute(token, "stall");
+    if (get("vod_auto_stall", true) && P.managed?.backupGroups?.length) retryManagedPlayback(token, true);
+  }, 12000);
+}
+
+async function retryManagedPlayback(mountToken, buffered = false) {
   const ctx = P.managed;
-  if (!ctx || P.isLive || ctx.retrying || mountToken !== P.mountToken || ctx.attempts >= 3) return false;
+  if (!ctx || P.isLive || ctx.retrying || mountToken !== P.mountToken) return false;
+  if (!buffered) recordRoute(mountToken, "error");
+  if (ctx.attempts >= 3) {
+    if (!buffered) tip("自动换线已达上限，请手动选择线路");
+    return false;
+  }
   ctx.retrying = true;
   const label = P.eps[P.idx]?.name || "";
   const saved = getProgress(P.vodKey);
   const time = $("#video")?.currentTime || (saved?.idx === P.idx ? saved.time : 0);
   const active = () => P.managed === ctx && !$("#playerLayer").classList.contains("hidden") && mountToken === P.mountToken;
+  const wantLang = detectVodLangTag(label) || detectVodLangTag(ctx.allGroups?.[ctx.activeGroupIdx]?.name);
+  const compatible = group => {
+    if (/预告|片段|解说|花絮|trailer/i.test(group.name || "")) return -1;
+    const index = matchEpisodeIndex(group.episodes, label, -1);
+    const ep = group.episodes?.[index];
+    if (!ep?.url || ep.url === P.eps[P.idx]?.url) return -1;
+    const lang = detectVodLangTag(ep.name) || detectVodLangTag(group.name);
+    return wantLang && lang !== wantLang ? -1 : index;
+  };
   try {
-    if (Array.isArray(ctx.backupGroups) && ctx.backupGroups.length > 0) {
-      const wantLang = detectVodLangTag(label);
-      if (wantLang) {
-        // 优先尝试含同语种分集或同语种线路名的备用线路，避免普通话掉线后误切粤语
-        ctx.backupGroups.sort((a, b) => {
-          const aMatch = (a.episodes || []).some((e) => detectVodLangTag(e?.name) === wantLang) || detectVodLangTag(a.name) === wantLang ? 0 : 1;
-          const bMatch = (b.episodes || []).some((e) => detectVodLangTag(e?.name) === wantLang) || detectVodLangTag(b.name) === wantLang ? 0 : 1;
-          return aMatch - bMatch;
-        });
-      }
+    if (ctx.backupGroups?.length) {
+      ctx.backupGroups = rankRoutes(ctx.backupGroups);
       while (ctx.backupGroups.length > 0) {
         const nextGrp = ctx.backupGroups.shift();
         const eps = nextGrp.episodes || [];
-        const index = matchEpisodeIndex(eps, label, -1);
+        const index = compatible(nextGrp);
+        if (nextGrp.srcId && nextGrp.vodId) ctx.tried.add(nextGrp.srcId + ":" + nextGrp.vodId);
         if (index < 0) continue;
         ctx.attempts++;
         if (Array.isArray(ctx.allGroups)) {
@@ -3861,6 +4377,7 @@ async function retryManagedPlayback(mountToken) {
         return true;
       }
     }
+    if (buffered) return false; // Keep playing while there is no confirmed alternative.
     const cards = await NovaLocal.searchVodMulti(ctx.item.name, {
       sources: getVodSources(),
       allowAdult: isAdultAllowed(),
@@ -3870,7 +4387,7 @@ async function retryManagedPlayback(mountToken) {
     for (const card of cards) {
       if (!active()) return false;
       if (!NovaLocal.sameWork(ctx.item, card)) continue;
-      for (const rt of (card.routes || [])) {
+      for (const rt of rankRoutes(card.routes || [])) {
         if (ctx.attempts >= 3) break;
         const key = rt.srcId + ":" + rt.id;
         if (ctx.tried.has(key)) continue;
@@ -3879,7 +4396,7 @@ async function retryManagedPlayback(mountToken) {
         const detail = await NovaLocal.fetchVodDetail(rt.srcId, rt.id, getVodSources(), []).catch(() => null);
         if (!active()) return false;
         if (!detail?.groups?.length || !NovaLocal.sameWork(ctx.item, detail)) continue;
-        const group = detail.groups.find(g => matchEpisodeIndex(g.episodes, label, -1) >= 0);
+        const group = detail.groups.find(g => compatible(g) >= 0);
         if (!group) continue;
         const eps = group.episodes;
         const index = matchEpisodeIndex(eps, label, -1);
@@ -3893,7 +4410,7 @@ async function retryManagedPlayback(mountToken) {
         return true;
       }
     }
-    tip("当前影片暂无其他可用备用线路");
+    if (active()) tip("当前影片暂无其他可用备用线路");
     return false;
   } catch {
     return false;
@@ -3904,6 +4421,7 @@ async function retryManagedPlayback(mountToken) {
 
 function destroyPlayers() {
   P.mountToken = (P.mountToken || 0) + 1;
+  P.sample = null;
   P.clearSeek?.();
   P.clearSeek = null;
   abortVodPrefetch();
@@ -3944,6 +4462,9 @@ function switchToPlayerGroup(groupIdx) {
   const resumeSec = (v && isFinite(v.currentTime) && v.currentTime > 1) ? v.currentTime : (getProgress(P.vodKey)?.time || 0);
 
   ctx.activeGroupIdx = groupIdx;
+  ctx.attempts = 0;
+  ctx.backupGroups = ctx.allGroups.filter(g => g !== grp);
+  ctx.tried = new Set(ctx.allGroups.map(g => g.srcId + ":" + g.vodId));
   if (ctx.generation !== undefined) ctx.generation++;
   P.eps = eps;
   P.idx = targetIdx;
@@ -4080,10 +4601,13 @@ async function ensureHlsReady() {
   }
   return false;
 }
-async function mountSource(url, seekTime = 0, _proxyTried = false) {
+async function mountSource(url, seekTime = 0, nativeHls = false) {
   destroyPlayers();
   stopMusicForVideo();
   const mountToken = P.mountToken;
+  if (!P.isLive && P.managed) {
+    P.sample = {token: mountToken, at: Date.now(), id: P.managed.allGroups?.[P.managed.activeGroupIdx]?.srcId};
+  }
   const v = $("#video");
   const skipCfg = (!P.isLive && P.vodKey) ? getSkipCfg(P.vodKey) : null;
   const introTarget = (skipCfg && skipCfg.enabled && skipCfg.intro > 0 && seekTime < skipCfg.intro) ? skipCfg.intro : 0;
@@ -4110,12 +4634,13 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
   const isFlv = /\.flv(\?|$)/i.test(url);
   const isMp4 = /\.(mp4|mkv|webm|ts)(\?|$)/i.test(url);
   $("#qualitySel").innerHTML = "<option>自动</option>";
+  syncChoices($("#playerLayer"));
   paintRange($("#seek"), 0, 0);
   tip("");
   showPlayerLoading("正在连接视频流…");
-  if (isHls) await ensureHlsReady();
+  if (isHls && !nativeHls) await ensureHlsReady();
   if (mountToken !== P.mountToken) return;
-  if (isHls && window.Hls && Hls.isSupported()) {
+  if (isHls && !nativeHls && window.Hls && Hls.isSupported()) {
     const hlsCfg = {
       maxBufferLength: 30,
       manifestLoadingTimeOut: 18000,
@@ -4167,11 +4692,13 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
     });
     P.hls.loadSource(url); P.hls.attachMedia(v);
     P.hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (mountToken !== P.mountToken) return;
       tip("");
       showPlayerLoading("正在缓冲首帧…");
       v.play().catch(() => {});
       const lv = P.hls.levels || [];
       $("#qualitySel").innerHTML = "<option value='-1'>自动</option>" + lv.map((l, i) => `<option value="${i}">${Math.round((l.height || l.bitrate / 1000))}P</option>`).join("");
+      syncChoices($("#playerLayer"));
       if (!P.isLive && P.eps && P.idx + 1 < P.eps.length && P.eps[P.idx + 1]?.url) {
         const nextUrl = P.eps[P.idx + 1].url;
         P._prefetchTimer = setTimeout(() => {
@@ -4182,7 +4709,7 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
       }
     });
     P.hls.on(Hls.Events.ERROR, (_e, d) => {
-      if (!d.fatal) return;
+      if (mountToken !== P.mountToken || !d.fatal) return;
       if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !softMediaRecovered && P.hls) {
         softMediaRecovered = true;
         P.hls.recoverMediaError();
@@ -4197,10 +4724,7 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
         return;
       }
       if (!P.isLive && v.canPlayType("application/vnd.apple.mpegurl")) {
-        destroyPlayers();
-        v.src = url;
-        v.play().catch(() => {});
-        tip("");
+        return mountSource(url, v.currentTime || seekTime, true);
       } else if (P.isLive) {
         tip(
           `<span>当前直播频道暂不可用 (${esc(d.details || d.type || "连接失败")})</span>` +
@@ -4213,7 +4737,6 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
         else retryManagedPlayback(mountToken);
       }
     });
-    P.hls.on(Hls.Events.LEVEL_SWITCHED, (_e, d) => { if (P.hls.autoLevelEnabled) $("#qualitySel").value = String(d.level); });
   } else if (isFlv && window.flvjs && flvjs.isSupported()) {
     P.flv = flvjs.createPlayer({ type: "flv", url, isLive: true });
     P.flv.attachMediaElement(v); P.flv.load(); P.flv.play().catch(() => {});
@@ -4236,7 +4759,8 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
       $("#nextLiveChBtn")?.addEventListener("click", () => selectEpisodeIndex((P.idx + 1) % P.eps.length));
       return;
     }
-    if(P.managed && await retryManagedPlayback(mountToken))return;
+    if (P.managed && (P.managed.retrying || await retryManagedPlayback(mountToken))) return;
+    if (mountToken !== P.mountToken) return;
     const kw = (P.title || "").split(" · ")[0].trim();
     tip(
       `<span>当前线路无法播放</span>` +
@@ -4246,7 +4770,12 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
     const btn = $("#switchSrcBtn");
     if (btn) btn.onclick = () => { closePlayer(); doSearch(kw); };
   };
-  v.onplaying = () => { tip(""); };
+  v.onplaying = () => {
+    if (mountToken !== P.mountToken) return;
+    tip("");
+    recordRoute(mountToken, "start");
+    if (!P.isLive && P.managed?.libraryItem) updateShelfPlayback(P.managed.libraryItem, false);
+  };
   v.onloadedmetadata = () => {
     const savedRate = parseFloat(get("vod_rate", "1") || "1") || 1;
     const sel = $("#rateSel");
@@ -4256,8 +4785,16 @@ async function mountSource(url, seekTime = 0, _proxyTried = false) {
     }
     const rate = parseFloat(sel?.value || String(savedRate) || "1") || 1;
     v.playbackRate = P.isLive ? 1 : rate;
+    syncChoices($("#playerLayer"));
   };
   v.onended = () => {
+    if (mountToken !== P.mountToken) return;
+    if (!P.isLive && P.managed?.libraryItem && P.eps.length === 1 && !historyBlocked.has(P.vodKey)
+        && !/预告|片段|解说|花絮|trailer/i.test(P.eps[0].name)) {
+      const item = P.managed.libraryItem;
+      if ((item.section || NovaLocal.classifyVodSection(item.typeName,item.name)) === "movie" || item.type === "movie")
+        updateShelfPlayback(item, true);
+    }
     if (!P.isLive && P.eps && P.idx + 1 < P.eps.length) {
       const nextEp = P.eps[P.idx + 1];
       selectEpisodeIndex(P.idx + 1);
@@ -4738,11 +5275,13 @@ async function openCastModal() {
   v.addEventListener("waiting", () => {
     if (!$("#playerLayer")?.classList.contains("hidden") && (v.currentSrc || P.hls || P.flv)) {
       showPlayerLoading("视频缓冲中…");
+      watchBuffering(v);
     }
   });
   v.addEventListener("stalled", () => {
     if (!$("#playerLayer")?.classList.contains("hidden") && !v.paused && (v.currentSrc || P.hls || P.flv)) {
       showPlayerLoading("网络较慢，正在缓冲…");
+      watchBuffering(v);
     }
   });
   v.addEventListener("seeking", () => {
@@ -5641,10 +6180,13 @@ function backupData(obj) {
   const d = obj?.data ?? obj;
   if (!d || typeof d !== "object" || Array.isArray(d) || ![K.SOURCE, ...SYNC_KEYS, "music_fav"].some(k => d[k] != null))
     throw new Error("请选择 NovaHub 备份文件");
-  for (const k of ["like","history","music_favs","music_fav","music_hist","channels","source","nh_music_sources_v3"]) {
+  for (const k of ["like","history","vod_library","music_favs","music_fav","music_hist","channels","source","nh_music_sources_v3"]) {
     if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => !x || typeof x !== "object" || Array.isArray(x))))
       throw new Error("备份列表格式不正确");
   }
+  if (d.vod_library?.some(x => !x.srcId || !x.id || !x.name || !Array.isArray(x.lists) || !Array.isArray(x.days) ||
+      x.lists.some(l => typeof l !== "string") || x.days.some(n => !Number.isInteger(n) || n<0 || n>6) ||
+      !["","watching","want","watched"].includes(x.status))) throw new Error("影视库数据格式不正确");
   for (const k of ["music_fav_groups","nh_shist_vod","nh_shist_music","live_favs"])
     if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => typeof x !== "string"))) throw new Error("备份分组格式不正确");
   for (const k of ["progress","history_deleted","skip_cfg","m_lrc_offsets","m_lrc_custom"])
@@ -5654,7 +6196,7 @@ function backupData(obj) {
 async function confirmRestore(obj) {
   const d = backupData(obj);
   const count = (d.music_favs || d.music_fav || []).length;
-  if (!await modal("合并备份", `备份中有 ${d.like?.length || 0} 部收藏、${count} 首歌和 ${d.history?.length || 0} 条历史。保留本机收藏和歌单，重复项只留一份。观看进度按记录合并，已删除的历史仍会删除。`)) return false;
+  if (!await modal("合并备份", `备份中有 ${d.vod_library?.length || 0} 条影视库记录、${d.like?.length || 0} 部收藏、${count} 首歌和 ${d.history?.length || 0} 条历史。保留本机收藏和歌单，重复项只留一份。观看进度按记录合并，已删除的历史仍会删除。`)) return false;
   restore(obj);
   return true;
 }
@@ -5663,7 +6205,7 @@ function restore(obj) {
   const state = NovaHistory.merge(historyState(), d);
   const next = Object.fromEntries(["history","progress","history_deleted","history_cleared_at"].map(k => [k,state[k]]));
   const keys = {
-    like: NovaHistory.key, music_favs: songKey, music_hist: songKey,
+    like: NovaHistory.key, vod_library: shelfId, music_favs: songKey, music_hist: songKey,
     nh_music_sources_v3: s => s.id || s.api,
     channels: c => c.url, music_fav_groups: String, live_favs: String, nh_shist_music: String, nh_shist_vod: String
   };
@@ -5676,6 +6218,13 @@ function restore(obj) {
       if (!id || seen.has(id)) return false;
       seen.add(id);
       return true;
+    });
+  }
+  if (next.vod_library) {
+    const incoming = new Map(d.vod_library.map(x => [shelfId(x),x]));
+    next.vod_library = next.vod_library.map(x => {
+      const match = incoming.get(shelfId(x));
+      return match ? {...x, lists:[...new Set([...x.lists,...match.lists])]} : x;
     });
   }
   if (next.channels) next.channels = mergeLiveChannels(next.channels);
@@ -5908,8 +6457,10 @@ function renderMe() {
           <option value="5000" ${curTimeout === 5000 ? "selected" : ""}>5.0 秒（推荐标准）</option>
           <option value="8000" ${curTimeout === 8000 ? "selected" : ""}>8.0 秒（弱网兼容）</option>
         </select>
+        <label class="shelf-check"><input type="checkbox" id="autoStall" ${get("vod_auto_stall",true) ? "checked" : ""}>卡顿 12 秒后自动换到同集备用线路</label>
       </div>`);
     if (!ok) return;
+    set("vod_auto_stall", !!$("#autoStall").checked);
     set(VOD_CONCURRENCY_KEY, Number($("#selVodConc")?.value || 8));
     set(VOD_TIMEOUT_KEY, Number($("#selVodTimeout")?.value || 5000));
     renderMe();
@@ -6225,12 +6776,12 @@ window.__nhWebHotfixDone = async (res) => {
   if (!res) return;
   if (res.updated) {
     const ok = await modal(
-      "发现最新界面热更新 (" + (res.version || "新版") + ")",
-      `<div class="hint" style="font-size:13px;line-height:1.65">${esc(res.notes || "已完成静态包热更新下载")}。<br>点击确定立即无损刷新生效！</div>`
+      "发现界面热更新 " + (res.build || res.version || ""),
+      `<div class="hint" style="font-size:13px;line-height:1.65">${esc(res.notes || "网页更新已下载")}<br>点「确定」刷新界面，无需重装。</div>`
     );
     if (ok) location.reload();
   } else if (res.manual) {
-    toast(res.ok ? `当前已是最新界面包 (${res.version || WEB_VERSION})` : ("热更检查失败：" + (res.error || "请检查网络")));
+    toast(res.ok ? `当前已是最新界面包 (${res.build || res.version || WEB_VERSION})` : ("热更检查失败：" + (res.error || "请检查网络")));
   }
 };
 
