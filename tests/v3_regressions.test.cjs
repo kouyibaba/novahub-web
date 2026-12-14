@@ -426,4 +426,8 @@ test("豆瓣海报支持另一尺寸和片库同片同年回退，不使用陌�
   const empty = {dataset: img.dataset, isConnected:true};
   ctx._dbPosterRetry(empty);
   assert.equal(empty.src,'https://fixture.invalid/right');
+  run("_homeState.items=[{name:'盗梦空间（国语版）',year:'2010',pic:'https://fixture.invalid/dub'}]");
+  const dubbed = {dataset:{title:'盗梦空间',type:'movie',year:'2010'}, isConnected:true, replaceWith:noop};
+  ctx._dbPosterRetry(dubbed);
+  assert.equal(dubbed.src,'https://fixture.invalid/dub');
 });

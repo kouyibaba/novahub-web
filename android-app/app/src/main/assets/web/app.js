@@ -2227,7 +2227,11 @@ window._dbPosterRetry = img => {
   }
   img.onerror = null;
   const {title, year, type} = img.dataset;
-  const matches = item => item.pic && NovaLocal.normalizeVodTitleKey(item.name) === NovaLocal.normalizeVodTitleKey(title)
+  // Only cover art is shared by dubbed editions. Playback must keep its language and episode.
+  const coverKey = name => NovaLocal.normalizeVodTitleKey(String(name || "").trim()
+    .replace(/[（(【](?:原声|國語|国语|粤语|粵語|普通话|英语|日语|国配|中英双语)版?[）)】]$/, ""));
+  const titleKey = coverKey(title);
+  const matches = item => item.pic && titleKey && coverKey(item.name) === titleKey
     && (!year || year === String(item.year)) && (type !== "movie" || item.section !== "tv")
     && /^https:\/\//i.test(item.pic) && !NovaLocal.doubanPoster(item.pic);
   const use = item => {
