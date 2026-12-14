@@ -1,10 +1,10 @@
 {
-  "versionCode": 19,
-  "versionName": "3.2.0",
+  "versionCode": 20,
+  "versionName": "3.2.1",
   "force": false,
-  "notes": "星隅 3.2.0\n新增 14 个点播接口和 26 个直播频道，直播支持按名称、台号搜索、收藏和最近观看。\n固定底部导航，首页支持一键续播。双击视频左右侧快退或快进 10 秒，双击中间暂停。\n修复切换线路后进度错位、重复收藏、同名影片混淆和通知跳错作品。\n新安装从空白资料开始。改进备份合并、取消请求、追剧轮询、离线缓存和界面更新校验。",
-  "sha256": "da4e90ce239ca91306468c30eac2b20778e2aac9a8bc91de523c91de13962cb9",
-  "size": 204637,
+  "notes": "星隅 3.2.1\n顶部切换影视放映和无损音乐，两个模块恢复各自的底栏。\n影视新增独立的电影 TOP10，可按 27 种类型查看豆瓣高分电影，点击片名直接搜片。\n修复豆瓣海报加载失败，优化热榜切换与弱网时的榜单展示。",
+  "sha256": "bb1e6526bbd8a39ec538066eb322378d1c53d1b478f53cb91a494d69a65e1453",
+  "size": 220301,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
-  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.0/NovaHub-v3.2.0.apk"
+  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.1/NovaHub-v3.2.1.apk"
 }
