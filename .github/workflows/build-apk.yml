@@ -2,7 +2,7 @@ name: Build & Publish NovaHub Android APK
 
 on:
   push:
-    branches: [ main, 'codex/novahub-v320-20261214' ]
+    branches: [ main, 'codex/novahub-v321-20261214' ]
     paths:
       - 'android-app/**'
       - '.github/workflows/build-apk.yml'

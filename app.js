@@ -1,7 +1,7 @@
-/* NovaHub · 星隅 v3.2.0 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
+/* NovaHub · 星隅 v3.2.1 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
 "use strict";
 
-const WEB_VERSION = "v3.2.0";
+const WEB_VERSION = "v3.2.1";
 
 /* ============ 1. 本地存储与 WebDAV 变动自动备份防抖 ============ */
 const K = {
@@ -119,6 +119,7 @@ const isAppClient = () => !!(window.NovaNative && typeof window.NovaNative.getAp
 const IC = {
   brand: `<svg class="svg-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5 14.5 9.5 21.5 12l-7 2.5L12 21.5l-2.5-7-7-2.5 7-2.5L12 2.5Z"/><circle cx="12" cy="12" r="2.1" fill="#0C0D10"/></svg>`,
   search: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>`,
+  chart: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 11h6v10H3zM9 4h6v17H9zM15 14h6v7h-6z"/></svg>`,
   film: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 4v16M16.5 4v16M3 9.5h4.5M16.5 9.5H21M3 14.5h4.5M16.5 14.5H21"/></svg>`,
   music: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6.2l11-2v11.8"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>`,
   tv: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.5"/><path d="m8.5 2.5 3.5 4 3.5-4"/></svg>`,
@@ -297,6 +298,7 @@ if (!["vod", "music"].includes(appMode)) appMode = "vod";
 
 const routes = {
   home: renderHome,
+  charts: () => renderMovieCharts(),
   live: renderLive,
   webdav: renderWebdav,
   me: renderMe,
@@ -416,15 +418,27 @@ const backBar = (title) => `<header class="back-bar"><button class="nav-back" ty
 
 function renderTabbar() {
   const tb = $("#tabbar");
-  const tabs = [
-    {route:"home", icon:"film", text:"影视"},
-    {route:"live", icon:"tv", text:"直播"},
-    {route:"m_discover", icon:"music", text:"音乐"},
+  const music = appMode === "music";
+  const tabs = music ? [
+    {route:"m_discover", icon:"disc", text:"曲库"},
+    {route:"m_player", icon:"headphones", text:"播放器"},
     {route:"m_fav", icon:"heart", activeIcon:"heartFill", text:"歌单"},
-    {route:"me", icon:"user", text:"我的"},
+  ] : [
+    {route:"home", icon:"film", text:"影视"},
+    {route:"charts", icon:"chart", text:"电影 TOP10"},
+    {route:"live", icon:"tv", text:"电视"},
   ];
+  tabs.push({route:"me", icon:"user", text:"设置"});
+  tb.setAttribute("aria-label", music ? "音乐导航" : "影视导航");
+  $("#nhModePills").dataset.mode = appMode;
+  $("#nhModePills").querySelectorAll(".mode-pill").forEach(btn => {
+    const on = btn.dataset.m === appMode;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+    btn.onclick = () => { if (btn.dataset.m !== appMode) switchMode(btn.dataset.m); };
+  });
   tb.innerHTML = tabs.map((t) => {
-    const on = currentRoute === t.route || (currentRoute === "m_player" && t.route === "m_discover");
+    const on = currentRoute === t.route;
     return `<a href="#" class="tab ${on ? "active" : ""}" data-route="${t.route}" aria-current="${on ? "page" : "false"}"><span class="ico">${ico(on && t.activeIcon ? t.activeIcon : t.icon)}</span>${t.text}</a>`;
   }).join("");
   tb.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", (e) => {
@@ -434,9 +448,7 @@ function renderTabbar() {
       window.scrollTo({top: 0, behavior: "smooth"});
       return;
     }
-    const mode = route.startsWith("m_") ? "music" : route === "me" ? appMode : "vod";
-    if (mode !== appMode) switchMode(mode, route);
-    else go(route);
+    go(route);
   }));
 }
 
@@ -444,11 +456,13 @@ function updateTopbar() {
   const logo = $("#brandLogo");
   const inp = $("#searchInput");
   if (!logo || !inp) return;
-  const enabledCount = NovaLocal.selectActiveVodSources(getVodSources(), isAdultAllowed()).length;
-  logo.innerHTML = `<span class="brand-mark">${ico("brand")}</span><span>Nova<span class="brand-dot">.</span>Hub</span><span id="nhNodeBadge" class="nh-node-badge" role="button" tabindex="0" title="纯本地直连模式">${enabledCount}源</span>`;
+  const music = appMode === "music";
+  const enabledCount = music ? NovaLocal.getMusicSources().filter(s => s.enabled !== false).length
+    : NovaLocal.selectActiveVodSources(getVodSources(), isAdultAllowed()).length;
+  logo.innerHTML = `<span class="brand-mark">${ico("brand")}</span><span>Nova<span class="brand-dot">.</span>Hub</span><span id="nhNodeBadge" class="nh-node-badge" role="button" tabindex="0" title="${music ? "管理音乐源" : "管理影视源"}">${enabledCount}${music ? "音源" : "源"}</span>`;
   const badge = $("#nhNodeBadge");
   if (badge) {
-    badge.onclick = () => openVodSourceManagerModal();
+    badge.onclick = () => music ? openMusicSourceManagerModal() : openVodSourceManagerModal();
     badge.onkeydown = e => { if (e.key === "Enter" || e.key === " ") badge.click(); };
   }
   inp.placeholder = appMode === "music" ? "搜索无损歌曲、歌手或专辑" : "搜索剧名、电影或第几季";
@@ -660,6 +674,8 @@ function setSearchLoading(on) {
   }
 }
 function cancelActiveSearch(silent = false) {
+  chartRequest?.abort();
+  chartRequest = null;
   const hadActive = _searchLoading || !!_searchAbort;
   if (_searchAbort) {
     try { _searchAbort.abort(); } catch {}
@@ -2192,6 +2208,138 @@ function saveSelectedHomeSource(srcId) {
   try { localStorage.setItem(HOME_SOURCE_KEY, _homeState.selectedSource); } catch {}
 }
 
+/* 封面先尝试豆瓣提供的图片和另一种尺寸，再从已启用的片源匹配海报。 */
+function dbPoster(item) {
+  const url = NovaLocal.doubanPoster(item.pic);
+  const src = url ? `src="${esc(url)}"` : "data-no-cover";
+  return `<img ${src} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+    data-title="${esc(item.name)}" data-year="${esc(item.year || "")}" data-type="${esc(item.type)}"
+    onerror="_dbPosterRetry(this)">`;
+}
+
+let posterQueue = Promise.resolve();
+window._dbPosterRetry = img => {
+  const url = NovaLocal.doubanPoster(img.src || "");
+  if (!img.dataset.resized && url.includes("/s_ratio_poster/")) {
+    img.dataset.resized = "1";
+    img.src = url.replace("/s_ratio_poster/", "/m_ratio_poster/");
+    return;
+  }
+  img.onerror = null;
+  const {title, year, type} = img.dataset;
+  const matches = item => item.pic && NovaLocal.normalizeVodTitleKey(item.name) === NovaLocal.normalizeVodTitleKey(title)
+    && (!year || year === String(item.year)) && (type !== "movie" || item.section !== "tv")
+    && /^https:\/\//i.test(item.pic) && !NovaLocal.doubanPoster(item.pic);
+  const use = item => {
+    if (!img.isConnected) return;
+    const missing = () => _imgPh(img, "film", "db-cover-missing");
+    if (!item) return missing();
+    img.onerror = missing;
+    img.src = item.pic;
+  };
+  const local = _homeState.items.find(matches);
+  if (local || !title || !NovaLocal.hasNativeHttp()) return use(local);
+  // Limit concurrent work on a weak connection. Never issue a full multi-source search for a poster.
+  posterQueue = posterQueue.then(async () => {
+    if (!img.isConnected) return;
+    const results = await NovaLocal.searchVodMulti(title, {
+      sources: getVodSources(), maxSources: 1, timeoutMs: 2400, allowAdult: false
+    });
+    use(results.find(matches));
+  }).catch(() => use(null));
+};
+
+function searchChartMovie(item) {
+  if (!item?.name) return;
+  $("#searchInput").value = item.name;
+  syncSearchClear();
+  doSearch(item.name);
+}
+
+let chartGenre = Number(get("nh_movie_genre", 11));
+let chartRequest = null;
+async function renderMovieCharts() {
+  const mine = ++viewRequest;
+  const genres = NovaLocal.MOVIE_GENRES;
+  if (!genres.some(([id]) => id === chartGenre)) chartGenre = 11;
+  $("#view").innerHTML = `
+    <section class="movie-charts">
+      <header class="live-heading"><h1>电影 TOP10</h1>
+        <button type="button" class="btn ghost" id="refreshChart">刷新</button>
+      </header>
+      <div class="chart-pick">
+        <div id="chartTabs" class="m-chips" role="group" aria-label="常用电影类型">
+          ${genres.slice(0, 6).map(([id,name]) => `<button type="button" class="m-chip" data-genre="${id}">${esc(name)}</button>`).join("")}
+        </div>
+        <label class="chart-all">全部类型 ${ico("chevronDown")}
+          <select id="chartGenre" aria-label="全部电影类型">
+            ${genres.map(([id,name]) => `<option value="${id}">${esc(name)}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      <div class="chart-caption"><strong id="chartName"></strong><span id="chartTime" role="status"></span></div>
+      <div class="chart-info">豆瓣高分区最多取 100 部，按评分排序，同分看评价人数</div>
+      <ol class="chart-list" id="chartList"></ol>
+    </section>`;
+  const list = $("#chartList"), pick = $("#chartGenre"), status = $("#chartTime");
+  const refresh = $("#refreshChart");
+  const load = async (id, forceRefresh = false) => {
+    const genre = genres.find(([code]) => code === id);
+    if (!genre) return;
+    chartRequest?.abort();
+    const ac = chartRequest = new AbortController();
+    const active = () => mine === viewRequest && !ac.signal.aborted && chartRequest === ac;
+    chartGenre = id;
+    set("nh_movie_genre", id);
+    pick.value = String(id);
+    $("#chartName").textContent = genre[1] + "榜";
+    $("#chartTabs").querySelectorAll("[data-genre]").forEach(btn => {
+      const on = Number(btn.dataset.genre) === id;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed",String(on));
+      if (on) btn.scrollIntoView?.({block:"nearest", inline:"nearest"});
+    });
+    refresh.disabled = true;
+    status.textContent = forceRefresh ? "正在刷新…" : "正在获取榜单…";
+    if (!forceRefresh || !list.children?.length) list.innerHTML = `<li>${renderSkeletonHtml("list", 5)}</li>`;
+    try {
+      const result = await NovaLocal.fetchMovieTop10(id, {forceRefresh, signal: ac.signal});
+      if (!active()) return;
+      const date = new Date(result.at);
+      const two = n => String(n).padStart(2,"0");
+      const day = `${date.getFullYear()}-${two(date.getMonth()+1)}-${two(date.getDate())}`;
+      const live = ["online","cache"].includes(result.from);
+      status.textContent = live ? `${day} ${two(date.getHours())}:${two(date.getMinutes())} 更新` : `暂未连上豆瓣 · ${day} 保存的榜单`;
+      list.innerHTML = result.items.map((item,i) => {
+        const meta = [item.year,item.region].filter(Boolean).join(" · ");
+        const votes = item.votes >= 10000 ? (item.votes / 10000).toFixed(1) + "万" : item.votes;
+        return `<li><button type="button" class="chart-movie" data-rank="${i}" aria-label="第${i+1}名，${esc(item.name)}，${esc(item.rate)}分，点击搜片">
+          <span class="chart-place">${String(i+1).padStart(2,"0")}</span>
+          <span class="chart-pic">${dbPoster(item)}</span>
+          <span class="chart-main"><strong>${esc(item.name)}</strong><small>${esc(meta)}</small></span>
+          <span class="chart-rating"><b>${esc(item.rate)}</b><small>${votes ? votes+"人评价" : "豆瓣评分"}</small></span>
+        </button></li>`;
+      }).join("");
+      list.querySelectorAll("img[data-no-cover]").forEach(window._dbPosterRetry);
+      list.querySelectorAll(".chart-movie").forEach(btn => {
+        btn.onclick = () => searchChartMovie(result.items[Number(btn.dataset.rank)]);
+      });
+    } catch {
+      if (!active()) return;
+      status.textContent = "暂时无法获取";
+      list.innerHTML = '<li class="empty">请检查网络，点击右上角刷新重试</li>';
+    } finally {
+      if (active()) { refresh.disabled = false; chartRequest = null; }
+    }
+  };
+  $("#chartTabs").querySelectorAll("[data-genre]").forEach(btn => {
+    btn.onclick = () => load(Number(btn.dataset.genre));
+  });
+  pick.onchange = () => load(Number(pick.value));
+  refresh.onclick = () => load(chartGenre, true);
+  await load(chartGenre);
+}
+
 function renderHome() {
   const mine = ++viewRequest;
   const likes = get(K.LIKE, []);
@@ -2304,13 +2452,15 @@ function renderHome() {
     }
   }
 
+  let hotRequest = 0;
   const loadDoubanHot = async () => {
+    const request = ++hotRequest;
     const grid = $("#doubanGrid");
     if (!grid || _homeState.doubanCollapsed) return;
     grid.innerHTML = `<div class="hint" style="padding:8px 2px">正在加载豆瓣高分热榜…</div>`;
     try {
       const items = await NovaLocal.fetchDoubanHotList(_homeState.doubanTab, { limit: 18 });
-      if (mine !== viewRequest || !$("#doubanGrid")) return;
+      if (mine !== viewRequest || request !== hotRequest || !$("#doubanGrid")) return;
       if (!items.length) {
         $("#doubanGrid").innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜暂未返回数据，可直接在下方浏览片源片库</div>`;
         return;
@@ -2318,23 +2468,20 @@ function renderHome() {
       $("#doubanGrid").innerHTML = items.map((it, idx) => `
         <button class="db-card" data-dbi="${idx}" type="button" title="${esc(it.name)}">
           <div class="db-poster-wrap">
-            ${it.pic ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(it.pic)}" onerror="_imgPh(this,'film','poster-ph')">` : `<div class="poster-ph">${ico("film")}</div>`}
+            ${dbPoster(it)}
             ${it.rate ? `<span class="db-rate">★ ${esc(it.rate)}</span>` : ""}
             ${it.isNew ? `<span class="db-new">新</span>` : ""}
           </div>
           <div class="db-name">${esc(it.name)}</div>
         </button>`).join("");
-      $("#doubanGrid").querySelectorAll(".db-card").forEach((btn) => {
+      grid.querySelectorAll("img[data-no-cover]").forEach(window._dbPosterRetry);
+      grid.querySelectorAll(".db-card").forEach((btn) => {
         btn.onclick = () => {
-          const item = items[Number(btn.dataset.dbi)];
-          if (!item) return;
-          const inp = $("#searchInput");
-          if (inp) { inp.value = item.name; syncSearchClear(); }
-          doSearch(item.name);
+          searchChartMovie(items[Number(btn.dataset.dbi)]);
         };
       });
     } catch {
-      if (mine === viewRequest && $("#doubanGrid")) {
+      if (mine === viewRequest && request === hotRequest && $("#doubanGrid")) {
         $("#doubanGrid").innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜连接较慢，可直接浏览下方片源片库</div>`;
       }
     }
@@ -5313,7 +5460,7 @@ async function openMusicSourceManagerModal() {
 function buildBackupPayloadObj() {
   return {
     version: 3,
-    app: "NovaHub-v3.2.0",
+    app: "NovaHub-v3.2.1",
     time: Date.now(),
     data: Object.fromEntries([K.SOURCE, ...SYNC_KEYS].map((k) => [k, get(k, null)])),
   };
@@ -5510,7 +5657,7 @@ function renderMe() {
     <div class="importer-hero">
       <div class="importer-hero-head">
         <div class="importer-hero-title">${ico("bolt")} 导入资源</div>
-        <span class="badge">纯本地 v3.2.0</span>
+        <span class="badge">纯本地 v3.2.1</span>
       </div>
       <div class="importer-hero-desc">
         粘贴订阅链接或选择文件，可导入影视源、直播频道、音源和歌单。
@@ -5759,8 +5906,8 @@ function renderMe() {
 
   if ($("#checkApkUpdate") && window.NovaNative) {
     try {
-      const ver = window.NovaNative.getAppVersion ? window.NovaNative.getAppVersion() : "v3.2.0";
-      $("#apkVerSub").textContent = `当前客户端壳版本：${ver}（直连 GitHub Releases 检测更新）`;
+      const ver = window.NovaNative.getAppVersion ? window.NovaNative.getAppVersion() : "v3.2.1";
+      $("#apkVerSub").textContent = `当前客户端壳版本：${ver}（通过 GitHub 检查更新）`;
     } catch {}
     $("#checkApkUpdate").onclick = () => {
       try { window.NovaNative.checkUpdate(); } catch { toast("触发更新检查失败"); }

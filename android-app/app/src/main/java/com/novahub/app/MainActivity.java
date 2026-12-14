@@ -137,6 +137,19 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 WebResourceResponse localResp = WebAssetManager.intercept(MainActivity.this, request);
                 if (localResp != null) return localResp;
+                if (trustedMainPage && !request.isForMainFrame() && "GET".equals(request.getMethod())) {
+                    String url = request.getUrl().toString();
+                    if (DoubanPoster.accepts(url)) {
+                        DoubanPoster.Image poster = DoubanPoster.load(url);
+                        if (poster != null) {
+                            return new WebResourceResponse(poster.mime, null,
+                                    new java.io.ByteArrayInputStream(poster.bytes));
+                        }
+                        // Trigger the image's own fallback, without repeating the same failed request.
+                        return new WebResourceResponse("text/plain", "UTF-8", 502, "Poster unavailable",
+                                java.util.Collections.emptyMap(), new java.io.ByteArrayInputStream(new byte[0]));
+                    }
+                }
                 return super.shouldInterceptRequest(view, request);
             }
 

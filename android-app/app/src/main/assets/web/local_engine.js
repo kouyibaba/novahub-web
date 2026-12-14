@@ -1711,6 +1711,69 @@
    * 6. v3.1.0 体验增强引擎：豆瓣热榜、实时搜索联想、歌词多候选与追剧更新监测
    * ============================================================================ */
 
+  // 豆瓣电影分类榜的公开类型编号，与热门推荐分开。
+  const MOVIE_GENRES = [
+    [11,"剧情"],[24,"喜剧"],[5,"动作"],[13,"爱情"],[17,"科幻"],[25,"动画"],
+    [10,"悬疑"],[19,"惊悚"],[20,"恐怖"],[1,"纪录片"],[23,"短片"],[14,"音乐"],
+    [7,"歌舞"],[28,"家庭"],[8,"儿童"],[2,"传记"],[4,"历史"],[22,"战争"],
+    [3,"犯罪"],[27,"西部"],[16,"奇幻"],[15,"冒险"],[12,"灾难"],[29,"武侠"],
+    [30,"古装"],[18,"运动"],[31,"黑色电影"]
+  ];
+
+  function doubanPoster(raw) {
+    const url = upgradeHttps(raw);
+    return /^https:\/\/img\d*\.doubanio\.com\/view\/photo\/[a-z0-9_]+\/public\/p\d+\.(?:jpe?g|png|webp)$/i.test(url) ? url : "";
+  }
+
+  function rankedMovies(rows) {
+    if (!Array.isArray(rows)) return [];
+    const ordered = rows.map(row => {
+      if (!row?.title || !row.id) return null;
+      const rate = Number(row.score || row.rating?.[0]);
+      if (!(rate > 0 && rate <= 10)) return null;
+      const name = decodeHtmlEntities(String(row.title)).trim();
+      if (!name) return null;
+      return {
+        id: String(row.id), name, rate: rate.toFixed(1),
+        votes: Math.max(0, Number(row.vote_count) || 0),
+        region: Array.isArray(row.regions) ? row.regions.slice(0, 2).join(" / ") : "",
+        year: String(row.release_date || "").match(/^\d{4}/)?.[0] || "",
+        pic: doubanPoster(row.cover_url || row.cover), type: "movie",
+      };
+    }).filter(Boolean).sort((a,b) => b.rate - a.rate || b.votes - a.votes);
+    const seen = new Set();
+    return ordered.filter(row => !seen.has(row.id) && seen.add(row.id)).slice(0,10);
+  }
+
+  async function fetchMovieTop10(genre, {forceRefresh = false, signal} = {}) {
+    const code = Number(genre);
+    if (!MOVIE_GENRES.some(([id]) => id === code)) throw new Error("未知电影类型");
+    const key = "movie_top10_v1:" + code;
+    const cached = await NovaCache.get(key);
+    if (signal?.aborted) throw new Error("已取消");
+    if (!forceRefresh && cached?.items?.length === 10 && Date.now() - cached.at < 3 * 3600000) {
+      return {...cached, from: "cache"};
+    }
+    try {
+      const rows = await fetchJson(`https://movie.douban.com/j/chart/top_list?type=${code}&interval_id=100:90&action=&start=0&limit=100`, {
+        headers: {"User-Agent": UA_DESKTOP, "Referer": "https://movie.douban.com/"},
+        timeoutMs: 7000, signal
+      });
+      const items = rankedMovies(rows);
+      if (signal?.aborted || items.length !== 10) throw new Error("未取得完整榜单");
+      const result = {items, at: Date.now()};
+      await NovaCache.set(key, result, 30 * 86400000, "vod");
+      return {...result, from: "online"};
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      const backup = root.__NH_MOVIE_CHARTS__?.[code];
+      if (cached?.items?.length === 10 && cached.at >= (backup?.at || 0)) return {...cached, from:"stale"};
+      const items = rankedMovies(backup?.items);
+      if (items.length === 10) return {items, at:backup.at, from:"bundled"};
+      throw err;
+    }
+  }
+
   const DOUBAN_HOT_TABS = [
     { id: "movie_hot", name: "热门电影", type: "movie", tag: "热门" },
     { id: "tv_cn", name: "热门国产剧", type: "tv", tag: "国产剧" },
@@ -1725,7 +1788,7 @@
     const opts = options || {};
     const tab = DOUBAN_HOT_TABS.find((t) => t.id === tabId) || DOUBAN_HOT_TABS[0];
     const limit = Math.max(6, Math.min(30, Number(opts.limit) || 20));
-    const cacheKey = `douban_hot_v1:${tab.id}:${limit}`;
+    const cacheKey = `douban_hot_v2:${tab.id}:${limit}`;
     if (!opts.forceRefresh) {
       const cached = await NovaCache.get(cacheKey);
       if (Array.isArray(cached) && cached.length > 0) return cached;
@@ -1748,7 +1811,7 @@
           id: String(it.id || title),
           name: title,
           rate: String(it.rate || "").trim(),
-          pic: upgradeHttps(it.cover || ""),
+          pic: doubanPoster(it.cover || it.cover_url),
           isNew: !!it.is_new,
           tag: tab.name,
           type: tab.type,
@@ -1935,6 +1998,9 @@
     CURATED_SUBSCRIPTION_URLS,
     BUILTIN_MUSIC_SOURCES,
     DOUBAN_HOT_TABS,
+    MOVIE_GENRES,
+    fetchMovieTop10,
+    doubanPoster,
     hasNativeHttp,
     httpRequest,
     fetchText,

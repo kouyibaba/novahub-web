@@ -451,7 +451,7 @@ test("4.8 v3.1.0 豆瓣热榜、搜索实时联想、追剧更新红点与歌词
 test("5. 前端控件、网速显示与三端静态资源一致性", () => {
   // 5.1 校验根目录、docs/ 与 android-app/app/src/main/assets/web/ 完全一致
   const webVer = JSON.parse(fs.readFileSync(path.join(ROOT, "web-version.json"), "utf8"));
-  assert.equal(webVer.version, "v3.2.0");
+  assert.equal(webVer.version, "v3.2.1");
   const allSynced = [...webVer.files, "web-version.json"];
   for (const name of allSynced) {
     const rootBytes = fs.readFileSync(path.join(ROOT, name));

@@ -17,7 +17,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=2026121402">
+<link rel="stylesheet" href="style.css?v=2026121403">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -71,6 +71,12 @@
 </header>
 <div id="topProgress" class="top-progress hidden" aria-hidden="true"></div>
 <div id="searchHistPop" class="search-hist-pop hidden"></div>
+
+<div id="nhModePills" class="mode-pills" role="group" aria-label="切换模块">
+  <span class="mode-pill-slider" aria-hidden="true"></span>
+  <button class="mode-pill" type="button" data-m="vod">影视放映</button>
+  <button class="mode-pill" type="button" data-m="music">无损音乐</button>
+</div>
 
 <!-- 主内容区（SPA 视图切换） -->
 <main id="view" class="view"></main>
@@ -169,10 +175,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=2026121402"></script>
-<script src="seed_data.js?v=2026121402"></script>
-<script src="source_importer.js?v=2026121402"></script>
-<script src="local_engine.js?v=2026121402"></script>
-<script src="app.js?v=2026121402"></script>
+<script src="history_state.js?v=2026121403"></script>
+<script src="seed_data.js?v=2026121403"></script>
+<script src="source_importer.js?v=2026121403"></script>
+<script src="local_engine.js?v=2026121403"></script>
+<script src="app.js?v=2026121403"></script>
 </body>
 </html>

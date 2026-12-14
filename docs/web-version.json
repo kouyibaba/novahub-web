@@ -1,7 +1,7 @@
 {
-  "version": "v3.2.0",
-  "build": 2026121402,
-  "notes": "新增点播和电视直播来源、收藏与续播，优化换线、触控、追剧和备份。",
+  "version": "v3.2.1",
+  "build": 2026121403,
+  "notes": "恢复影视和音乐独立导航，修复豆瓣海报，新增按电影类型浏览的评分 TOP10。",
   "files": [
     "index.html",
     "style.css",
@@ -15,13 +15,13 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "1287dc7395be4676e43fa79af13327205388574ae07a7f0428abdd1b77e5d68b",
-    "style.css": "0705e3caccc92151c3e1dfe8c9a1a794095e2d81a11dcea766193d4de480edd8",
-    "app.js": "2ed568ee3e4c5e847dcb55749f8a9abe465451e85c6a532498497f4c294dc974",
+    "index.html": "5a6357f2a239c3f91ea231576d87a7ba1a79a238be6f156a57aa8d9b7611b88f",
+    "style.css": "30a4e55ed0eed9e9964064850a0be3c756dfb2a2e5a03d432ea43de2db60900d",
+    "app.js": "1e8d8fe5f5ff4d3930feb04681160aa14b715b4781d34aef3b90a2dff30a5666",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
-    "seed_data.js": "523608d18f5f8cd2acc2b6b8247f406d47e84ef0f3e2a855e60ba36e6403ba96",
+    "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "e1e33569a1b7b9cb9e82f9de30d826e03c62ef8f6c8b49bf10f9761d1fe242e3",
-    "local_engine.js": "2200a9a6234befe1f71c773f16a20c03925086c6b6d0139c14e0c4ee002f9a0d",
+    "local_engine.js": "c0b60f83c95480935ef92c01d87ced0d0b88755bdc7a736615d8e4a1a3b2b5ee",
     "history_state.js": "27d4cce5ee6c2761cf5f10fbc0bb74ff66370a87c3d4b7f5e4f8bf7163d0333b",
     "icon.svg": "2a619ae7ebaf66b90de9b387eaa9798b77ff9ffd6381f9d367deac34fdd17bd6",
     "manifest.json": "48a67205a224b2d17a049d72cf8d86bbdf93f0a56845de455a822a68771efaeb"
