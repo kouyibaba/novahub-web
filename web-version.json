@@ -1,7 +1,7 @@
 {
   "version": "v3.2.1",
-  "build": 2026121405,
-  "notes": "新增今晚看什么、影视库和追剧日历，可自定义首页。豆瓣电影匹配后直达播放，卡顿时优选同集备用线路，统一底部选择面板。",
+  "build": 2026121406,
+  "notes": "音乐搜索默认查询 9 路来源，新增按来源筛选、分页和同曲备用线路。标有「需匹配」的结果仅提供曲目信息。",
   "files": [
     "index.html",
     "style.css",
@@ -15,13 +15,13 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "6555f08918b7fbb330b663fd25ee4962061542e381742e28efd2e69fdb82bf87",
-    "style.css": "e2bb2b9cb3e2179f532c8f25521f05a39a707a961a9dc3c4e510889562940584",
-    "app.js": "06cb71063e0a21efde23143ed7a3aeb52bae6e0278fae79e4abaae39c33c5a93",
+    "index.html": "27cecd5a32e818f9860af7da57d398942b585d1b5c61c7e1a522c32c84827a1b",
+    "style.css": "da26f68c204bb7002549d99e49eadf468c70bc6b6b1c362f054ba133ad7d9f6a",
+    "app.js": "6fb019f235dd3417474601b2aae40ed16ddaeb1fde9f4f6956a22ac1a47b8953",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
-    "source_importer.js": "e1e33569a1b7b9cb9e82f9de30d826e03c62ef8f6c8b49bf10f9761d1fe242e3",
-    "local_engine.js": "22a4458c3b026dd5048178b0d80e36162f3003e6bb7a10962e2663d4e49b286e",
+    "source_importer.js": "77a59932a1251bf498c6029c9356f899e32a6cc274af2e8fcfd6f81c9ace75e5",
+    "local_engine.js": "174fe93c1b0ef4022b41b577fc0f9f0d3c1c32af5178e78ce31bdec58dbb16e6",
     "history_state.js": "27d4cce5ee6c2761cf5f10fbc0bb74ff66370a87c3d4b7f5e4f8bf7163d0333b",
     "icon.svg": "2a619ae7ebaf66b90de9b387eaa9798b77ff9ffd6381f9d367deac34fdd17bd6",
     "manifest.json": "48a67205a224b2d17a049d72cf8d86bbdf93f0a56845de455a822a68771efaeb"

@@ -585,15 +585,20 @@
     if (!url) return null;
 
     if (isMetingOrMusicUrl(url)) {
-      const base = url.split("?")[0];
+      const endpoint = new URL(url);
+      const server = endpoint.searchParams.get("server") || endpoint.searchParams.get("source") || "netease";
+      const gd = /gdstudio/i.test(endpoint.hostname) || endpoint.searchParams.has("types");
+      for (const key of ["server","source","types","type","id","name","count","pages","br"]) endpoint.searchParams.delete(key);
+      endpoint.hash = "";
+      const base = endpoint.href;
       return {
         kind: "music_source",
         musicSource: {
           id: makeSourceId(base),
           name: friendlyNameFromUrl(base, "Meting音源"),
           api: base,
-          kind: /gdstudio/i.test(base) ? "gdstudio" : "meting",
-          server: "netease",
+          kind: gd ? "gdstudio" : "meting",
+          server,
           enabled: true,
         },
       };

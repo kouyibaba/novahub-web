@@ -557,7 +557,7 @@ function updateTopbar() {
     badge.onclick = () => music ? openMusicSourceManagerModal() : openVodSourceManagerModal();
     badge.onkeydown = e => { if (e.key === "Enter" || e.key === " ") badge.click(); };
   }
-  inp.placeholder = appMode === "music" ? "搜索无损歌曲、歌手或专辑" : "搜索剧名、电影或第几季";
+  inp.placeholder = appMode === "music" ? "搜索歌曲、歌手或专辑" : "搜索剧名、电影或第几季";
 }
 
 function switchMode(mode, targetRoute, afterRender) {
@@ -895,7 +895,8 @@ let mErrCount = 0;
 let mIsSearch = false;
 let mSearchQuery = "";
 let mSearchView = "track"; // "track" | "album"（搜索默认直接呈现在列表中的单曲）
-let mSrcFilter = "all"; // "all" | "kuwo" | "netease"
+let mSrcFilter = "all", mSearchNote = "", mCanPage = false, mPage = 1;
+let musicChartGeneration = 0;
 let mPlayToken = 0;
 let mSwitching = false;
 const DEFAULT_HOT_ARTISTS = ["周杰伦", "林俊杰", "陈奕迅", "G.E.M.邓紫棋", "薛之谦", "毛不易", "陶喆", "王菲"];
@@ -904,7 +905,8 @@ const audioEl = new Audio();
 audioEl.preload = "auto";
 audioEl.style.display = "none";
 if (document.body) document.body.appendChild(audioEl);
-const songKey = (s) => (s ? `${s.source || "netease"}:${s.id || s.name}` : "");
+// Keep the same favorites, lyric offsets and offline cache keys as older NetEase chart entries.
+const songKey = (s) => (s ? `${s.source === "netease" ? "gd:netease" : s.source || "netease"}:${s.id || s.name}` : "");
 const getMusicFavs = () => get("music_favs", []);
 const isMusicFav = (song) => !!song && getMusicFavs().some((x) => songKey(x) === songKey(song));
 function toggleMusicFav(song) {
@@ -965,6 +967,8 @@ function parseLrc(raw) {
 
 
 async function loadChart(chartId = curChart) {
+  const generation = ++musicChartGeneration;
+  mSrcFilter = "all";
   curChart = chartId;
   mIsSearch = false;
   const cached = get("chart_" + chartId, null);
@@ -977,6 +981,7 @@ async function loadChart(chartId = curChart) {
       headers: { Referer: "https://music.163.com/" },
       timeoutMs: 6500,
     });
+    if (generation !== musicChartGeneration) return;
     const tracks = d?.playlist?.tracks;
     if (Array.isArray(tracks) && tracks.length) {
       discoverList = tracks.slice(0, 45).map((tr) => ({
@@ -984,7 +989,7 @@ async function loadChart(chartId = curChart) {
         name: tr.name || "未知歌曲",
         artist: (tr.ar || tr.artists || []).map((a) => a?.name).filter(Boolean).join(" / ") || "未知歌手",
         album: tr.al?.name || tr.album?.name || "",
-        source: "gd:netease",
+        source: "netease", sourceId:"netease_direct",
         pic: (tr.al?.picUrl || "").replace(/^http:\/\//, "https://"),
         url: "",
         lrc: "",
@@ -1001,15 +1006,17 @@ async function loadChart(chartId = curChart) {
     `https://api.i-meto.com/meting/api?server=netease&type=playlist&id=${chartId}`,
   ];
   for (const u of apis) {
+    if (generation !== musicChartGeneration) return;
     try {
       const list = await fetchJson(u, 7000);
+      if (generation !== musicChartGeneration) return;
       if (Array.isArray(list) && list.length) {
         discoverList = list.slice(0, 40).map((x) => ({
           id: String(x.id || ((x.url || "").match(/[?&]id=(\d+)/)?.[1] || "")),
           name: x.name || x.title || "未知歌曲",
           artist: x.artist || x.author || "未知歌手",
           album: x.album || "",
-          source: "gd:netease",
+          source: "netease", sourceId:"netease_direct",
           pic: (x.pic || "").replace(/^http:\/\//, "https://"),
           url: (x.url || "").replace(/^http:\/\//, "https://"),
           lrc: x.lrc || "",
@@ -1021,7 +1028,7 @@ async function loadChart(chartId = curChart) {
       }
     } catch {}
   }
-  if (!discoverList.length && currentRoute === "m_discover") toast("榜单加载较慢，可直接搜索歌曲或播放本地歌单");
+  if (generation === musicChartGeneration && !discoverList.length && currentRoute === "m_discover") toast("榜单加载较慢，可直接搜索歌曲或播放本地歌单");
 }
 
 function isFakeCoverTrack(name, q) {
@@ -1030,50 +1037,108 @@ function isFakeCoverTrack(name, q) {
   return fakeRe.test(String(name || "")) && !fakeRe.test(ql);
 }
 
-function sortByExactMatch(list, query, getTitle, getSub) {
-  const kw = String(query || "").trim().toLowerCase();
-  if (!kw || !Array.isArray(list) || list.length < 2) return list;
-  const score = (item) => {
-    const title = String(getTitle(item) || "").trim().toLowerCase();
-    const sub = getSub ? String(getSub(item) || "").trim().toLowerCase() : "";
-    if (title === kw) return 0;
-    if (title.startsWith(kw)) return 1;
-    if (title.includes(kw)) return 2;
-    if (sub && (sub === kw || sub.includes(kw))) return 3;
-    return 4;
-  };
-  return list.sort((a, b) => score(a) - score(b));
+function musicVariants(row) {
+  const {alternates,...primary} = row;
+  return [primary,...(Array.isArray(alternates) ? alternates : [])];
 }
 
-async function searchMusic(q) {
+function musicResultsForSource(list, sourceId) {
+  if (sourceId === "all") return list;
+  return list.flatMap(row => {
+    const variants = musicVariants(row);
+    const index = variants.findIndex(t => t.sourceId === sourceId);
+    if (index < 0) return [];
+    const [selected] = variants.splice(index,1);
+    return [{...selected,alternates:variants}];
+  });
+}
+
+function musicSearchSources() {
+  const sources = new Map();
+  for (const row of discoverList) for (const t of musicVariants(row)) {
+    if (t.sourceId) sources.set(t.sourceId,t.sourceName);
+  }
+  return [["all","全部来源"], ...sources];
+}
+
+async function searchMusic(q, page = 1) {
+  q = String(q || "").trim();
   if (!q) return;
   cancelActiveSearch(true);
+  ++musicChartGeneration;
   const mine = ++viewRequest;
   const ac = new AbortController();
   _searchAbort = ac;
   setSearchLoading(true);
+  const more = page > 1;
   const view = $("#view");
-  if (view) view.innerHTML = `<div class="section-title">${ico("search")} 搜索：${esc(q)}</div>${renderSearchLoadingHtml(q, "正在并发检索无损曲库与多音源池…")}`;
-  try {
-    const rawTracks = await NovaLocal.searchMusicTracks(q, { limit: 45 });
-    if (mine !== viewRequest || ac.signal.aborted) return;
-    const filtered = rawTracks.filter((t) => t && t.name && !isFakeCoverTrack(t.name, q));
-    const list = sortByExactMatch(filtered.length ? filtered : rawTracks, q, (x) => x.name, (x) => x.artist);
-    if (list.length) {
-      discoverList = list;
-      musicQueue = list;
-      mIsSearch = true;
-      mSearchQuery = q;
+  if (more) {
+    $("#mMoreMusic").disabled = true;
+    $("#mMoreMusic").textContent = "正在搜索更多…";
+  } else {
+    view.innerHTML = `<div class="section-title">${ico("search")} 搜索「${esc(q)}」</div>
+      ${renderSearchLoadingHtml(q,"正在搜索已启用的曲库…")}
+      <div class="music-progress" role="status" id="mProgress"></div>
+      <button type="button" class="btn ghost block" hidden id="mShowNow">先看已找到的歌曲</button>`;
+  }
+  let status = {total:0,hits:0,failed:0,more:false};
+  const partial = [];
+  const active = () => mine === viewRequest && !ac.signal.aborted;
+  function show(rows, early = false) {
+    if (!active()) return;
+    ac.abort();
+    _searchAbort = null;
+    setSearchLoading(false);
+    const before = more ? discoverList.length : 0;
+    if (!more) {
       mSearchView = "track";
       mSrcFilter = "all";
-      set("music_queue", discoverList);
-      curSongIdx = -1;
-      if (appMode !== "music") switchMode("music", "m_discover");
-      else go("m_discover");
-      return;
+      discoverList = rows;
+    } else {
+      // Keep existing scroll positions when appending another page.
+      const previous = discoverList.flatMap(musicVariants);
+      const merged = NovaLocal.mergeMusicTracks([previous,rows.flatMap(musicVariants)],q,600);
+      const byId = new Map();
+      for (const x of merged) for (const t of musicVariants(x)) byId.set(songKey(t),x);
+      discoverList = [...new Set([...discoverList.map(x=>byId.get(songKey(x)) || x),...merged])].slice(0,600);
     }
-    if ($("#view")) $("#view").innerHTML = `<div class="empty">未找到「${esc(q)}」相关曲目<br>可在导源中心添加更多自定义 Meting 音乐源</div>`;
-    toast("未找到匹配的曲目");
+    mIsSearch = true;
+    mSearchQuery = q;
+    mPage = page;
+    const interrupted = status.total > 0 && status.total === status.failed;
+    mCanPage = !early && !!status.more && discoverList.length > before && discoverList.length < 600;
+    mSearchNote = early ? "已停止等待其余曲库" : !status.total ? "尚未启用音乐源" :
+      interrupted ? "暂时连不上曲库，请稍后重试" :
+      (more ? `本页新增 ${discoverList.length - before} 首` : `${status.hits} 路返回歌曲`)
+      + (status.failed ? ` · ${status.failed} 路暂时不可用` : "");
+    if (more && interrupted) { mPage--; mCanPage = true; }
+    if (!curSong && discoverList.length) {
+      musicQueue = discoverList;
+      curSongIdx = -1;
+    }
+    if (discoverList.length) set("music_queue",discoverList.slice(0,80).map(({alternates,...t})=>t));
+    if (more) renderMusicDiscover();
+    else if (appMode !== "music") switchMode("music","m_discover");
+    else go("m_discover");
+  }
+  if (!more) $("#mShowNow").onclick = () => show(NovaLocal.mergeMusicTracks(partial,q,300),true);
+  try {
+    const list = await NovaLocal.searchMusicTracks(q,{limit:300,page,signal:ac.signal,
+      onProgress(stats,rows) {
+        if (!active()) return;
+        status = stats;
+        if (!more) {
+          if (rows.length) { partial.push(rows); $("#mShowNow").hidden = false; }
+          $("#mProgress").textContent = `已查 ${stats.done} / ${stats.total} 路 · ${stats.hits} 路找到歌曲`;
+        }
+      }
+    });
+    show(list);
+  } catch {
+    if (!active()) return;
+    if (more) renderMusicDiscover();
+    else view.innerHTML = '<div class="empty">搜索没有完成，请重试</div>';
+    toast("曲库搜索未完成");
   } finally {
     if (_searchAbort === ac) _searchAbort = null;
     if (mine === viewRequest) setSearchLoading(false);
@@ -1121,6 +1186,7 @@ function ensureHttpsAudio(u) {
 
 async function resolveSongUrl(song, brOverride = null) {
   const res = await NovaLocal.resolveMusicTrackUrl(song, brOverride || mBr);
+  song._streamOnly = !!res?.streamOnly || !!(res?.fallbackTrack || song).source?.startsWith("gd:");
   if (res && res.pic && !song.pic) song.pic = res.pic;
   if (res && res.fallbackTrack) {
     song._resolvedTrack = res.fallbackTrack;
@@ -1130,7 +1196,7 @@ async function resolveSongUrl(song, brOverride = null) {
   if (res && res.fallbackSource) {
     toast(`原音源受限，已自动切至「${res.fallbackSource}」`, 1600);
   }
-  return ensureHttpsAudio(res?.url || song?.url || "");
+  return ensureHttpsAudio(res?.url || "");
 }
 
 const MUSIC_OFFLINE_CACHE = "novahub-music-offline-v1";
@@ -1179,12 +1245,13 @@ async function getOfflineMusicBlobUrl(song) {
 }
 
 async function cacheSongOffline(song) {
-  if (!song || typeof caches === "undefined") return false;
+  if (!song || song.source === "audius" || song.source?.startsWith("gd:") || typeof caches === "undefined") return false;
   try {
     const cache = await caches.open(MUSIC_OFFLINE_CACHE);
     const keyReq = new Request("https://offline.novahub.local/track/" + encodeURIComponent(songKey(song)));
     if (await cache.match(keyReq)) return true;
     const playUrl = await resolveSongUrl(song, "320");
+    if (song._streamOnly) return false;
     if (!playUrl) return false;
     const resp = await fetch(playUrl, { mode: "cors" });
     if (!resp.ok) return false;
@@ -1307,7 +1374,7 @@ async function startPersonalRoam() {
   const picked = pool.slice().sort(() => Math.random() - 0.5).slice(0, 3);
   try {
     const batches = await Promise.all(
-      picked.map((art) => NovaLocal.searchMusicTracks(art, { limit: 15 }).catch(() => []))
+      picked.map((art) => NovaLocal.searchMusicTracks(art, { limit: 15, audioOnly:true }).catch(() => []))
     );
     const seen = new Set();
     const roamList = [];
@@ -1384,8 +1451,15 @@ async function playSongFromList(list, idx, openPlayerView = false) {
 
   const song = list[idx];
   if (!song) return;
-  pauseVideoForAudio();
   const token = ++mPlayToken;
+  let matchedUrl = "";
+  if (song.catalog) {
+    toast("正在匹配同一首歌的音频…");
+    matchedUrl = await getOfflineMusicBlobUrl(song) || await resolveSongUrl(song);
+    if (token !== mPlayToken) return;
+    if (!matchedUrl) return toast("暂未匹配到同一版本的音频，请选择其他结果",2800);
+  }
+  pauseVideoForAudio();
   musicQueue = list;
   curSongIdx = idx;
   curSong = song;
@@ -1405,7 +1479,8 @@ async function playSongFromList(list, idx, openPlayerView = false) {
     if (currentRoute.startsWith("m_")) routes[currentRoute]();
   }
   // 优先检查本地离线缓存，未命中则解析在线直链（若发生跨音源换源则拿换源后同源曲目拉歌词）
-  const offlineUrl = await getOfflineMusicBlobUrl(song);
+  const offlineUrl = matchedUrl || await getOfflineMusicBlobUrl(song);
+  if (token !== mPlayToken) return;
   const playUrl = offlineUrl || ensureHttpsAudio(await resolveSongUrl(song));
   if (token !== mPlayToken) return;
   if (!playUrl) { handleMusicError(); return; }
@@ -1589,7 +1664,15 @@ audioEl.onended = () => {
     return;
   }
   if (mPlayMode === "loop") { audioEl.currentTime = 0; audioEl.play().catch(() => {}); return; }
-  const ni = nextMusicIdx(1);
+  let ni = nextMusicIdx(1);
+  // A directory-only result is useful on deliberate selection but should not stop a playing queue.
+  if (ni >= 0 && musicQueue[ni]?.catalog && !musicQueue[ni]._resolvedTrack) {
+    const from = ni;
+    do {
+      ni = (ni+1) % musicQueue.length;
+    } while (ni !== from && musicQueue[ni]?.catalog && !musicQueue[ni]._resolvedTrack);
+    if (ni === from || ni === curSongIdx) return;
+  }
   if (ni >= 0) playSongFromList(musicQueue, ni, currentRoute === "m_player");
 };
 audioEl.onplay = audioEl.onpause = () => {
@@ -1722,9 +1805,11 @@ function updateMiniBar() {
 function paintMusicList(container, list) {
   if (!list.length) { container.innerHTML = `<div class="empty">暂无曲目</div>`; return; }
   container.innerHTML = "";
+  const favoriteKeys = new Set(getMusicFavs().map(songKey));
   list.forEach((m, i) => {
     const active = curSong && songKey(curSong) === songKey(m);
-    const fav = isMusicFav(m);
+    const fav = favoriteKeys.has(songKey(m));
+    const source = m.sourceName ? `<span class="music-origin">${esc(m.sourceName)}${m.catalog ? " · 需匹配" : ""}</span>` : "";
     const sub = [cleanArtistText(m.artist) || "未知歌手", m.album ? `《${m.album}》` : ""].filter(Boolean).join(" · ");
     const row = document.createElement("div");
     row.className = "m-row" + (active ? " active" : "");
@@ -1733,8 +1818,9 @@ function paintMusicList(container, list) {
       <div class="r-main">
         <div class="r-title">${active ? `<span class="m-playing-ind">${ico("wave")}</span>` : ""}${esc(m.name)}</div>
         <div class="r-sub">${esc(sub)}</div>
+        ${source}
       </div>
-      <button class="m-dl-btn" type="button" aria-label="下载歌曲" title="下载">${ico("download")}</button>
+      ${m.source === "audius" || m.source?.startsWith("gd:") || m.catalog ? "" : `<button class="m-dl-btn" type="button" aria-label="下载歌曲" title="下载">${ico("download")}</button>`}
       <button class="m-fav ${fav ? "on" : ""}" aria-label="收藏">${ico(fav ? "heartFill" : "heart")}</button>`;
     row.onclick = (e) => {
       const dlBtn = e.target.closest(".m-dl-btn");
@@ -1833,7 +1919,9 @@ function paintAlbumList(container, list) {
 }
 
 function renderMusicDiscover() {
-  const filtered = mSrcFilter === "all" ? discoverList : discoverList.filter((x) => (x.source || "netease") === mSrcFilter);
+  const filters = mIsSearch ? musicSearchSources() : [];
+  if (!filters.some(([id]) => id === mSrcFilter)) mSrcFilter = "all";
+  const filtered = musicResultsForSource(discoverList,mSrcFilter);
   const albumCnt = new Set(filtered.map((x) => (x.album || "单曲收录").trim())).size;
   const relArtists = mIsSearch ? extractArtistsFromSongs(filtered, 8) : [];
   $("#view").innerHTML = `
@@ -1848,6 +1936,10 @@ function renderMusicDiscover() {
         <span>搜索「<strong>${esc(mSearchQuery || "")}</strong>」· 共 <strong>${filtered.length}</strong> 首</span>
         <button id="mBackChartBtn" class="btn ghost" style="padding:4px 10px;font-size:12px" type="button">返回榜单</button>
       </div>
+      <div class="m-source-summary">
+        <span>${esc(mSearchNote)}</span>
+        <button type="button" class="btn ghost" id="mSourcePicker" aria-haspopup="dialog">${esc(filters.find(([id])=>id===mSrcFilter)[1])}${ico("chevronDown")}</button>
+      </div>
       ${relArtists.length ? `<div class="m-artist-bar"><span class="m-artist-bar-lbl">搜歌手：</span>${relArtists.map((a) => `<button class="m-artist-chip" type="button" data-artist="${esc(a)}">${esc(a)}</button>`).join("")}</div>` : ""}
       <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
         <button class="m-chip ${mSearchView === "track" ? "active" : ""}" data-v="track">${ico("music")} 全部单曲 (${filtered.length})</button>
@@ -1857,18 +1949,31 @@ function renderMusicDiscover() {
       <span>${mIsSearch ? (mSearchView === "album" ? `专辑分组 (${albumCnt})` : `单曲结果 (${filtered.length})`) : `精选曲目 (${filtered.length})`}</span>
       ${brSelectHtml()}
     </div>
-    <div id="mListWrap"></div>`;
+    <div id="mListWrap"></div>
+    ${mIsSearch && mCanPage ? '<button type="button" class="btn ghost block" id="mMoreMusic">加载更多歌曲</button>' : ""}`;
   syncChoices($("#view"));
   $("#mBrSel").onchange = (e) => changeBr(e.target.value);
   $("#mPersonalRoamBtn")?.addEventListener("click", startPersonalRoam);
   if (typeof bindAdminBanners === "function") bindAdminBanners($("#view"));
   document.querySelectorAll(".m-chip[data-id]").forEach((el) => el.onclick = () => { mIsSearch = false; discoverList = []; loadChart(el.dataset.id); });
   if (mIsSearch) {
+    $("#mSourcePicker").onclick = () => pickOptions($("#mSourcePicker"),"筛选曲库",
+      filters.map(([id,label])=>label+" · "+musicResultsForSource(discoverList,id).length+" 首"),
+      filters.findIndex(([id])=>id===mSrcFilter),i=>{ mSrcFilter=filters[i][0]; renderMusicDiscover(); });
+    $("#mMoreMusic")?.addEventListener("click",()=>searchMusic(mSearchQuery,mPage+1));
     $("#mBackChartBtn")?.addEventListener("click", () => { mIsSearch = false; discoverList = []; loadChart(curChart); });
     document.querySelectorAll(".m-artist-chip[data-artist]").forEach((el) => el.onclick = () => searchArtistSongs(el.dataset.artist));
     document.querySelectorAll(".m-chip[data-v]").forEach((el) => el.onclick = () => { mSearchView = el.dataset.v; renderMusicDiscover(); });
   }
   const wrap = $("#mListWrap");
+  if (!discoverList.length && mIsSearch) {
+    wrap.innerHTML = `<div class="empty">未找到匹配歌曲。可以单独搜歌名，或加上歌手名。</div>
+      <div class="music-retry"><button class="btn ghost" id="musicSourcesBtn">管理来源</button>
+        <button class="btn primary" id="musicRetry">重新搜索</button></div>`;
+    $("#musicSourcesBtn").onclick = openMusicSourceManagerModal;
+    $("#musicRetry").onclick = () => searchMusic(mSearchQuery);
+    return;
+  }
   if (!discoverList.length) { wrap.innerHTML = `<div class="empty">正在载入精选曲库…</div>`; loadChart(curChart); return; }
   if (mIsSearch && mSearchView === "album") paintAlbumList(wrap, filtered);
   else { wrap.className = "group"; paintMusicList(wrap, filtered); }
@@ -2004,7 +2109,7 @@ function renderMusicPlayer() {
         <button id="mSleepBtn" class="m-tool-btn ${mSleepMode ? "active" : ""}">${ico("clock")} <span id="mSleepTxt">${sleepLabel()}</span></button>
         <button id="mLrcToolBtn" class="m-tool-btn ${getLyricOffset(curSong) !== 0 ? "active" : ""}" type="button">词调</button>
         <button id="mPipBtn" class="m-tool-btn ${pipActive ? "active" : ""}">${ico("pip")} 悬浮</button>
-        <button id="mDownloadBtn" class="m-tool-btn">${ico("download")} 下载</button>
+        ${curSong.source === "audius" || curSong.source?.startsWith("gd:") || curSong.catalog ? "" : `<button id="mDownloadBtn" class="m-tool-btn">${ico("download")} 下载</button>`}
         ${brSelectHtml()}
       </div>
       <div class="m-prog">
@@ -5881,7 +5986,7 @@ async function openSmartImporterModal() {
         <button type="button" class="btn ghost" id="btnOpenSrcManage">${ico("database")} 管理源 (${aliveVodCnt}/${vodCnt})</button>
       </div>
       <div class="hint" style="margin-top:10px;font-size:11.5px">
-        当前生效：${aliveVodCnt} 个影视源 · ${musicCnt} 个无损/聚合音乐源 · ${channels.length} 个直播频道
+        当前生效：${aliveVodCnt} 个影视源 · ${musicCnt} 路音乐来源 · ${channels.length} 个直播频道
       </div>
     </div>`;
 
@@ -6032,7 +6137,7 @@ async function openMusicSourceManagerModal() {
         <span class="src-dot ${s.enabled !== false ? "alive" : ""}"></span>
         <div style="flex:1;min-width:0">
           <div style="font-size:13px;font-weight:600">${esc(s.name)}</div>
-          <div class="hint" style="margin:2px 0 0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.api)}</div>
+          <div class="hint" style="margin:2px 0 0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${s.catalog ? "曲目索引 · 播放时匹配其他源" : s.kind === "gdstudio" ? "GD 音乐台 · 备用线路，可能不可用" : s.kind === "audius" ? "独立音乐 · 在线播放" : s.builtin ? "搜索与播放" : "自定义 · " + esc(s.server)}</div>
         </div>
         <button type="button" class="btn ghost" data-mtoggle="${idx}" style="padding:4px 9px;font-size:11.5px">${s.enabled !== false ? "已启用" : "已停用"}</button>
         ${!s.builtin ? `<button type="button" class="btn ghost danger" data-mdel="${idx}" style="padding:4px 8px;font-size:11.5px">删</button>` : ""}
@@ -6059,17 +6164,18 @@ async function openMusicSourceManagerModal() {
     });
   };
 
-  const p = modal("无损音乐音源池管理", `
+  const p = modal("音乐来源管理", `
     <div style="text-align:left">
       <div class="hint" style="margin-bottom:10px;line-height:1.55">
-        播放时优先请求无损 FLAC，当某首歌在主源无版权时会自动跨音源无缝切换；也可在导源中心粘贴任意第三方 Meting 接口地址扩充音源池。
+        搜索词会发送给已启用的来源。「需匹配」仅提供曲目信息。GD 音乐台（music.gdstudio.xyz）为可选备用线路，可在导源中心添加 Meting 接口。
       </div>
       <div class="src-manage-list" id="musicSrcManageBox"></div>
     </div>`);
   if ($("#modalCancel")) $("#modalCancel").style.display = "none";
   if ($("#modalOk")) $("#modalOk").textContent = "完成";
-  setTimeout(renderRows, 0);
+  renderRows();
   await p;
+  updateTopbar();
   if (currentRoute === "me") renderMe();
 }
 
@@ -6299,7 +6405,7 @@ function renderMe() {
       </div>
       <div class="importer-stat-bar">
         <span class="importer-stat-pill">活跃片源 ${activeVod.length} / ${allVod.length}</span>
-        <span class="importer-stat-pill">无损音源 ${activeMusicCnt} 路</span>
+        <span class="importer-stat-pill">音乐来源 ${activeMusicCnt} 路</span>
         <span class="importer-stat-pill">直播 ${channels.length} 台</span>
         <span class="importer-stat-pill">收藏 ${favSongCnt} 曲 · ${favVodCnt} 剧</span>
       </div>
@@ -6339,7 +6445,7 @@ function renderMe() {
         <span class="r-ico">${ico("headphones")}</span>
         <div class="r-main">
           <div class="r-title">默认音乐播放音质</div>
-          <div class="r-sub">当前：${M_BR_OPTS.find((x) => x.v === mBr)?.label || "无损 FLAC"}（已默认解锁最高无损）</div>
+          <div class="r-sub">当前：${M_BR_OPTS.find((x) => x.v === mBr)?.label || "无损 FLAC"}（实际音质由音源决定）</div>
         </div>
         <span class="r-arrow">${ico("chevronRight")}</span>
       </div>
@@ -6347,7 +6453,7 @@ function renderMe() {
         <span class="r-ico">${ico("music")}</span>
         <div class="r-main">
           <div class="r-title">音乐音源池管理</div>
-          <div class="r-sub">已启用 ${activeMusicCnt} 路音源（酷我无损 + GDStudio + Meting 自动换源）</div>
+          <div class="r-sub">已启用 ${activeMusicCnt} 路 · 含 ${musicSrcs.filter(s=>s.enabled && s.catalog).length} 路曲目索引</div>
         </div>
         <span class="r-arrow">${ico("chevronRight")}</span>
       </div>
@@ -6635,10 +6741,11 @@ function enqueueNativeOrBrowserDownload(rawUrl, filename) {
 
 async function downloadMusicTrack(song) {
   if (!song) return;
-  toast("正在解析无损音频下载直链…");
+  if (song.source === "audius" || song.source?.startsWith("gd:") || song.catalog) return toast("该来源不提供下载");
+  toast("正在获取音频地址…");
   try {
     const playUrl = ensureHttpsAudio(await resolveSongUrl(song));
-    if (!playUrl) return toast("暂无可下载的音频直链");
+    if (song._streamOnly || !playUrl) return toast("暂无可下载的音频直链");
     const extMatch = playUrl.match(/\.(flac|mp3|m4a|aac|ogg|wav)(\?|$)/i);
     const ext = extMatch ? extMatch[1].toLowerCase() : (mBr === "999" ? "flac" : "mp3");
     enqueueNativeOrBrowserDownload(playUrl, `${song.name || "歌曲"} - ${song.artist || "未知歌手"}.${ext}`);

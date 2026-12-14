@@ -727,3 +727,155 @@ test("底部选择器保留设置值、触发原事件，返回键先关面板",
   assert.equal(select.selectedIndex,1);
   assert.match(select.choice.innerHTML,/8 路/);
 });
+
+function musicFixture() {
+  return fixture({vod_home_layout:[{id:"Douban",hidden:true},{id:"Feed",hidden:true}]});
+}
+
+test("多源搜歌覆盖九路，已找到结果仍查其他源，单路失败不会清空列表",async()=>{
+  const {ctx} = musicFixture();
+  const local = ctx.NovaLocal;
+  const enabled = local.getMusicSources().filter(s=>s.enabled);
+  assert.equal(enabled.length,9);
+  assert.equal(enabled.filter(s=>s.catalog).length,6);
+  const requests=[];
+  ctx.fetch=async url=>{
+    const u=new URL(url);
+    requests.push(u);
+    const data={
+      "music.163.com":{result:{songs:Array.from({length:30},(_,i)=>({id:i+1,name:"曲"+i,ar:[{name:"歌手"}],al:{name:"专辑"}}))}},
+      "search.kuwo.cn":{abslist:[{MUSICRID:"MUSIC_111",SONGNAME:"目标 (Live)",ARTIST:"歌手"}]},
+      "songsearch.kugou.com":{status:1,data:{lists:[{FileHash:"abc",SongName:"<em>目标</em>",SingerName:"歌手"}]}},
+      "c.y.qq.com":{data:{song:{itemlist:[{mid:"qq1",name:"目标",singer:"歌手"}]}}},
+      "api.audius.co":{data:[{id:"xyz",title:"独立",user:{name:"音乐人"},is_streamable:true},
+          {id:"no",title:"付费",is_streamable:true,is_stream_gated:true}]},
+      "itunes.apple.com":{results:[{trackId:102,trackName:"目标",artistName:"歌手",previewUrl:"never"}]},
+      "api.deezer.com":{data:[{id:19,title:"目标 (伴奏)",artist:{name:"歌手"},preview:"never"}]},
+      "lrclib.net":[{id:7,trackName:"目标",artistName:"歌手",plainLyrics:"not stored"}]
+    }[u.hostname];
+    if (!data) throw Error("unavailable");
+    return {ok:true,status:200,text:async()=>JSON.stringify(data)};
+  };
+  let status;
+  const a=await local.searchMusicTracks("歌手 目标",{limit:300,onProgress:s=>status=s});
+  assert.equal(requests.length,9);
+  assert.equal(status.hits,8);
+  assert.equal(status.failed,1);
+  assert.equal(status.more,true);
+  assert.equal(a[0].name,"目标");
+  assert.equal(a[0].alternates.length,3);
+  assert.equal(ctx.musicResultsForSource(a,"qq_catalog")[0].id,"qq1");
+  assert.ok(a.some(x=>x.name.includes("伴奏")));
+  assert.ok(a.some(x=>x.name.includes("Live")));
+  assert.ok(!JSON.stringify(a).match(/never|付费|not stored/));
+  requests.length=0;
+  await local.searchMusicTracks("歌手 目标",{limit:300,page:2});
+  assert.ok(!requests.some(u=>["c.y.qq.com","lrclib.net"].includes(u.hostname)));
+  assert.equal(requests.find(u=>u.hostname==="search.kuwo.cn").searchParams.get("pn"),"1");
+  assert.equal(requests.find(u=>u.hostname==="music.163.com").searchParams.get("offset"),"30");
+  assert.equal(requests.find(u=>u.hostname==="songsearch.kugou.com").searchParams.get("page"),"2");
+});
+
+test("音乐旧设置保留，禁用来源不查询，多个自定义平台共用地址也能导入",async()=>{
+  const {ctx,read}=fixture({nh_music_sources_v3:[{id:"kuwo_direct",enabled:false},{id:"meting_injahow",builtin:true,api:"https://example.invalid/"}]});
+  const local=ctx.NovaLocal;
+  assert.ok(!local.getMusicSources().find(s=>s.id==="kuwo_direct").enabled);
+  assert.ok(!local.getMusicSources().some(s=>s.id==="meting_injahow"));
+  const meting=[];
+  for (const server of ["kugou","tencent","kugou"]) {
+    const parsed=await ctx.NovaImporter.parseAny("https://meting.example.invalid/api?server="+server+"&type=search&id=abc");
+    assert.equal(parsed.musicSources[0].server,server);
+    meting.push(parsed.musicSources[0]);
+  }
+  const add=local.addCustomMusicSources(meting);
+  assert.equal(add.addedCount,2);
+  assert.equal(new Set(add.list.map(s=>s.id)).size,add.list.length);
+  local.saveMusicSources(add.list.map(s=>({...s,enabled:!s.builtin})));
+  const calls=[];
+  ctx.fetch=async url=>{
+    const server=new URL(url).searchParams.get("server");
+    calls.push(server);
+    return {ok:true,text:async()=>JSON.stringify([{title:server,author:"作者",url:"https://example.invalid/file"}])};
+  };
+  const rows=await local.searchMusicTracks("test");
+  assert.deepEqual(calls.sort(),["kugou","tencent"]);
+  assert.equal(rows.length,2);
+  assert.equal(read("nh_music_sources_v3").filter(s=>s.enabled).length,2);
+});
+
+test("歌名歌手相同保留备用源，现场版、伴奏、不同歌手不能替代原唱",async()=>{
+  const {ctx}=musicFixture();
+  const local=ctx.NovaLocal;
+  const catalog={source:"qq",sourceId:"qq_catalog",catalog:true,name:"晴天",artist:"周杰伦",id:"abc"};
+  const exact={source:"netease",sourceId:"netease_direct",id:"567",name:"晴天",artist:"周杰伦"};
+  const merged=local.mergeMusicTracks([[catalog],[exact]],"晴天",40);
+  assert.equal(merged.length,1);
+  assert.equal(merged[0].source,"netease");
+  const wanted=ctx.musicResultsForSource(merged,"qq_catalog")[0];
+  const calls=[];
+  ctx.fetch=async url=>{
+    calls.push(url);
+    return {ok:true,text:async()=>JSON.stringify({data:[{id:567,url:"https://example.invalid/song",br:320000}]})};
+  };
+  const resolved=await local.resolveMusicTrackUrl(wanted,"320");
+  assert.equal(resolved.url,"https://example.invalid/song");
+  assert.equal(resolved.fallbackTrack.id,"567");
+  assert.equal(calls.length,1);
+  ctx.fetch=async url=>{ if(url.includes("enhance/player")) calls.push(url);throw Error("offline"); };
+  for (const change of [{name:"晴天 (Live)"},{name:"晴天（伴奏）"},{artist:"其他人"}]) {
+    const r=await local.resolveMusicTrackUrl({...catalog,alternates:[{...exact,...change}]});
+    assert.equal(r.url,"");
+  }
+  assert.equal(calls.length,1);
+  const r=await local.resolveMusicTrackUrl({id:"x23",name:"独立",source:"audius"});
+  assert.ok(r.streamOnly);
+  assert.match(r.url,/\/x23\/stream\?/);
+});
+
+test("取消音乐查询会中止在途请求，不再启动剩余来源",async()=>{
+  const {ctx}=musicFixture();
+  const ac=new AbortController();
+  let started=0,aborted=0,updates=0;
+  ctx.fetch=(url,{signal})=>new Promise((resolve,reject)=>{
+    started++;
+    signal.addEventListener("abort",()=>{aborted++;reject(Error("cancel"));});
+  });
+  const pending=ctx.NovaLocal.searchMusicTracks("歌手",{signal:ac.signal,onProgress:()=>updates++});
+  assert.equal(started,5);
+  ac.abort();
+  assert.equal((await pending).length,0);
+  assert.equal(aborted,5);
+  assert.equal(updates,0);
+  assert.equal(started,5);
+});
+
+test("搜歌保留超过45条，分页追加去重，迟到的榜单不覆盖搜索",async()=>{
+  const {ctx,run}=musicFixture();
+  let release;
+  ctx.NovaLocal.fetchJson=()=>new Promise(resolve=>{release=resolve;});
+  ctx.go=ctx.renderMusicDiscover=noop;
+  run("appMode='music'; currentRoute='m_discover'");
+  const chart=ctx.loadChart();
+  ctx.NovaLocal.searchMusicTracks=async (q,o)=>{
+    const rows=Array.from({length:50},(_,i)=>({id:String(i+(o.page===1?1:41)),source:"kuwo",sourceId:"kuwo_direct",name:"云"+(i+(o.page===1?1:41)),artist:"A"}));
+    o.onProgress({total:1,done:1,hits:1,more:true,failed:0},rows);
+    return rows;
+  };
+  await ctx.searchMusic("云");
+  assert.equal(run("discoverList.length"),50);
+  await ctx.searchMusic("云",2);
+  assert.equal(run("discoverList.length"),90);
+  release({playlist:{tracks:[{id:"x",name:"榜单"}]}});
+  await chart;
+  assert.equal(run("discoverList.length"),90);
+  assert.equal(run("mSearchQuery"),"云");
+});
+
+test("仅有曲目信息且找不到音频时不打断正在播放的歌",async()=>{
+  const {ctx,run,read}=musicFixture();
+  run("curSong={name:'当前歌曲',id:'1'}");
+  ctx.NovaLocal.resolveMusicTrackUrl=async()=>({url:""});
+  await ctx.playSongFromList([{name:"新歌",source:"qq",catalog:true,id:"2"}],0,true);
+  assert.equal(run("curSong.name"),"当前歌曲");
+  assert.equal(read("music_hist"),null);
+});

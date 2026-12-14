@@ -18,44 +18,22 @@
     "https://gist.githubusercontent.com/Shupian0510/2d02c1377bcec7c4cbb4abdc7cee0baa/raw/libretv-33-sources.json",
   ];
 
-  // 默认内置多音源池（无需配置开箱即用，支持在设置中开关或粘贴新增自定义 Meting 源）
+  // 曲库索引只提供歌名、歌手及专辑。可播放地址仅由提供音频的线路返回。
+  const GD_API = "https://music-api.gdstudio.xyz/api.php";
   const BUILTIN_MUSIC_SOURCES = [
-    {
-      id: "kuwo_direct",
-      name: "酷我无损直连 (2000k FLAC / 320k)",
-      kind: "kuwo",
-      api: "http://nmobi.kuwo.cn/mobi.s",
-      builtin: true,
-      enabled: true,
-    },
-    {
-      id: "gd_netease",
-      name: "GDStudio 聚合音源 (网易云曲库)",
-      kind: "gdstudio",
-      server: "netease",
-      api: "https://music-api.gdstudio.xyz/api.php",
-      builtin: true,
-      enabled: true,
-    },
-    {
-      id: "gd_tencent",
-      name: "GDStudio 聚合音源 (QQ音乐曲库)",
-      kind: "gdstudio",
-      server: "tencent",
-      api: "https://music-api.gdstudio.xyz/api.php",
-      builtin: true,
-      enabled: true,
-    },
-    {
-      id: "meting_injahow",
-      name: "公共 Meting 云音源 (备用兜底)",
-      kind: "meting",
-      server: "netease",
-      api: "https://api.injahow.cn/meting/",
-      builtin: true,
-      enabled: true,
-    },
-  ];
+    {id:"netease_direct", name:"网易云音乐", kind:"netease", api:"https://music.163.com/api/cloudsearch/pc"},
+    {id:"kuwo_direct", name:"酷我音乐", kind:"kuwo", api:"https://search.kuwo.cn/r.s"},
+    {id:"kg_catalog", name:"酷狗音乐", kind:"kugou", api:"https://songsearch.kugou.com/song_search_v2", catalog:true},
+    {id:"qq_catalog", name:"QQ 音乐", kind:"qq", api:"https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg", catalog:true},
+    {id:"audius", name:"Audius", kind:"audius", api:"https://api.audius.co/v1/tracks/search"},
+    {id:"itunes_hk", name:"iTunes 港区", kind:"itunes", api:"https://itunes.apple.com/search", catalog:true},
+    {id:"deezer", name:"Deezer", kind:"deezer", api:"https://api.deezer.com/search/track", catalog:true},
+    {id:"lrclib", name:"LRCLIB", kind:"lrclib", api:"https://lrclib.net/api/search", catalog:true},
+    {id:"saavn", name:"JioSaavn", kind:"saavn", api:"https://www.jiosaavn.com/api.php", catalog:true},
+    ...[["netease","网易云"],["tencent","QQ 音乐"],["joox","JOOX"],["bilibili","哔哩哔哩"]]
+      .map(([server,label]) => ({id:"gd_" + server, name:"GD · " + label, kind:"gdstudio", server, api:GD_API,
+        enabled:false}))
+  ].map(s => ({builtin:true,enabled:true,...s}));
 
   /* ==================== 1. 原生无跨域 HTTP 桥（自动回退 Web fetch） ==================== */
   let _reqSeq = 0;
@@ -1100,7 +1078,7 @@
       map.set(b.id, { ...b });
     }
     for (const s of (Array.isArray(saved) ? saved : [])) {
-      if (!s || !s.id) continue;
+      if (!s || !s.id || (s.id === "meting_injahow" && s.builtin)) continue;
       if (map.has(s.id)) {
         map.set(s.id, { ...map.get(s.id), enabled: s.enabled !== false });
       } else if (s.api) {
@@ -1128,21 +1106,25 @@
 
   function addCustomMusicSources(incoming) {
     const cur = getMusicSources();
-    const seenApi = new Set(cur.map((x) => Importer.canonicalApiKey(x.api)));
+    const sourceKey = s => [Importer.canonicalApiKey(s.api),s.kind || "meting",s.server || "netease"].join("|");
+    const seenApi = new Set(cur.map(sourceKey));
     let added = 0;
     for (const m of (incoming || [])) {
       if (!m || !m.api) continue;
-      const k = Importer.canonicalApiKey(m.api);
-      if (!k || seenApi.has(k)) continue;
+      const k = sourceKey(m);
+      if (!Importer.canonicalApiKey(m.api) || seenApi.has(k)) continue;
       seenApi.add(k);
+      let id = Importer.makeSourceId(m.api,m.id);
+      const base = id;
+      for (let i=2; cur.some(s=>s.id === id); i++) id = base + "_" + i;
       cur.push({
-        id: m.id || Importer.makeSourceId(m.api),
+        id,
         name: m.name || Importer.friendlyNameFromUrl(m.api, "Meting音源"),
         kind: m.kind || "meting",
         server: m.server || "netease",
         api: m.api,
         builtin: false,
-        enabled: true,
+        enabled: m.enabled !== false,
       });
       added++;
     }
@@ -1156,18 +1138,17 @@
   }
 
   /** 酷我曲库直连搜索（利用零 eval 宽松 JSON 解析器解码酷我单引号响应） */
-  async function searchKuwoDirect(query, limit) {
+  async function searchKuwoDirect(query, limit, page = 1, signal) {
     const q = String(query || "").trim();
     if (!q) return [];
     const rn = Math.max(1, Math.min(60, limit || 35));
-    const url = `http://search.kuwo.cn/r.s?all=${encodeURIComponent(q)}&ft=music&newsearch=1&alflac=1&itemset=web_2013&client=kt&cluster=0&pn=0&rn=${rn}&vermerge=1&rformat=json&encoding=utf8&show_copyright_off=0&pcmp4=1&ver=mbox&vipver=MUSIC_8.7.6.0.BCS31`;
-    const txt = await fetchText(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5500 });
+    const url = `https://search.kuwo.cn/r.s?all=${encodeURIComponent(q)}&ft=music&newsearch=1&alflac=1&itemset=web_2013&client=kt&cluster=0&pn=${page-1}&rn=${rn}&vermerge=1&rformat=json&encoding=utf8&show_copyright_off=0&pcmp4=1&ver=mbox&vipver=MUSIC_8.7.6.0.BCS31`;
+    const txt = await fetchText(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5000, signal });
     const data = Importer.parseLooseJson(txt);
-    if (!data || !Array.isArray(data.abslist)) return [];
+    if (!Array.isArray(data?.abslist)) throw new Error("酷我搜索暂不可用");
     const out = [];
     for (const it of data.abslist) {
-      if (String(it.ONLINE || "1") === "0") continue;
-      if (!String(it.N_MINFO || "").trim()) continue;
+      if (String(it.ONLINE ?? "1") === "0") continue;
       const rid = String(it.MUSICRID || "").replace("MUSIC_", "").trim();
       if (!rid) continue;
       const picShort = String(it.web_albumpic_short || "");
@@ -1187,14 +1168,14 @@
   }
 
   /** GDStudio 多平台聚合音源搜索 */
-  async function searchGdStudio(srcCfg, query, limit) {
+  async function searchGdStudio(srcCfg, query, limit, page = 1, signal) {
     const server = srcCfg.server || "netease";
     const cnt = Math.max(1, Math.min(50, limit || 25));
     const sep = srcCfg.api.includes("?") ? "&" : "?";
-    const url = `${srcCfg.api}${sep}types=search&source=${encodeURIComponent(server)}&name=${encodeURIComponent(query)}&count=${cnt}&pages=1`;
-    const arr = await fetchJson(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 6500 });
-    if (!Array.isArray(arr)) return [];
-    return arr
+    const url = `${srcCfg.api}${sep}types=search&source=${encodeURIComponent(server)}&name=${encodeURIComponent(query)}&count=${cnt}&pages=${page}`;
+    const arr = await fetchJson(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5000, signal });
+    if (!Array.isArray(arr)) throw new Error("音源不支持搜索或暂时无法使用");
+    return arr.slice(0,cnt)
       .map((it) => {
         if (!it || !it.id || !it.name) return null;
         const artist = Array.isArray(it.artist) ? it.artist.join(" / ") : String(it.artist || "");
@@ -1216,14 +1197,14 @@
   }
 
   /** 通用 Meting API 搜索（兼容用户导入的任意自建或第三方 Meting 接口） */
-  async function searchMetingSource(srcCfg, query, limit) {
+  async function searchMetingSource(srcCfg, query, limit, signal) {
     const server = srcCfg.server || "netease";
     const sep = srcCfg.api.includes("?") ? "&" : "?";
     const url = `${srcCfg.api}${sep}server=${encodeURIComponent(server)}&type=search&id=${encodeURIComponent(query)}`;
-    const arr = await fetchJson(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 6500 });
-    if (!Array.isArray(arr)) return [];
-    return arr.slice(0, limit || 30).map((it, idx) => ({
-      id: String(it.id || `${server}_${idx}_${Date.now()}`),
+    const arr = await fetchJson(url, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 5000, signal });
+    if (!Array.isArray(arr)) throw new Error("音源不支持搜索或暂时无法使用");
+    return arr.slice(0, limit || 30).filter(Boolean).map(it => ({
+      id: String(it.id || [server,it.name || it.title,it.artist || it.author,it.album].join("_")),
       name: decodeHtmlEntities(it.name || it.title || ""),
       artist: decodeHtmlEntities(it.artist || it.author || ""),
       album: decodeHtmlEntities(it.album || "单曲收录"),
@@ -1235,50 +1216,155 @@
     })).filter((x) => x.name);
   }
 
-  /** 多音源池智能聚合搜歌（主源优先 + 备用源并发兜底去重） */
-  async function searchMusicTracks(query, options) {
-    const q = String(query || "").trim();
-    if (!q) return [];
-    const opts = options || {};
-    const limit = opts.limit || 40;
-    const enabledSources = getMusicSources().filter((s) => s.enabled !== false);
-    if (!enabledSources.length) return [];
+  function musicText(value) {
+    return decodeHtmlEntities(String(value || "").replace(/<\/?em>/gi,"")).normalize("NFKC");
+  }
+  function musicNorm(value) {
+    return toSimp(musicText(value)).toLowerCase().replace(/[\s\-_·.,，。'"!！?？:：、\/&《》]+/g,"");
+  }
 
-    // 优先并发跑前 2 个启用音源，若全空则继续跑剩余备用源
-    const runBatch = async (batch) => {
-      const lists = await Promise.all(
-        batch.map(async (s) => {
-          try {
-            if (s.kind === "kuwo") return await searchKuwoDirect(q, limit);
-            if (s.kind === "gdstudio") return await searchGdStudio(s, q, Math.min(25, limit));
-            return await searchMetingSource(s, q, Math.min(25, limit));
-          } catch {
-            return [];
-          }
-        })
-      );
-      const merged = [];
-      const seen = new Set();
-      for (const arr of lists) {
-        for (const t of arr) {
-          const key = `${t.name.toLowerCase().trim()}__${t.artist.toLowerCase().trim()}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          merged.push(t);
-        }
+  // Keep alternate IDs for playback and source filters, not just the first provider's ID.
+  function mergeMusicTracks(lists, query, limit) {
+    const key = musicNorm(query);
+    const terms = musicText(query).split(/[\s\-—–·《》]+/).map(musicNorm).filter(Boolean);
+    const groups = new Map();
+    lists.forEach(list => list.forEach((track,i) => {
+      if (!track?.name || !track.id) return;
+      const title = musicNorm(track.name), artist = musicNorm(track.artist);
+      const identity = title && artist ? title + "|" + artist : track.source + ":" + track.id;
+      let group = groups.get(identity);
+      if (!group) {
+        const both = title + artist;
+        const exact = title === key || both === key || artist + title === key;
+        const variant = /伴奏|翻唱|原唱|纯音乐|钢琴版|卡拉OK|\bdj\b|remix|cover|instrumental|karaoke/i;
+        let rank = exact ? 0 : terms.length > 1 && terms.every(t=>both.includes(t)) ? 1 :
+          artist === key ? 2 : title.startsWith(key) ? 3 : title.includes(key) ? 4 : artist.includes(key) ? 5 : 6;
+        if (variant.test(track.name) && !variant.test(query)) rank += 5;
+        group = {rank, i, tracks:[]};
+        groups.set(identity,group);
       }
-      return merged;
-    };
+      group.i = Math.min(i,group.i);
+      if (!group.tracks.some(x => x.sourceId === track.sourceId && x.id === track.id)) group.tracks.push(track);
+    }));
+    return [...groups.values()].sort((a,b) => a.rank-b.rank ||
+      Number(a.tracks.every(t=>t.catalog)) - Number(b.tracks.every(t=>t.catalog)) || a.i-b.i)
+      .slice(0,limit).map(group => {
+        group.tracks.sort((a,b) => Number(!!a.catalog)-Number(!!b.catalog));
+        const [best,...others] = group.tracks;
+        const {alternates,...main} = best;
+        return {...main, pic:main.pic || others.find(t=>t.pic)?.pic || "",
+          alternates:others.map(({alternates,...t})=>t)};
+      });
+  }
 
-    let tracks = await runBatch(enabledSources.slice(0, 2));
-    if (tracks.length === 0 && enabledSources.length > 2) {
-      tracks = await runBatch(enabledSources.slice(2));
+  async function searchCatalog(s, query, limit, page, signal) {
+    const keyword = encodeURIComponent(query);
+    const offset = (page - 1) * limit;
+    const params = {
+      qq:`format=json&key=${keyword}`,
+      netease:`s=${keyword}&type=1&limit=${limit}&offset=${offset}`,
+      kugou:`keyword=${keyword}&page=${page}&pagesize=${limit}&platform=WebFilter&filter=2&iscorrection=1&privilege_filter=0`,
+      audius:`query=${keyword}&limit=${limit}&offset=${offset}&app_name=NovaHub`,
+      deezer:`q=${keyword}&limit=${limit}&index=${offset}`,
+      itunes:`term=${keyword}&country=hk&entity=song&limit=${limit}&offset=${offset}`,
+      lrclib:`q=${keyword}`,
+      saavn:`__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=${limit}&p=${page}&q=${keyword}`
+    };
+    const data = await fetchJson(s.api + "?" + params[s.kind],{signal, timeoutMs:5000});
+    const names = items => Array.isArray(items) ? items.map(x=>x?.name).filter(Boolean).join(" / ") : "";
+    const track = (id,name,artist,album,pic) => ({
+      id:String(id || ""), source:s.kind, name:musicText(name), artist:musicText(artist),
+      album:musicText(album), pic:/^https?:\/\//i.test(pic) ? upgradeHttps(pic) : ""
+    });
+    let rows, parse;
+    switch (s.kind) {
+      case "qq":
+        rows = data.data?.song?.itemlist;
+        parse = x => track(x.mid || x.id, x.name, x.singer, x.album);
+        break;
+      case "netease":
+        rows = data.result?.songs || (data.result?.songCount === 0 ? [] : null);
+        parse = x => track(x.id, x.name, names(x.ar || x.artists), (x.al || x.album)?.name, (x.al || x.album)?.picUrl);
+        break;
+      case "kugou":
+        rows = data.status === 1 && data.data?.lists;
+        parse = x => track(x.FileHash || x.Audioid, x.SongName, x.SingerName, x.AlbumName, x.Image?.replace("{size}","240"));
+        break;
+      case "audius":
+        rows = data.data;
+        parse = x => x.is_streamable && !x.is_stream_gated && x.access?.stream !== false && /^[a-zA-Z0-9_-]+$/.test(x.id)
+          ? track(x.id, x.title, x.user?.name, x.genre, x.artwork?.["150x150"]) : null;
+        break;
+      case "deezer":
+        rows = data.data;
+        parse = x => track(x.id, x.title, x.artist?.name, x.album?.title, x.album?.cover_medium);
+        break;
+      case "itunes":
+        rows = data.results;
+        parse = x => track(x.trackId, x.trackName, x.artistName, x.collectionName);
+        break;
+      case "lrclib":
+        rows = data;
+        parse = x => track(x.id, x.trackName || x.name, x.artistName, x.albumName);
+        break;
+      case "saavn":
+        rows = data.results;
+        parse = x => track(x.id, x.title, names(x.more_info?.artistMap?.primary_artists), x.more_info?.album, x.image);
+        break;
     }
-    return tracks.slice(0, limit);
+    if (!Array.isArray(rows)) throw new Error("曲库暂未返回有效结果");
+    return rows.slice(0,limit).filter(Boolean).map(parse).filter(t=>t?.id && t.name);
+  }
+
+  const musicSearchCache = new Map();
+  async function searchMusicSource(s, q, size, page, signal) {
+    const cacheKey = JSON.stringify([s.id,s.kind,s.api,s.server,q,size,page]);
+    const cached = musicSearchCache.get(cacheKey);
+    if (cached && Date.now()-cached.at < 180000) return cached.rows;
+    let list;
+    if (s.kind === "kuwo") list = await searchKuwoDirect(q,size,page,signal);
+    else if (s.kind === "gdstudio") list = await searchGdStudio(s,q,size,page,signal);
+    else if (!s.builtin || s.kind === "meting") list = await searchMetingSource(s,q,size,signal);
+    else list = await searchCatalog(s,q,size,page,signal);
+    const rows = list.map(t=>({...t,sourceId:s.id,sourceName:s.name,catalog:!!s.catalog}));
+    if (!signal?.aborted && rows.length) {
+      if (musicSearchCache.size >= 60) musicSearchCache.delete(musicSearchCache.keys().next().value);
+      musicSearchCache.set(cacheKey,{at:Date.now(),rows});
+    }
+    return rows;
+  }
+
+  async function searchMusicTracks(query, opts = {}) {
+    const q = String(query || "").normalize("NFKC").trim().replace(/\s+/g," ");
+    if (!q || opts.signal?.aborted) return [];
+    const page = Math.max(1,Number(opts.page) || 1);
+    const limit = Math.max(1, Math.min(500,opts.limit || 100));
+    const size = Math.min(30,limit);
+    const sources = getMusicSources().filter(s => s.enabled !== false &&
+      (!opts.audioOnly || !s.catalog) && (!opts.exclude || !opts.exclude.has(s.id)) &&
+      (page === 1 || !["lrclib","meting","qq"].includes(s.kind)));
+    const lists = sources.map(()=>[]);
+    const status = {total:sources.length,done:0,failed:0,hits:0,more:false};
+    let cursor = 0;
+    async function worker() {
+      while (cursor < sources.length && !opts.signal?.aborted) {
+        const i = cursor++, s = sources[i];
+        try {
+          lists[i] = await searchMusicSource(s,q,size,page,opts.signal);
+          if (lists[i].length) status.hits++;
+          if (lists[i].length >= size && !["lrclib","meting","qq"].includes(s.kind)) status.more = true;
+        } catch { status.failed++; }
+        if (opts.signal?.aborted) return;
+        status.done++;
+        opts.onProgress?.({...status}, lists[i]);
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(sources.length,5)},worker));
+    return opts.signal?.aborted ? [] : mergeMusicTracks(lists,q,limit);
   }
 
   /** 酷我无损直连取流（999=2000kflac 逐级降级至 128kmp3） */
-  async function resolveKuwoUrl(rid, br) {
+  async function resolveKuwoUrl(rid, br, signal) {
     const chains = {
       "999": ["2000kflac", "320kmp3", "192kmp3", "128kmp3"],
       "320": ["320kmp3", "192kmp3", "128kmp3"],
@@ -1287,9 +1373,10 @@
     };
     const steps = chains[String(br || "999")] || chains["999"];
     for (const brTry of steps) {
+      if (signal?.aborted) return {url:""};
       try {
         const u = `http://nmobi.kuwo.cn/mobi.s?f=web&user=0&type=convert_url_with_sign&rid=${encodeURIComponent(rid)}&br=${brTry}&source=kwplayer_ar_5.1.0.0_B_jiakong_vh.apk`;
-        const data = await fetchJson(u, { headers: { "User-Agent": "okhttp/3.10.0" }, timeoutMs: 4500 });
+        const data = await fetchJson(u, { headers: { "User-Agent": "okhttp/3.10.0" }, timeoutMs: 2800, signal });
         const playUrl = data && data.data && data.data.url ? String(data.data.url) : "";
         if (playUrl) {
           return { url: upgradeHttps(playUrl), br: (data.data && data.data.bitrate) || brTry };
@@ -1298,25 +1385,26 @@
     }
     try {
       const u2 = `https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=${encodeURIComponent(rid)}&format=mp3`;
-      const d2 = await fetchJson(u2, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 4500 });
+      const d2 = await fetchJson(u2, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 2800, signal });
       if (d2 && d2.url) return { url: upgradeHttps(d2.url), br: 128 };
     } catch {}
     return { url: "", br: 0 };
   }
 
   /** GDStudio 取播放直链与封面 */
-  async function resolveGdStudioUrl(track, br) {
+  async function resolveGdStudioUrl(track, br, signal) {
     const server = String(track.source || "gd:netease").split(":")[1] || "netease";
     const apiBase = track.apiBase || "https://music-api.gdstudio.xyz/api.php";
     const sep = apiBase.includes("?") ? "&" : "?";
     const brVal = String(br || "999") === "999" ? "999" : String(br || "320");
     const u = `${apiBase}${sep}types=url&source=${encodeURIComponent(server)}&id=${encodeURIComponent(track.id)}&br=${brVal}`;
-    const data = await fetchJson(u, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 6000 });
+    const data = await fetchJson(u, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 4500, signal });
+    if (!data?.url) return {url:""};
     let pic = track.pic || "";
     if (!pic && track.picId) {
       try {
         const pu = `${apiBase}${sep}types=pic&source=${encodeURIComponent(server)}&id=${encodeURIComponent(track.picId)}&size=500`;
-        const pd = await fetchJson(pu, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 4000 });
+        const pd = await fetchJson(pu, { headers: { "User-Agent": UA_DESKTOP }, timeoutMs: 2000, signal });
         if (pd && pd.url) pic = upgradeHttps(pd.url);
       } catch {}
     }
@@ -1397,54 +1485,74 @@
     return bestScore >= 60 ? bestItem : null;
   }
 
-  /**
-   * 智能解析单曲可播放直链（支持无损 999 优先，若当前源下架自动跨音源换源续播！）
-   */
-  async function resolveMusicTrackUrl(track, bitrate) {
-    if (!track) return { url: "", br: 0 };
-    const br = String(bitrate || "999");
-    const srcTag = String(track.source || "kuwo");
-
-    // 1. 按曲目原属音源解析
-    try {
-      if (srcTag === "kuwo") {
-        const r = await resolveKuwoUrl(track.id, br);
-        if (r.url) return r;
-      } else if (srcTag.startsWith("gd:")) {
-        const r = await resolveGdStudioUrl(track, br);
-        if (r.url) return r;
-      } else if (track.url && /^https?:\/\//i.test(track.url)) {
-        return { url: upgradeHttps(track.url), br: 320, pic: track.pic };
+  async function resolveAudioCandidate(track, br, signal) {
+    const src = track.source || "kuwo";
+    if (src === "netease" && /^\d+$/.test(track.id)) {
+      const rate = br === "999" ? 999000 : Number(br)*1000;
+      const data = await fetchJson(`https://music.163.com/api/song/enhance/player/url?ids=%5B${track.id}%5D&br=${rate}`,
+        {headers:{"Referer":"https://music.163.com/"},timeoutMs:4500,signal});
+      const audio = data?.data?.[0];
+      if (audio && String(audio.id) === String(track.id) && !audio.freeTrialInfo && /^https?:\/\//i.test(audio.url)) {
+        return {url:upgradeHttps(audio.url),br:audio.br/1000,pic:track.pic};
       }
-    } catch {}
+    } else if (src === "audius" && /^[a-zA-Z0-9_-]+$/.test(track.id)) {
+      return {url:`https://api.audius.co/v1/tracks/${track.id}/stream?app_name=NovaHub`,pic:track.pic,streamOnly:true};
+    } else if (src === "kuwo") return resolveKuwoUrl(track.id,br,signal);
+    else if (src.startsWith("gd:")) return resolveGdStudioUrl(track,br,signal);
+    else if (!track.catalog && /^https?:\/\//i.test(track.url)) return {url:upgradeHttps(track.url),pic:track.pic};
+    return null;
+  }
 
-    // 2. 原音源无版权或失效 → 自动按「歌名 + 歌手」跨音源无感换源取流！
-    const keyword = `${track.name || ""} ${track.artist || ""}`.trim();
-    if (!keyword) return { url: "", br: 0 };
+  function matchingRecording(a,b) {
+    const versions = /现场|伴奏|翻唱|原唱|纯音乐|钢琴版|加速|降调|混音|粤语|国语|日语|英文|\blive\b|\bdj\b|remix|cover|instrumental|karaoke|acoustic|re-?master(?:ed)?/ig;
+    const version = x => (musicText(x.name).toLowerCase().match(versions) || []).sort().join(",");
+    if (version(a) !== version(b)) return false;
+    const artist = musicNorm(a.artist);
+    if (!artist || artist === "未知歌手" || artist !== musicNorm(b.artist)) return false;
+    return musicNorm(a.name) === musicNorm(b.name);
+  }
 
-    const backups = getMusicSources().filter((s) => s.enabled !== false);
-    for (const b of backups) {
-      if (srcTag === "kuwo" && b.kind === "kuwo") continue;
-      if (srcTag === `gd:${b.server}` && b.kind === "gdstudio") continue;
+  async function resolveMusicTrackUrl(track, bitrate) {
+    const empty = {url:"",br:0};
+    if (!track) return empty;
+    const br = String(bitrate || "999");
+    const enabled = new Set(getMusicSources().filter(s=>s.enabled).map(s=>s.id));
+    const seen = new Set(), excluded = new Set();
+    const ac = new AbortController();
+    const timer = setTimeout(()=>ac.abort(),16000);
+    const attempt = async candidate => {
+      if (ac.signal.aborted || candidate.catalog || (candidate.sourceId && !enabled.has(candidate.sourceId))) return;
+      if (candidate !== track && !matchingRecording(track,candidate)) return;
+      const key = [candidate.sourceId || candidate.source,candidate.id].join(":");
+      if (seen.has(key) || (candidate.sourceId && excluded.has(candidate.sourceId))) return;
+      seen.add(key);
+      if (candidate.sourceId) excluded.add(candidate.sourceId);
       try {
-        let list = [];
-        if (b.kind === "kuwo") list = await searchKuwoDirect(keyword, 6);
-        else if (b.kind === "gdstudio") list = await searchGdStudio(b, keyword, 6);
-        else list = await searchMetingSource(b, keyword, 6);
-        const best = pickBestTrackMatch(list, track.name, track.artist);
-        if (!best) continue;
-        if (b.kind === "kuwo") {
-          const r = await resolveKuwoUrl(best.id, br);
-          if (r.url) return { ...r, pic: track.pic || best.pic, fallbackSource: b.name, fallbackTrack: best };
-        } else if (b.kind === "gdstudio") {
-          const r = await resolveGdStudioUrl(best, br);
-          if (r.url) return { ...r, pic: track.pic || r.pic, fallbackSource: b.name, fallbackTrack: best };
-        } else if (best.url) {
-          return { url: best.url, br: 320, pic: track.pic || best.pic, fallbackSource: b.name, fallbackTrack: best };
-        }
+        const r = await resolveAudioCandidate(candidate,br,ac.signal);
+        if (!r?.url || !/^https?:\/\//i.test(r.url)) return;
+        if (candidate === track) return r;
+        return {...r,pic:track.pic || r.pic || candidate.pic,fallbackSource:candidate.sourceName || candidate.source,fallbackTrack:candidate};
       } catch {}
-    }
-    return { url: "", br: 0 };
+    };
+    try {
+      const legacy = track.source === "gd:netease" && !track.sourceId && !track.apiBase;
+      const known = [legacy ? {...track,source:"netease",sourceId:"netease_direct",sourceName:"网易云音乐"} : track,
+        ...(Array.isArray(track.alternates) ? track.alternates : [])];
+      for (const candidate of known) {
+        const r = await attempt(candidate);
+        if (r) return r;
+      }
+      if (!track.name || !track.artist || ac.signal.aborted) return empty;
+      const q = `${track.name} ${track.artist}`;
+      const other = await searchMusicTracks(q,{limit:12, audioOnly:true, exclude:excluded, signal:ac.signal});
+      for (const row of other) {
+        for (const candidate of [row,...row.alternates]) {
+          const r = await attempt(candidate);
+          if (r) return r;
+        }
+      }
+      return empty;
+    } finally { clearTimeout(timer); ac.abort(); }
   }
 
   /** 多级精准歌词获取（优先按原曲目真实 ID 直取，避免按关键词盲搜导致歌词错歌或不同步） */
@@ -1476,7 +1584,7 @@
         }
         if (lines.length) lrcText = lines.join("\n");
       } catch {}
-    } else if (srcTag.startsWith("gd:") && rawId) {
+    } else if ((srcTag === "netease" || srcTag.startsWith("gd:")) && rawId) {
       const server = srcTag.split(":")[1] || "netease";
       // 1a. 网易云数字 ID 直连官方歌词接口（低延迟且精确匹配原曲版本）
       if (server === "netease" && /^\d+$/.test(rawId)) {
@@ -1489,7 +1597,7 @@
         } catch {}
       }
       // 1b. GDStudio 按原音源与原 lyricId/id 直取歌词
-      if (!lrcText) {
+      if (!lrcText && srcTag.startsWith("gd:")) {
         try {
           const apiBase = track.apiBase || "https://music-api.gdstudio.xyz/api.php";
           const sep = apiBase.includes("?") ? "&" : "?";
@@ -1663,9 +1771,9 @@
         const item = subset[i];
         const q = item.artist ? `${item.name} ${item.artist}` : item.name;
         try {
-          let cands = await searchKuwoDirect(q, 6);
-          if (!cands.length && item.artist) cands = await searchKuwoDirect(item.name, 6);
-          if (!cands.length) cands = await searchMusicTracks(q, { limit: 5 });
+          let cands = await searchKuwoDirect(q, 6).catch(()=>[]);
+          if (!cands.length && item.artist) cands = await searchKuwoDirect(item.name, 6).catch(()=>[]);
+          if (!cands.length) cands = await searchMusicTracks(q, { limit: 5, audioOnly:true });
           const best = pickBestTrackMatch(cands, item.name, item.artist);
           if (best) matched[i] = best;
         } catch {}
@@ -2077,6 +2185,7 @@
     saveMusicSources,
     addCustomMusicSources,
     searchMusicTracks,
+    mergeMusicTracks,
     pickBestTrackMatch,
     resolveMusicTrackUrl,
     fetchMusicLyric,

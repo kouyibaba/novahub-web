@@ -3471,3 +3471,28 @@ body.chart-picking { overflow:hidden; }
   }
   .modal-btns button { flex:1; }
 }
+
+/* 聚合搜歌 */
+.m-row .r-main { min-width:0; flex:1; }
+.m-row .r-title,.m-row .r-sub,.music-origin {
+  display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.m-row .r-title { font-size:15px; line-height:1.4; font-weight:550; }
+.m-row .r-sub { font-size:12px; margin-top:3px; color:var(--text-2); }
+.music-origin { font-size:11px; margin-top:4px; color:var(--accent); }
+.m-row .m-dl-btn,.m-row .m-fav { min-height:40px; min-width:36px; }
+.m-source-summary,.music-retry {
+  display:flex; justify-content:space-between; align-items:center; gap:10px;
+  margin:0 0 12px; font-size:12px; color:var(--muted);
+}
+.music-retry { justify-content:center; }
+.m-source-summary span,.m-search-bar span { overflow-wrap:anywhere; }
+#mBackChartBtn { flex:none; min-height:36px; }
+#mSourcePicker { flex:none; max-width:53%; overflow-wrap:anywhere; padding:7px 10px; }
+#mSourcePicker .svg-ico { flex:none; }
+.music-progress { font-size:13px; text-align:center; color:var(--muted); }
+#mShowNow[hidden] { display:none; }
+#mShowNow,#mMoreMusic,.music-retry button,#mSourcePicker,#musicSrcManageBox button { min-height:42px; }
+#musicSrcManageBox .src-manage-row { flex-shrink:0; }
+#musicSrcManageBox button { flex-shrink:0; }
+@media (max-width:380px) { .m-row { gap:6px; padding-inline:9px; } }
