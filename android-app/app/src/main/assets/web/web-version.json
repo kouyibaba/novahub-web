@@ -1,7 +1,7 @@
 {
   "version": "v3.2.1",
-  "build": 2026121406,
-  "notes": "音乐搜索默认查询 9 路来源，新增按来源筛选、分页和同曲备用线路。标有「需匹配」的结果仅提供曲目信息。",
+  "build": 2026121501,
+  "notes": "竖屏工具栏移到底部，画面下方可看简介、选集和切换频道。回看记住上次的片源、分集和进度，直连原片源续播。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "27cecd5a32e818f9860af7da57d398942b585d1b5c61c7e1a522c32c84827a1b",
-    "style.css": "da26f68c204bb7002549d99e49eadf468c70bc6b6b1c362f054ba133ad7d9f6a",
-    "app.js": "6fb019f235dd3417474601b2aae40ed16ddaeb1fde9f4f6956a22ac1a47b8953",
+    "index.html": "0f891b1a7c54cf372d16500988c5ebf8dd0760059e9ca3a308aacc66adad380c",
+    "style.css": "765dd30ee208ab151f74db0d075a3ac14f0bc1c1f00ce684c56e451b691d5517",
+    "app.js": "bc4431549583f49ae1bdbb8454ebdc3f190fcf22a105fe99ccda36f9b46a4569",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "77a59932a1251bf498c6029c9356f899e32a6cc274af2e8fcfd6f81c9ace75e5",

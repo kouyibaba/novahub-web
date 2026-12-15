@@ -315,6 +315,7 @@ function syncChoices(root) {
       const b = sel.choice = document.createElement("button");
       b.type = "button";
       b.className = "ui-select custom-choice";
+      b.dataset.choiceFor = sel.id;
       b.setAttribute("aria-haspopup","dialog");
       sel.hidden = true;
       sel.after(b);
@@ -396,7 +397,8 @@ let _skipNextPop = false;
 function closePlayer(fromPop = false) {
   if (typeof P !== "undefined" && P.vodKey && !P.isLive) {
     const v = $("#video");
-    if (v && v.currentTime > 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
+    if (v && v.currentTime >= 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
+    P.managed?.onClose?.();
   }
   if (typeof castState !== "undefined" && castState.active && typeof stopActiveCast === "function") {
     stopActiveCast(true);
@@ -1626,8 +1628,8 @@ window.__nhMediaAction = (act) => {
     const v = $("#video");
     if (!v) return;
     if (act === "play_pause") { v.paused ? v.play().catch(() => {}) : v.pause(); }
-    else if (act === "prev" && P.eps.length > 1 && P.idx > 0) { P.idx -= 1; renderEpisodes(); mountSource(P.eps[P.idx].url); }
-    else if (act === "next" && P.eps.length > 1 && P.idx + 1 < P.eps.length) { P.idx += 1; renderEpisodes(); mountSource(P.eps[P.idx].url); }
+    else if (act === "prev" && P.eps.length > 1 && P.idx > 0) selectEpisodeIndex(P.idx - 1);
+    else if (act === "next" && P.eps.length > 1 && P.idx + 1 < P.eps.length) selectEpisodeIndex(P.idx + 1);
     else if (act === "close") { v.pause(); clearNativeMedia(); }
     return;
   }
@@ -2440,8 +2442,17 @@ window._dbPosterRetry = img => {
   }).catch(() => use(null));
 };
 
+function watchedItem(item) {
+  const state = historyState();
+  return state.history.find(row => row.srcId && row.srcId !== "douban" && row.id &&
+    sameShelfItem(row, item) && (!item.year || !row.year || String(row.year) === String(item.year)) &&
+    state.progress[NovaHistory.key(row)]);
+}
+
 function searchChartMovie(item) {
   if (!item?.name) return;
+  const watched = +item.id > 0 && watchedItem({...item,srcId:"douban"});
+  if (watched) return openDetail({...watched, _fromHistory:true});
   $("#searchInput").value = item.name;
   syncSearchClear();
   return doSearch(item.name, false, item.type === "movie" ? item : null);
@@ -2660,7 +2671,7 @@ function shelfRows(filter) {
   return result;
 }
 
-function paintShelfRows(container, rows, describe, refresh, empty, editLabel = "编辑") {
+function paintShelfRows(container, rows, describe, refresh, empty, editLabel = "编辑", resume = false) {
   container.innerHTML = rows.length ? rows.map((x,i) => `
     <article class="shelf-row">
       <button type="button" class="shelf-open" data-shelf="${i}">
@@ -2673,6 +2684,8 @@ function paintShelfRows(container, rows, describe, refresh, empty, editLabel = "
   container.querySelectorAll("img[data-no-cover]").forEach(window._dbPosterRetry);
   container.querySelectorAll("[data-shelf]").forEach(b => b.onclick = () => {
     const x = rows[+b.dataset.shelf];
+    const watched = resume && watchedItem(x);
+    if (watched) return openDetail({...watched, _fromHistory:true});
     if (x.srcId === "douban") return searchChartMovie(x);
     const {lists, days, status, at, ...film} = x;
     openDetail(film);
@@ -2701,7 +2714,7 @@ function openShelf(state = {tab:"want"}, back = false) {
     paintShelfRows($("#shelfRows"), rows, x => {
       const p = getProgress(NovaHistory.key(x));
       return [x.year, p?.epName || x.remark, p?.time ? "上次看到 " + fmt(p.time) : ""].filter(Boolean).join(" · ") || "查看详情";
-    }, paint, state.tab === "liked" ? "在影片详情点「收藏追更」，就能在这里找到它。" : "在影片详情点「影视库」，可以标记状态、创建片单。");
+    }, paint, state.tab === "liked" ? "在影片详情点「收藏追更」，就能在这里找到它。" : "在影片详情点「影视库」，可以标记状态、创建片单。", "编辑", state.tab === "watching");
   };
   paint();
 }
@@ -3011,7 +3024,7 @@ function renderHome() {
       return `<article class="resume-item">
         <button type="button" class="resume-open" data-resume="${i}">
           ${item.pic ? `<img src="${esc(item.pic)}" alt="" loading="lazy" onerror="_imgPh(this,'film','resume-ph')">` : `<span class="resume-ph">${ico("film")}</span>`}
-          <span><b>${esc(item.name)}</b><small>${esc(p?.epName || item.remark || "继续观看")}</small>
+          <span><b>${esc(item.name)}</b><small>${esc([p?.epName || item.remark, String(p?.groupName || "").split(" · ")[0]].filter(Boolean).join(" · ") || "继续观看")}</small>
           <em>${ico("play")} ${p?.time ? fmt(p.time) : "播放"}</em></span>
           ${pct ? `<i style="width:${pct}%"></i>` : ""}
         </button>
@@ -3425,8 +3438,13 @@ function renderHistoryManager(_fromBack = false) {
   rows.forEach((item) => {
     const el = document.createElement("div");
     el.className = "row";
-    el.innerHTML = `<div class="r-main"><div class="r-title">${esc(item.name)}</div><div class="r-sub">${esc(item.remark || "")}</div></div><button class="btn ghost danger" aria-label="删除观看记录">删除</button>`;
-    el.querySelector("button").onclick = () => {
+    const progress = getProgress(NovaHistory.key(item));
+    const label = [progress?.epName || item.remark, progress?.time ? fmt(progress.time) : "", progress?.groupName].filter(Boolean).join(" · ");
+    el.innerHTML = `<button type="button" class="r-main history-play"><span class="r-title">${esc(item.name)}</span>
+      <span class="r-sub">${esc(label || "继续观看")}</span></button>
+      <button type="button" class="btn ghost danger" aria-label="删除观看记录">删除</button>`;
+    el.querySelector(".history-play").onclick = () => openDetail({...item, _fromHistory:true});
+    el.querySelector(".danger").onclick = () => {
       const k = NovaHistory.key(item);
       historyBlocked.add(k);
       applyHistoryState(NovaHistory.remove(historyState(), k, Date.now()));
@@ -3532,11 +3550,12 @@ function renderPagedEpisodes(container, eps, activeIdx, onSelect, stateObj, show
 
   const headHtml = (showTitle || total > 10) ? `
     <div class="ep-head-bar">
-      <div class="section-title" style="margin:0">选集 (${total})</div>
+      <div class="section-title" style="margin:0">${container.id === "epList"
+        ? "正在播放 · " + esc(eps[activeIdx]?.name || "") : `选集 (${total})`}</div>
       <button class="btn ghost ep-rev-btn" style="padding:4px 10px;font-size:12px" type="button">${ico("sort")} ${st.reversed ? "倒序" : "正序"}</button>
     </div>` : "";
 
-  container.innerHTML = `${headHtml}${rangesHtml}<div class="ep-wrap">${slice.map((origIdx) => `<div class="ep ${origIdx === activeIdx ? "active" : ""}" data-i="${origIdx}">${esc(eps[origIdx].name)}</div>`).join("")}</div>`;
+  container.innerHTML = `${headHtml}${rangesHtml}<div class="ep-wrap">${slice.map((origIdx) => `<button type="button" class="ep ${origIdx === activeIdx ? "active" : ""}" aria-current="${origIdx === activeIdx}" data-i="${origIdx}">${esc(eps[origIdx].name)}</button>`).join("")}</div>`;
 
   container.querySelector(".ep-rev-btn")?.addEventListener("click", () => {
     st.reversed = !st.reversed;
@@ -3555,31 +3574,36 @@ function renderPagedEpisodes(container, eps, activeIdx, onSelect, stateObj, show
 }
 
 /* ============ 10. 纯本地多源影片详情与线路秒切 ============ */
-async function openDetail(v, _fromBack) {
+async function openDetail(v, _fromBack, replaceView = false) {
   if (!v || !v.id) return toast("该记录缺少影片 ID，请重新搜索");
   // “继续观看”仅作用于这次点击，返回详情、收藏与追剧通知不应触发自动播放。
   const quick = !_fromBack && v._quickTarget;
-  const resume = (!!v._fromHistory || !!quick) && !_fromBack;
+  const fromHistory = !!v._fromHistory && !_fromBack;
+  const resume = fromHistory || !!quick;
   if (_searchAbort) cancelActiveSearch(true);
   v = { ...v };
   delete v._quickTarget;
   delete v._fromHistory;
-  if (!_fromBack) {
+  if (!_fromBack && !replaceView) {
     pushView(() => openDetail(v, true));
     window.scrollTo(0,0);
   }
   const mine = ++viewRequest;
-  $("#view").innerHTML = backBar(v.name || "影片详情") + renderSearchLoadingHtml(v.name || "", "正在直连片源获取高清线路与分集…");
+  $("#view").innerHTML = backBar(v.name || "影片详情") + renderSearchLoadingHtml(v.name || "", fromHistory ? "正在连接上次的片源…" : "正在直连片源获取高清线路与分集…");
   try {
     const routesList = Array.isArray(v.routes) && v.routes.length ? v.routes : [{ srcId: v.srcId, id: v.id }];
     const savedProgress = getProgress(NovaHistory.key(v)) || (resume && routesList
       .map(rt => getProgress(NovaHistory.key(rt))).find(Boolean));
-    // 优先请求上次播放的源，避免主源先返回时抢先播放。保留原列表作为收藏与历史标识。
-    const preferred = savedProgress?.groupName && routesList.find(rt => {
-      const src = NovaLocal.resolveVodSource(rt.srcId, getVodSources());
-      return src && String(savedProgress.groupName).startsWith(src.name + " · ");
-    });
-    const attempts = rankRoutes(routesList, preferred);
+    // 收藏沿用原标识。换源后实际播放的影片可能不在最初的聚合列表中。
+    const route = savedProgress?.route;
+    const preferred = route?.srcId && route.id
+      ? routesList.find(rt => NovaHistory.key(rt) === NovaHistory.key(route)) || {srcId:route.srcId,id:route.id}
+      : savedProgress?.groupName && routesList.find(rt => {
+          const src = NovaLocal.resolveVodSource(rt.srcId, getVodSources());
+          return src && String(savedProgress.groupName).startsWith(src.name + " · ");
+        });
+    const pool = preferred && !routesList.includes(preferred) ? [preferred, ...routesList] : routesList;
+    const attempts = fromHistory ? [preferred || routesList[0]] : rankRoutes(pool, preferred);
     let detail = null;
     let lastErr = null;
     let showMore;
@@ -3588,7 +3612,7 @@ async function openDetail(v, _fromBack) {
     for (const rt of attempts.slice(0, 4)) {
       if (mine !== viewRequest) return;
       try {
-        const candidate = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), attempts, more => {
+        const candidate = await NovaLocal.fetchVodDetail(rt.srcId || v.srcId, rt.id || v.id, getVodSources(), fromHistory ? [] : attempts, more => {
           if (mine !== viewRequest || selectedRoute !== rt || !more.length || !showMore) return;
           detail.groups.push(...more);
           showMore();
@@ -3597,7 +3621,10 @@ async function openDetail(v, _fromBack) {
             syncVodToolButtons();
           }
         });
-        if (rt !== routesList[0] && v.name && !NovaLocal.sameWork(v, candidate)) continue;
+        if ((fromHistory || savedProgress || rt !== routesList[0]) && v.name && !NovaLocal.sameWork(v, candidate)) {
+          lastErr = new Error("片源返回的影片与记录不符，已保留原进度");
+          continue;
+        }
         selectedRoute = rt;
         detail = candidate;
         if (detail && detail.groups && detail.groups.length) break;
@@ -3624,7 +3651,7 @@ async function openDetail(v, _fromBack) {
       typeName: detail.typeName || v.typeName, remark: detail.remark, routes: routesList,
       doubanId: +detail.doubanId > 0 ? detail.doubanId : v.doubanId
     };
-    const saved = savedProgress || getProgress(vodKey);
+    let saved = savedProgress || getProgress(vodKey);
     let activeGroupIdx = resolveSavedGroupIdx(detail.groups, saved);
     const getCurEps = () => detail.groups[activeGroupIdx]?.episodes || [];
     const likedList = get(K.LIKE, []);
@@ -3675,8 +3702,18 @@ async function openDetail(v, _fromBack) {
       const backupGroups = detail.groups.filter((_, gi) => gi !== activeGroupIdx);
       const managedCtx = {
         item: { name: detail.name, year: detail.year, typeName: detail.typeName, pic: detail.pic, doubanId: libraryItem.doubanId },
+        info: {desc:detail.desc, actor:detail.actor, area:detail.area, lang:detail.lang},
         allGroups: detail.groups,
         generation: 0,
+        directResume: fromHistory || !!saved,
+        onClose() {
+          if (mine !== viewRequest || playing !== this) return;
+          saved = getProgress(vodKey);
+          activeGroupIdx = this.activeGroupIdx;
+          epPageState.page = null;
+          renderGroupBarAndEps();
+          playing = null;
+        },
         libraryItem,
         activeGroupIdx,
         routes: routesList.slice(),
@@ -3719,7 +3756,10 @@ async function openDetail(v, _fromBack) {
       }
       const eps = getCurEps();
       const matchedSavedIdx = resolveSavedEpisodeIdx(eps, saved, activeGroupIdx, detail.groups[activeGroupIdx]?.name);
-      renderPagedEpisodes($("#eps"), eps, matchedSavedIdx, (i) => startPlay(i), epPageState, true);
+      const resumeTime = matchedSavedIdx >= 0 ? saved?.time || 0 : 0;
+      $("#btnPlay0").innerHTML = ico("play") + (matchedSavedIdx >= 0
+        ? " 继续观看 " + esc(saved.epName || "") + (resumeTime ? " · " + fmt(resumeTime) : "") : " 立即播放");
+      renderPagedEpisodes($("#eps"), eps, matchedSavedIdx, i => startPlay(i, i === matchedSavedIdx ? resumeTime : 0), epPageState, true);
     };
 
     showMore = renderGroupBarAndEps;
@@ -3760,12 +3800,19 @@ async function openDetail(v, _fromBack) {
       toast("请先确认影片和分集");
     } else if (resume && getCurEps().length) {
       const idx = resolveSavedEpisodeIdx(getCurEps(), saved, activeGroupIdx, detail.groups[activeGroupIdx]?.name);
-      if (saved && idx < 0) toast("暂时找不到上次观看的剧集，请选择线路或分集");
+      const lang = detectVodLangTag(saved?.epName) || detectVodLangTag(saved?.groupName);
+      const currentLang = detectVodLangTag(getCurEps()[idx]?.name) || detectVodLangTag(detail.groups[activeGroupIdx]?.name);
+      if (saved && (idx < 0 || (lang && lang !== currentLang))) toast("暂时找不到上次的分集或语种，请手动选择");
       else $("#btnPlay0").click();
     }
   } catch (e) {
     if (mine === viewRequest) {
-      $("#view").innerHTML = backBar(v.name || "影片详情") + `<div class="empty">${esc(e.message || "加载失败")}<br><button class="btn ghost" id="detailSearchAgainBtn" style="margin-top:10px" type="button">全网重新搜索此片</button></div>`;
+      const retry = fromHistory ? `<p>上次的片源暂不可用，观看进度已保留。</p>
+        <button class="btn primary" id="retryResume" type="button">重试原片源</button>
+        ${v.routes?.length ? '<button class="btn ghost" id="chooseKnownRoute" type="button">查看已知线路</button>' : ""}` : "";
+      $("#view").innerHTML = backBar(v.name || "影片详情") + `<div class="empty">${esc(e.message || "加载失败")}${retry}<br><button class="btn ghost" id="detailSearchAgainBtn" style="margin-top:10px" type="button">全网重新搜索此片</button></div>`;
+      $("#retryResume")?.addEventListener("click", () => openDetail({...v, _fromHistory:true}, false, true));
+      $("#chooseKnownRoute")?.addEventListener("click", () => openDetail(v, true));
       $("#detailSearchAgainBtn")?.addEventListener("click", () => doSearch(v.name || ""));
     }
   }
@@ -3825,6 +3872,13 @@ function resolveSavedGroupIdx(groups, saved) {
   if (saved.groupName) {
     const byName = groups.findIndex((g) => String(g?.name || "").trim() === String(saved.groupName).trim());
     if (byName >= 0) return byName;
+    // 用户修改片源显示名后，仍可用同一源、影片编号和线路名恢复。
+    const line = String(saved.groupName).split(" · ").slice(1).join(" · ");
+    if (line && saved.route) {
+      const match = groups.findIndex(g => g.srcId === saved.route.srcId && String(g.vodId) === String(saved.route.id)
+        && String(g.name).endsWith(" · " + line));
+      if (match >= 0) return match;
+    }
   }
   if (Number.isInteger(saved.groupIdx) && saved.groupIdx >= 0 && saved.groupIdx < groups.length) {
     // 若同时记录了分集名，核验该线路确实包含对应分集或同语种分集
@@ -3875,14 +3929,19 @@ function saveProgress(vodKey, idx, time, immediate = false, extra = null) {
     : (isCurrent && Array.isArray(P.eps) && P.eps[idx]?.name
       ? P.eps[idx].name
       : (prev.idx === idx ? (prev.epName || "") : ""));
+  const group = isCurrent && P.managed?.allGroups?.[activeGrpIdx];
+  // 播放地址可能带临时签名，只记录稳定编号，续播时直连该片源取新地址。
+  const route = group?.srcId && group.vodId ? {srcId:group.srcId, id:String(group.vodId)} : prev.route;
   const nextTime = Math.max(0, Math.floor(Number(time) || 0));
-  if (!forceMeta && prev.time === nextTime && prev.idx === idx && prev.groupIdx === activeGrpIdx && prev.epName === epName) return;
+  if (!forceMeta && prev.time === nextTime && prev.idx === idx && prev.groupIdx === activeGrpIdx && prev.epName === epName
+      && prev.groupName === activeGrpName && prev.route?.srcId === route?.srcId && prev.route?.id === route?.id) return;
   p[vodKey] = {
     idx,
     duration: isCurrent && !forceMeta && Number.isFinite($("#video")?.duration) ? Math.floor($("#video").duration) : (prev.idx === idx ? prev.duration : 0),
     time: nextTime,
     groupIdx: activeGrpIdx,
     groupName: activeGrpName,
+    route,
     epName,
     at: Date.now(),
     src,
@@ -3969,7 +4028,8 @@ async function doSearch(q, _fromBack, movie = null) {
   }
   cancelActiveSearch(true);
   const mine = ++viewRequest;
-  if (_fromBack && _searchCache.has(q) && Date.now() - _searchCache.get(q).ts < 180000) {
+  // 返回时保留用户离开前的结果和筛选，主动提交搜索仍会刷新。
+  if (_fromBack && _searchCache.has(q)) {
     setSearchLoading(false);
     renderSearchResults(q, false);
     return;
@@ -4003,13 +4063,13 @@ async function doSearch(q, _fromBack, movie = null) {
         const now = Date.now();
         if (!fromCache && now - lastPaintAt < 260) return;
         lastPaintAt = now;
-        _searchCache.set(q, { ts: now, results: partialList, activeCat: _searchCache.get(q)?.activeCat || "全部" });
+        _searchCache.set(q, { results: partialList, activeCat: _searchCache.get(q)?.activeCat || "全部" });
         if (!playMatch(partialList, false)) renderSearchResults(q, !fromCache);
       },
     });
     if (mine !== viewRequest || ac.signal.aborted) return;
     if (_searchCache.size >= 25) _searchCache.delete(_searchCache.keys().next().value);
-    _searchCache.set(q, { ts: Date.now(), results: finalResults, activeCat: _searchCache.get(q)?.activeCat || "全部" });
+    _searchCache.set(q, { results: finalResults, activeCat: _searchCache.get(q)?.activeCat || "全部" });
     if (playMatch(finalResults, true)) return;
     renderSearchResults(q, false);
     if (movie && finalResults.length) toast("无法确认是同一部电影，请选择片源");
@@ -4192,17 +4252,22 @@ function syncVodToolButtons() {
   const isLive = !!P.isLive;
   const hasMulti = !!(P.eps && P.eps.length > 1);
   const hasNext = !isLive && hasMulti && P.idx + 1 < P.eps.length;
+  const layer = $("#playerLayer");
+  layer.dataset.kind = isLive ? "live" : hasMulti ? "series" : "movie";
+  $("#btnNextEp").disabled = !hasNext;
   const skipCfg = !isLive && P.vodKey ? getSkipCfg(P.vodKey) : null;
   const skipOn = !!(skipCfg && skipCfg.enabled && (skipCfg.intro > 0 || skipCfg.outro > 0));
   $("#btnFwd30")?.classList.toggle("hidden", isLive);
   $("#btnFwd60")?.classList.toggle("hidden", isLive);
   $("#btnSkipCfg")?.classList.toggle("hidden", isLive || !P.vodKey);
   $("#btnSkipCfg")?.classList.toggle("active", skipOn);
+  $("#btnPlayerMore").classList.toggle("active",skipOn);
   const swBtn = $("#btnSwitchRoute");
   if (swBtn) {
     swBtn.classList.toggle("hidden", isLive);
     const gLen = P.managed?.allGroups?.length || 0;
-    swBtn.textContent = gLen > 1 ? `换源 (${gLen})` : "换源";
+    swBtn.innerHTML = gLen > 1 ? `换源<span class="route-total"> (${gLen})</span>` : "换源";
+    swBtn.setAttribute("aria-label", gLen > 1 ? `换源，${gLen} 条线路` : "换源");
   }
   $("#btnVodDownload")?.classList.toggle("hidden", isLive);
   $("#btnNextEp")?.classList.toggle("hidden", !hasNext);
@@ -4356,12 +4421,13 @@ function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive =
   P.managed = managedCtx || null;
   P.title = title; P.eps = eps; P.idx = idx; P.vodKey = vodKey; P.isLive = !!isLive; P._outroSkippedIdx = -1;
   P._epState = { page: null, reversed: false };
+  P.panel = "episodes";
+  $("#epList").scrollTop = 0;
   if (P.isLive) recordLive(url);
   $("#playerTitle").textContent = title;
   $("#seek")?.classList.toggle("hidden", P.isLive);
   $("#timeText")?.classList.toggle("hidden", P.isLive);
   $("#liveBadge")?.classList.toggle("hidden", !P.isLive);
-  syncVodToolButtons();
   if (typeof openFsEpDrawer === "function") openFsEpDrawer(false);
   layer.classList.remove("hidden");
   document.body.style.overflow = "hidden";
@@ -4375,9 +4441,16 @@ function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive =
 }
 function selectEpisodeIndex(i) {
   if (!P.eps || !P.eps[i]) return;
+  if (!P.isLive && P.vodKey && P.idx === i) {
+    // 点击当前集时保留断点，避免把正在播放的剧集误重置到开头。
+    const v = $("#video");
+    if (v.error || !v.readyState) mountSource(P.eps[i].url, v.currentTime || getProgress(P.vodKey)?.time || 0);
+    else if (v.paused) v.play().catch(() => {});
+    return;
+  }
   if (P.vodKey && !P.isLive) {
     const v = $("#video");
-    if (v && v.currentTime > 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
+    if (v && v.currentTime >= 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
   }
   if (P.managed) {
     P.managed.generation++;
@@ -4386,21 +4459,73 @@ function selectEpisodeIndex(i) {
     P.managed.tried = new Set(P.managed.allGroups.map(g => g.srcId + ":" + g.vodId));
   }
   P.idx = i;
+  if (P._epState) P._epState.page = null;
   if (P.isLive) recordLive(P.eps[i].url);
+  else if (P.vodKey) saveProgress(P.vodKey, i, 0, true, {forceMeta:true});
   P._outroSkippedIdx = -1;
-  syncVodToolButtons();
+  P.title = P.isLive ? P.eps[i].name : (P.managed?.item?.name || P.title.replace(/ · .*$/, "")) + " · " + P.eps[i].name;
+  $("#playerTitle").textContent = P.title;
   renderEpisodes();
   mountSource(P.eps[i].url);
-  P.title = P.isLive ? P.eps[i].name : P.title.replace(/ · .*$/, "") + " · " + P.eps[i].name;
-  $("#playerTitle").textContent = P.title;
   if (typeof castState !== "undefined" && castState.active && typeof syncCastEpisode === "function") {
     syncCastEpisode();
   }
 }
+function showPlaybackPanel(panel) {
+  const hasList = P.isLive || P.eps.length > 1;
+  const info = !P.isLive && (!hasList || panel === "info");
+  P.panel = info ? "info" : "episodes";
+  $("#playerBelow").dataset.panel = P.panel;
+  $("#showEpisodes").hidden = !hasList;
+  $("#showEpisodes").textContent = (P.isLive ? "频道" : "选集") + " " + P.eps.length;
+  $("#showEpisodes").setAttribute("aria-pressed", String(!info));
+  $("#showInfo").hidden = !!P.isLive;
+  $("#showInfo").setAttribute("aria-pressed", String(info));
+  $("#locatePlaying").hidden = info || P.eps.length < 2;
+  if (!info) return;
+
+  const ctx = P.managed;
+  const item = ctx?.item || {}, meta = ctx?.info || {};
+  const route = ctx?.allGroups?.[ctx.activeGroupIdx]?.name;
+  const fields = [item.year,meta.area,item.typeName,meta.lang].filter(Boolean).join(" · ");
+  const infoBox = $("#playerInfo");
+  infoBox.innerHTML = `<div class="playing-intro">
+    ${item.pic ? `<img src="${esc(item.pic)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true">` : ""}
+    <div><h2>${esc(item.name || P.title)}</h2>
+    ${fields ? `<small>${esc(fields)}</small>` : ""}
+    ${route ? `<small class="playing-route">${ico("wave")} ${esc(route)}</small>` : ""}
+    ${ctx?.libraryItem ? `<button type="button" class="btn ghost" id="playingShelf">${ico("list")} 加入片单</button>` : ""}
+    </div></div>
+    ${meta.actor ? `<p class="playing-cast">主演 · ${esc(meta.actor)}</p>` : ""}
+    <p>${esc(meta.desc || "片源暂未提供简介")}</p>`;
+  if (ctx?.libraryItem) $("#playingShelf").onclick = () => editShelf(ctx.libraryItem);
+  infoBox.scrollTop = 0;
+}
+
+function locatePlayingEpisode() {
+  if (P.eps.length < 2) return;
+  if (P._epState) P._epState.page = null;
+  P.panel = "episodes";
+  renderEpisodes();
+  requestAnimationFrame(() => {
+    const list = $("#epList");
+    const active = list?.querySelector(".ep.active");
+    if (!active || !list.clientHeight) return;
+    const item = active.getBoundingClientRect();
+    list.scrollTop += item.top - list.getBoundingClientRect().top - (list.clientHeight - item.height) / 2;
+    list.querySelector(".ep-range-bar .active")?.scrollIntoView({block:"nearest",inline:"center"});
+  });
+}
+
+$("#showEpisodes").onclick = () => showPlaybackPanel("episodes");
+$("#showInfo").onclick = () => showPlaybackPanel("info");
+$("#locatePlaying").onclick = locatePlayingEpisode;
+
 function renderEpisodes() {
   const el = $("#epList");
   syncVodToolButtons();
-  if (!P.eps || P.eps.length <= 1) { if (el) el.innerHTML = ""; return; }
+  showPlaybackPanel(P.panel);
+  if (!P.isLive && P.eps.length <= 1) { if (el) el.innerHTML = ""; return; }
   renderPagedEpisodes(el, P.eps, P.idx, selectEpisodeIndex, P._epState || (P._epState = { page: null, reversed: false }), false);
   const fsBody = $("#fsEpBody");
   if (fsBody && !$("#fsEpDrawer")?.classList.contains("hidden")) {
@@ -4473,6 +4598,7 @@ async function retryManagedPlayback(mountToken, buffered = false) {
         }
         P.eps = eps;
         P.idx = index;
+        if (P.vodKey) saveProgress(P.vodKey, index, time, true, {forceMeta:true});
         const baseTitle = (P.title || "").split(" · ")[0] || ctx.item?.name || "影片";
         P.title = `${baseTitle} · ${eps[index].name}`;
         if ($("#playerTitle")) $("#playerTitle").textContent = P.title;
@@ -4483,6 +4609,10 @@ async function retryManagedPlayback(mountToken, buffered = false) {
       }
     }
     if (buffered) return false; // Keep playing while there is no confirmed alternative.
+    if (ctx.directResume) {
+      tip("上次的播放线路暂不可用，请点「换源」选择其他线路");
+      return false;
+    }
     const cards = await NovaLocal.searchVodMulti(ctx.item.name, {
       sources: getVodSources(),
       allowAdult: isAdultAllowed(),
@@ -4509,6 +4639,7 @@ async function retryManagedPlayback(mountToken, buffered = false) {
         ctx.activeGroupIdx = ctx.allGroups.push(group) - 1;
         P.eps = eps;
         P.idx = index;
+        if (P.vodKey) saveProgress(P.vodKey, index, time, true, {forceMeta:true});
         renderEpisodes();
         mountSource(eps[index].url, time);
         toast("已自动切换至「" + detail.srcName + "」并保留播放进度");
@@ -4564,7 +4695,8 @@ function switchToPlayerGroup(groupIdx) {
   const targetIdx = matchEpisodeIndex(eps, curEpName, -1);
   if (targetIdx < 0) return toast("该线路没有匹配分集，请返回详情手动选集");
   const v = $("#video");
-  const resumeSec = (v && isFinite(v.currentTime) && v.currentTime > 1) ? v.currentTime : (getProgress(P.vodKey)?.time || 0);
+  const saved = getProgress(P.vodKey);
+  const resumeSec = v && isFinite(v.currentTime) && v.currentTime > 0 ? v.currentTime : (saved?.idx === P.idx ? saved.time : 0);
 
   ctx.activeGroupIdx = groupIdx;
   ctx.attempts = 0;
@@ -4573,7 +4705,6 @@ function switchToPlayerGroup(groupIdx) {
   if (ctx.generation !== undefined) ctx.generation++;
   P.eps = eps;
   P.idx = targetIdx;
-  syncVodToolButtons();
   renderEpisodes();
   const baseTitle = (P.title || "").split(" · ")[0] || ctx.item?.name || "影片";
   P.title = `${baseTitle} · ${eps[targetIdx].name}`;
@@ -4715,10 +4846,10 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
   }
   const v = $("#video");
   const skipCfg = (!P.isLive && P.vodKey) ? getSkipCfg(P.vodKey) : null;
-  const introTarget = (skipCfg && skipCfg.enabled && skipCfg.intro > 0 && seekTime < skipCfg.intro) ? skipCfg.intro : 0;
+  const introTarget = (skipCfg && skipCfg.enabled && skipCfg.intro > 0 && !seekTime) ? skipCfg.intro : 0;
   const finalSeek = introTarget > seekTime ? introTarget : seekTime;
   const isIntroSkip = introTarget > 0 && finalSeek === introTarget;
-  if (finalSeek > 1 && !P.isLive) {
+  if (finalSeek >= 1 && !P.isLive) {
     let seekDone = false;
     const applySeek = () => {
       if (seekDone || mountToken !== P.mountToken) return;
@@ -4740,7 +4871,9 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
   const isMp4 = /\.(mp4|mkv|webm|ts)(\?|$)/i.test(url);
   $("#qualitySel").innerHTML = "<option>自动</option>";
   syncChoices($("#playerLayer"));
+  $("#seek").value = "0";
   paintRange($("#seek"), 0, 0);
+  paintVideoTime(0,0);
   tip("");
   showPlayerLoading("正在连接视频流…");
   if (isHls && !nativeHls) await ensureHlsReady();
@@ -4865,7 +4998,7 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
       return;
     }
     if (P.managed && (P.managed.retrying || await retryManagedPlayback(mountToken))) return;
-    if (mountToken !== P.mountToken) return;
+    if (mountToken !== P.mountToken || P.managed?.directResume) return;
     const kw = (P.title || "").split(" · ")[0].trim();
     tip(
       `<span>当前线路无法播放</span>` +
@@ -4945,11 +5078,43 @@ function showGestureToast(msg, autoHideMs = 0) {
   }
 }
 
+function openMorePlaybackTools() {
+  if (P.isLive) return;
+  const items = [["快进 1 分钟","btnFwd60"]];
+  if (P.vodKey) {
+    const active = $("#btnSkipCfg").classList.contains("active");
+    items.push(["片头片尾设置" + (active ? " · 已开启" : ""), "btnSkipCfg"]);
+  }
+  if (P.eps.length > 1) items.push(["下载本集","btnVodDownload"]);
+  pickOptions($("#btnPlayerMore"),"更多播放工具",items.map(([label])=>label),-1,
+    i => $("#" + items[i][1]).click());
+}
+
+function jumpIcon(seconds) {
+  const direction = seconds < 0 ? ' transform="translate(32 0) scale(-1 1)"' : "";
+  return `<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+    <path${direction} d="M20 2.8 23.5 7 18.8 10M23 7a11.7 11.7 0 1 0 4.4 7" stroke="currentColor" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="16" y="21.3" text-anchor="middle" fill="currentColor" font-size="11" font-weight="650">${Math.abs(seconds)}</text></svg>`;
+}
+
+function paintVideoTime(seconds, duration) {
+  const now = fmt(seconds), total = fmt(duration);
+  $("#timeNow").textContent = now;
+  $("#timeEnd").textContent = total;
+  $("#seek").setAttribute("aria-valuetext", now + " / " + total);
+}
+
+$("#btnRewind15").innerHTML = jumpIcon(-15);
+$("#btnRewind15").onclick = () => seekByDelta(-15);
+$("#btnFwd30 .portrait-fwd").innerHTML = jumpIcon(30);
+$("#btnPlayerMore").onclick = openMorePlaybackTools;
+
 function seekByDelta(deltaSec) {
   const v = $("#video");
   if (!v || P.isLive || !isFinite(v.duration) || v.duration <= 0) return;
   const next = Math.max(0, Math.min(Math.max(0, v.duration - 0.5), (v.currentTime || 0) + deltaSec));
   v.currentTime = next;
+  paintVideoTime(next,v.duration);
   if (P.vodKey) saveProgress(P.vodKey, P.idx, next, false);
   showFsControls(true);
   showGestureToast(`${deltaSec >= 0 ? "快进" : "快退"} ${Math.abs(deltaSec) >= 60 ? `${Math.round(Math.abs(deltaSec) / 60)} 分钟` : `${Math.abs(deltaSec)} 秒`} (${fmt(next)})`, 1200);
@@ -5081,11 +5246,9 @@ $("#btnFit")?.addEventListener("click", () => {
 });
 function syncFsButtons(isFs) {
   const b = $("#btnFs");
-  if (b) b.innerHTML = `${ico("fullscreen")} ${isFs ? "退出" : "全屏"}`;
-  const bf = $("#btnBoxFs");
-  if (bf) {
-    bf.innerHTML = ico("fullscreen");
-    bf.setAttribute("aria-label", isFs ? "退出全屏" : "全屏播放");
+  if (b) {
+    b.innerHTML = `${ico("fullscreen")}<span>${isFs ? "退出" : "全屏"}</span>`;
+    b.setAttribute("aria-label", isFs ? "退出全屏" : "全屏播放");
   }
 }
 async function setPlayerFullscreen(enter) {
@@ -5395,6 +5558,9 @@ async function openCastModal() {
     }
   });
   v.addEventListener("seeked", () => {
+    if (!P.isLive && P.vodKey && Number.isFinite(v.currentTime) && v.readyState >= 1) {
+      saveProgress(P.vodKey, P.idx, v.currentTime, true, {forceMeta:v.currentTime < 1});
+    }
     syncVideoMediaSession();
     if (!v.paused && v.readyState >= 3) hidePlayerLoading();
   });
@@ -5402,7 +5568,7 @@ async function openCastModal() {
     hidePlayerLoading();
     syncVideoMediaSession();
     showFsControls(false);
-    if (P.vodKey && !P.isLive && v.currentTime > 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
+    if (P.vodKey && !P.isLive && v.currentTime >= 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
   });
   v.addEventListener("ended", hidePlayerLoading);
   v.addEventListener("loadedmetadata", syncVideoMediaSession);
@@ -5411,8 +5577,17 @@ $("#seek").addEventListener("input", (e) => {
   const v = $("#video");
   if (!v.duration || P.isLive) return;
   v.currentTime = (e.target.value / 1000) * v.duration;
+  paintVideoTime(v.currentTime,v.duration);
   paintRange(e.target, e.target.value / 10, getBufferedPct(v));
 });
+function flushPlaybackPosition() {
+  const video = $("#video");
+  if (!P.isLive && P.vodKey && video.currentTime >= 1 && !$("#playerLayer").classList.contains("hidden")) {
+    saveProgress(P.vodKey, P.idx, video.currentTime, true);
+  }
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) flushPlaybackPosition(); });
+window.addEventListener("pagehide", flushPlaybackPosition);
 let _lastPaused = null;
 let _lastProgressTick = 0;
 setInterval(() => {
@@ -5421,6 +5596,7 @@ setInterval(() => {
   if (_lastPaused !== v.paused) {
     _lastPaused = v.paused;
     $("#btnPlay").innerHTML = ico(v.paused ? "play" : "pause");
+    $("#btnPlay").setAttribute("aria-label",v.paused ? "播放" : "暂停");
   }
   if (!v.duration || !isFinite(v.duration) || P.isLive) return;
   if (!v.paused && v.readyState >= 3 && P._net.visible) {
@@ -5435,7 +5611,7 @@ setInterval(() => {
     sk.value = String(Math.round(pct * 10));
     paintRange(sk, pct, getBufferedPct(v));
   }
-  $("#timeText").textContent = fmt(v.currentTime) + " / " + fmt(v.duration);
+  paintVideoTime(v.currentTime,v.duration);
   if (P.vodKey && !v.paused && v.currentTime >= 1 && Date.now() - _lastProgressTick >= 5000) {
     _lastProgressTick = Date.now();
     saveProgress(P.vodKey, P.idx, v.currentTime);
@@ -6927,7 +7103,6 @@ $("#playerBack").innerHTML = ico("back");
 $("#playerFav").innerHTML = `${ico("heart")} 收藏`;
 $("#btnPlay").innerHTML = ico("play");
 syncFsButtons(false);
-if ($("#btnBoxFs")) $("#btnBoxFs").onclick = $("#btnFs").onclick;
 updateTopbar();
 syncSearchClear();
 syncModeFab();

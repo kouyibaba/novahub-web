@@ -423,19 +423,6 @@ input[type="range"]:active::-webkit-slider-thumb {
   border: 1px solid rgba(229, 184, 105, 0.36);
   color: var(--accent); font-size: 12px; font-weight: 600; white-space: nowrap;
 }
-.player-box-fs {
-  position: absolute; right: 10px; bottom: 10px; z-index: 4;
-  width: 36px; height: 36px; border-radius: 50%;
-  background: rgba(12, 13, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #fff; font-size: 17px;
-  display: inline-flex; align-items: center; justify-content: center;
-  cursor: pointer; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-}
-.player-layer:fullscreen .player-box-fs,
-.player-layer:-webkit-full-screen .player-box-fs,
-.player-layer.is-fs .player-box-fs {
-  display: none;
-}
 .player-ctrl input[type="range"] { flex: 1; min-width: 0; }
 .player-ctrl select, .ui-select {
   background: var(--surface-2); color: var(--text-2);
@@ -3207,6 +3194,8 @@ body[data-route="me"] .topbar .search-box { display:none; }
   display:flex; width:100%; gap:13px; align-items:center; text-align:left; padding:0 34px 0 0;
   background:var(--surface-2); color:var(--text); border:0; border-radius:13px; overflow:hidden; height:108px;
 }
+.history-play { display:grid; gap:4px; padding:6px 0; min-height:44px; text-align:left; background:none; border:none; color:inherit; cursor:pointer; }
+.history-play .r-sub { white-space:normal; overflow-wrap:anywhere; }
 .resume-open img,.resume-ph { flex:0 0 77px; width:77px; height:100%; object-fit:cover; background:var(--surface-active); }
 .resume-ph { display:grid; place-items:center; font-size:30px; color:var(--muted); }
 .resume-open span:last-of-type,.channel-label { display:flex; flex-direction:column; gap:5px; min-width:0; }
@@ -3250,7 +3239,7 @@ body[data-route="me"] .topbar .search-box { display:none; }
   min-height:40px; min-width:46px; font-size:13px; padding-inline:11px;
 }
 .player-ctrl-left .hidden { display:none !important; }
-#btnPlay, #btnFs, #btnBoxFs, #playerBack { min-width:44px; min-height:44px; }
+#btnPlay, #btnFs, #playerBack { min-width:44px; min-height:44px; }
 body .mini-bar { bottom:calc(72px + env(safe-area-inset-bottom)); }
 @media (prefers-reduced-motion: reduce) {
   *,*::before,*::after { transition-duration:.01ms !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; scroll-behavior:auto !important; }
@@ -3496,3 +3485,111 @@ body.chart-picking { overflow:hidden; }
 #musicSrcManageBox .src-manage-row { flex-shrink:0; }
 #musicSrcManageBox button { flex-shrink:0; }
 @media (max-width:380px) { .m-row { gap:6px; padding-inline:9px; } }
+
+/* 横屏和全屏沿用双行工具栏。竖屏只让中间的选集、简介区滚动。 */
+.player-below { display:flex; flex-direction:column; flex:1; min-height:0; background:var(--bg); }
+.player-timeline { display:flex; gap:8px; align-items:center; flex:1; min-width:0; }
+.player-panels, .player-info, .player-ctrl button.portrait-tool, .portrait-fwd,
+.player-layer[data-kind="live"] .player-timeline, .player-layer.is-fs .player-below { display:none; }
+.player-below [hidden] { display:none !important; }
+
+@media (orientation:portrait) {
+  #playerLayer:not(.is-fs) .player-head { flex:none; padding:4px 10px; }
+  #playerLayer:not(.is-fs) #playerFav { min-height:44px; }
+  #playerLayer:not(.is-fs) .player-box { max-height:39vh; max-height:39dvh; }
+  #playerLayer:not(.is-fs) .player-ctrl {
+    order:1; display:grid; flex:none; align-items:center; justify-items:center; gap:0;
+    grid-template-columns:repeat(5,minmax(0,1fr));
+    grid-template-rows:36px 60px 46px;
+    grid-template-areas:"time time time time time" "speed rewind play forward fs" "source quality next cast more";
+    padding:0 max(10px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));
+    background:var(--surface); border:0; border-top:1px solid var(--line-strong);
+    border-radius:20px 20px 0 0; box-shadow:0 -6px 20px rgba(0,0,0,.16);
+  }
+  #playerLayer:not(.is-fs) .player-ctrl-row, #playerLayer:not(.is-fs) .player-ctrl-tools,
+  #playerLayer:not(.is-fs) .player-ctrl-left, #playerLayer:not(.is-fs) #timeText { display:contents; }
+  #playerLayer:not(.is-fs) .player-timeline {
+    grid-area:time; width:100%; padding-inline:8px; gap:12px; font-variant-numeric:tabular-nums;
+  }
+  #playerLayer:not(.is-fs) #timeNow { order:-1; color:var(--accent); }
+  #playerLayer:not(.is-fs) #seek {
+    height:36px; margin:0; background-size:100% 4px; background-position:center;
+    background-repeat:no-repeat; touch-action:pan-y;
+  }
+  #playerLayer:not(.is-fs) #seek:focus-visible { outline:2px solid var(--accent); }
+  #playerLayer:not(.is-fs) .player-ctrl button {
+    min-width:44px; max-width:100%; min-height:44px; padding:2px; gap:3px;
+    font:inherit; font-size:13px; font-weight:550;
+    border:none; border-radius:12px; color:var(--text-2); background:none;
+  }
+  #playerLayer:not(.is-fs) .player-ctrl button.active { color:var(--accent); }
+  #playerLayer:not(.is-fs) .player-ctrl button:active { background:var(--accent-soft); }
+  #playerLayer:not(.is-fs) .player-ctrl button:disabled { opacity:.4; }
+  #playerLayer:not(.is-fs) [data-choice-for="rateSel"] { grid-area:speed; font-size:15px; color:var(--text); }
+  #playerLayer:not(.is-fs) #btnRewind15 { grid-area:rewind; color:var(--text); }
+  #playerLayer:not(.is-fs) #btnPlay {
+    grid-area:play; width:52px; height:52px; border-radius:50%;
+    color:var(--accent-ink); background:var(--accent);
+  }
+  #playerLayer:not(.is-fs) #btnPlay:active { transform:scale(.94); }
+  #playerLayer:not(.is-fs) #btnPlay .svg-ico, #playerLayer:not(.is-fs) #btnFs .svg-ico { width:24px; height:24px; }
+  #playerLayer:not(.is-fs) #btnFwd30 { grid-area:forward; color:var(--text); }
+  #playerLayer:not(.is-fs) #btnFs { grid-area:fs; color:var(--text); }
+  #playerLayer:not(.is-fs) #btnSwitchRoute { grid-area:source; }
+  #playerLayer:not(.is-fs) [data-choice-for="qualitySel"] { grid-area:quality; }
+  #playerLayer:not(.is-fs) #btnNextEp, #playerLayer:not(.is-fs) #btnVodDownload { grid-area:next; }
+  #playerLayer:not(.is-fs) #btnCast { grid-area:cast; }
+  #playerLayer:not(.is-fs) #btnPlayerMore { grid-area:more; }
+  #playerLayer:not(.is-fs) .portrait-tool, #playerLayer:not(.is-fs) .portrait-fwd { display:inline-flex; }
+  #playerLayer:not(.is-fs) .time-divider, #playerLayer:not(.is-fs) .fs-fwd, #playerLayer:not(.is-fs) #btnFs span,
+  #playerLayer:not(.is-fs) .custom-choice .svg-ico, #playerLayer:not(.is-fs) .route-total, #playerLayer:not(.is-fs) #btnFit,
+  #playerLayer:not(.is-fs) #btnFwd60, #playerLayer:not(.is-fs) #btnSkipCfg, #playerLayer:not(.is-fs)[data-kind="series"] #btnVodDownload,
+  #playerLayer:not(.is-fs)[data-kind="live"] .portrait-tool { display:none; }
+  #playerLayer:not(.is-fs)[data-kind="series"] #btnNextEp { display:inline-flex !important; }
+  #playerLayer:not(.is-fs)[data-kind="live"] .player-ctrl {
+    grid-template-areas:"live quality play cast fs"; grid-template-rows:68px;
+  }
+  #playerLayer:not(.is-fs) #liveBadge { grid-area:live; padding:4px; gap:4px; font-size:11px; }
+
+  #playerLayer:not(.is-fs) .player-panels {
+    display:flex; flex:none; align-items:center; gap:12px; padding:0 14px;
+    border-bottom:1px solid var(--line);
+  }
+  .player-panels button {
+    position:relative; min-height:46px; min-width:48px; padding:0 4px; border:0;
+    color:var(--muted); font-size:15px; font-weight:600; background:none; cursor:pointer;
+  }
+  .player-panels [aria-pressed="true"] { color:var(--accent); }
+  .player-panels [aria-pressed="true"]::after {
+    content:""; position:absolute; bottom:0; left:50%; transform:translateX(-50%);
+    width:26px; height:3px; border-radius:4px; background:currentColor;
+  }
+  .player-panels #locatePlaying { margin-left:auto; font-size:13px; color:var(--text-2); font-weight:500; }
+  #playerLayer:not(.is-fs) #epList, #playerLayer:not(.is-fs) .player-info { overscroll-behavior:contain; padding:12px 16px 20px; }
+  #playerLayer:not(.is-fs) [data-panel="info"] #epList { display:none; }
+  #playerLayer:not(.is-fs) [data-panel="info"] .player-info {
+    display:block; flex:1; min-height:0; overflow-y:auto; overflow-wrap:anywhere;
+  }
+  #playerLayer:not(.is-fs) .ep-wrap { display:grid; grid-template-columns:repeat(auto-fill,minmax(72px,1fr)); }
+  #playerLayer:not(.is-fs)[data-kind="live"] .ep-wrap { grid-template-columns:repeat(auto-fill,minmax(102px,1fr)); }
+  #playerLayer:not(.is-fs) .ep { min-height:44px; padding:8px 4px; font-size:13px; overflow-wrap:anywhere; }
+  #playerLayer:not(.is-fs) .ep-head-bar .section-title {
+    display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+    font-weight:500; color:var(--text-2); font-size:13px;
+  }
+  .ep-rev-btn { flex:none; }
+  .playing-intro { display:flex; align-items:flex-start; gap:14px; }
+  .playing-intro img { flex:none; width:84px; height:118px; object-fit:cover; border-radius:10px; }
+  .playing-intro h2 { font-size:17px; line-height:1.4; margin:0; }
+  .playing-intro small { display:block; margin-top:5px; font-size:12px; color:var(--muted); line-height:1.6; }
+  .playing-intro .playing-route { color:var(--accent); }
+  .playing-route .svg-ico { width:15px; height:15px; vertical-align:middle; }
+  .playing-intro .btn { margin-top:8px; padding:8px 12px; font-size:13px; }
+  .player-info p { margin:14px 0 0; color:var(--text-2); font-size:14px; line-height:1.85; white-space:pre-line; }
+  .player-info .playing-cast { color:var(--muted); font-size:13px; }
+}
+@media (orientation:portrait) and (max-height:600px) {
+  #playerLayer:not(.is-fs) .player-box { max-height:33vh; max-height:33dvh; }
+  #playerLayer:not(.is-fs) .player-ctrl { grid-template-rows:36px 48px 44px; }
+  #playerLayer:not(.is-fs) #btnPlay { width:44px; height:44px; }
+}

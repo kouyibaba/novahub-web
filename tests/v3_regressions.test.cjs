@@ -553,7 +553,8 @@ test("榜单匹配只起播一次，返回和临时离开不自动打开，错�
   let release;
   ctx.NovaLocal.searchVodMulti = () => new Promise(resolve => {release=resolve;});
   ctx.openDetail = () => assert.fail("不能在其他页面打开");
-  const pending = ctx.searchChartMovie(film);
+  // 已观看的影片会直连续播，验证取消检索时使用另一部尚未观看的影片。
+  const pending = ctx.searchChartMovie({...film,id:"23456",name:"雨"});
   ctx.cancelActiveSearch(true);
   release([hit]);
   await pending;
@@ -878,4 +879,178 @@ test("仅有曲目信息且找不到音频时不打断正在播放的歌",async(
   await ctx.playSongFromList([{name:"新歌",source:"qq",catalog:true,id:"2"}],0,true);
   assert.equal(run("curSong.name"),"当前歌曲");
   assert.equal(read("music_hist"),null);
+});
+
+test("竖屏工具栏只保留一个全屏键，快退、快进和更多工具可用", async () => {
+  const {ctx,run,element,emit} = fixture();
+  const markup = source("index.html").split('id="playerLayer"')[1].split('id="modal"')[0];
+  assert.equal((markup.match(/id="btnFs"/g) || []).length,1);
+  assert.doesNotMatch(markup,/btnBoxFs|player-box-fs/);
+  assert.ok(markup.indexOf('id="btnFs"') > markup.indexOf('class="player-ctrl"'));
+  ctx.syncFsButtons(true);
+  assert.match(element("#btnFs").innerHTML,/退出/);
+  ctx.syncFsButtons(false);
+  assert.match(element("#btnFs").innerHTML,/全屏/);
+  Object.assign(element("#video"),{currentTime:10,duration:300});
+  element("#btnRewind15").click();
+  assert.equal(element("#video").currentTime,0);
+  await emit("#btnFwd30","click");
+  assert.equal(element("#timeNow").textContent,"00:30");
+  assert.equal(element("#timeEnd").textContent,"05:00");
+  let labels;
+  ctx.pickOptions = (btn,title,options) => { labels=Array.from(options); };
+  run("P.vodKey='a:1';P.eps=[{},{}]");
+  element("#btnPlayerMore").click();
+  assert.deepEqual(labels,["快进 1 分钟","片头片尾设置","下载本集"]);
+  run("P.isLive=true");
+  labels=null;
+  element("#btnPlayerMore").click();
+  await emit("#btnFwd30","click");
+  assert.equal(element("#video").currentTime,30);
+  assert.equal(labels,null);
+});
+
+test("竖屏长剧分组定位当前集、简介转义、单片和直播各自显示对应内容", () => {
+  const {ctx,run,element} = fixture();
+  run(`P.eps=Array.from({length:56},(_,i)=>({name:"第"+(i+1)+"集"})); P.idx=27;
+    P.managed={item:{name:"电影 <标题>",year:2026},info:{desc:"<img src=x>",actor:"张三"},
+      activeGroupIdx:0,allGroups:[{name:"源 · 超清"}],libraryItem:{}};
+    P._epState={page:0,reversed:true};renderEpisodes()`);
+  assert.equal(element("#playerLayer").dataset.kind,"series");
+  assert.equal(element("#playerBelow").dataset.panel,"episodes");
+  element("#locatePlaying").click();
+  assert.equal(run("P._epState.page"),1);
+  assert.match(element("#epList").innerHTML,/aria-current="true"[^>]*>第28集/);
+  element("#showInfo").click();
+  assert.equal(element("#playerBelow").dataset.panel,"info");
+  const html = element("#playerInfo").innerHTML;
+  assert.match(html,/&lt;标题&gt;/);
+  assert.match(html,/张三/);
+  assert.match(html,/源 · 超清/);
+  assert.doesNotMatch(html,/<img src=x>/);
+  element("#showEpisodes").click();
+  assert.equal(element("#playerBelow").dataset.panel,"episodes");
+  run("P.eps=P.eps.slice(0,1); P.idx=0; renderEpisodes()");
+  assert.equal(element("#playerLayer").dataset.kind,"movie");
+  assert.equal(element("#playerBelow").dataset.panel,"info");
+  assert.equal(element("#showEpisodes").hidden,true);
+  run("P.isLive=true; P.managed=null; renderEpisodes()");
+  assert.equal(element("#playerLayer").dataset.kind,"live");
+  assert.equal(element("#showInfo").hidden,true);
+  assert.equal(element("#showEpisodes").textContent,"频道 1");
+  assert.equal(element("#playerBelow").dataset.panel,"episodes");
+});
+
+test("换到聚合列表之外的源，重新打开仍按源和影片编号直连，不保存临时地址或重新搜片", async () => {
+  const {ctx,run,element,read} = fixture();
+  const card = {id:"1",srcId:"a",name:"春",year:"2024",doubanId:"123"};
+  const calls=[], plays=[];
+  let searches=0;
+  ctx.NovaLocal.searchVodMulti = async () => {searches++;return [];};
+  ctx.NovaLocal.fetchVodDetail = async (srcId,id,sources,others) => {
+    calls.push([srcId,id,others.length]);
+    const eps = [{name:"第1集",url:"one.mp4"},{name:"第2集",url:"new.mp4"}];
+    const groups=[{name:"源 · 国语",srcId,vodId:id,episodes:eps}];
+    if (srcId==="z") groups.unshift({name:"改名 · 粤语",srcId,vodId:id,episodes:eps.slice().reverse()});
+    return {...card,srcId,id,desc:"简介",groups};
+  };
+  ctx.mountSource = (url,time) => plays.push([url,time]);
+  await ctx.openDetail(card);
+  element("#btnPlay0").click();
+  ctx.selectEpisodeIndex(1);
+  assert.equal(read("progress")["a:1"].epName,"第2集");
+  run(`P.managed.allGroups.push({name:"新源 · 粤语",srcId:"z",vodId:"99",
+    episodes:[{name:"第1集",url:"one.mp4"},{name:"第2集",url:"old.mp4?temporary=abcdef"}]})`);
+  element("#video").currentTime=90;
+  ctx.switchToPlayerGroup(1);
+  const v = element("#video");
+  Object.assign(v,{currentTime:123.9,duration:3600});
+  ctx.flushPlaybackPosition();
+  v.readyState=3;
+  const count=plays.length;
+  ctx.selectEpisodeIndex(1);
+  assert.equal(plays.length,count);
+  const saved=read("progress")["a:1"];
+  assert.deepEqual(saved.route,{srcId:"z",id:"99"});
+  assert.equal(saved.time,123);
+  assert.doesNotMatch(JSON.stringify([read("history"),saved]),/temporary|old\.mp4/);
+  v.currentTime=150;
+  ctx.closePlayer(true);
+  assert.match(element("#btnPlay0").innerHTML,/第2集 · 02:30/);
+  element("#btnPlay0").click();
+  assert.deepEqual(plays.at(-1),["old.mp4?temporary=abcdef",150]);
+  await ctx.openDetail({...read("history")[0], _fromHistory:true});
+  assert.deepEqual(plays.at(-1),["new.mp4",150]);
+  assert.equal(run("P.idx"),0);
+  assert.equal(read("progress")["a:1"].groupName,"改名 · 粤语");
+  await ctx.searchChartMovie({id:"123",name:"春",year:"2024",type:"movie"});
+  assert.deepEqual(calls.slice(1),[["z","99",0],["z","99",0]]);
+  assert.equal(searches,0);
+  assert.equal(read("history").length,1);
+  assert.equal(run("P.vodKey"),"a:1");
+});
+
+test("原片源失效、同编号换片或语种消失时保留断点，不静默搜索或播放错误版本", async () => {
+  const card={srcId:"a",id:"1",name:"冬",year:"2020",routes:[{srcId:"b",id:"7"}]};
+  const p={idx:0,epName:"第2集",groupName:"源 · 粤语",time:99,route:{srcId:"z",id:"5"}};
+  const {ctx,read,run,element}=fixture({history:[card],progress:{"a:1":p}});
+  let mode="fail",searches=0,details=0,plays=0;
+  ctx.NovaLocal.searchVodMulti=async () => {searches++;return [];};
+  ctx.mountSource=()=>{plays++;};
+  ctx.NovaLocal.fetchVodDetail=async (srcId,id)=>{
+    details++;
+    if(mode==="fail") throw new Error("暂不可用");
+    const group={srcId,vodId:id,name:mode==="lang"?"源 · 国语":"源 · 粤语",episodes:[{name:"第2集",url:"one.mp4"}]};
+    return {...card,srcId,id,year:mode==="wrong"?"2025":"2020",desc:"简介",groups:[group]};
+  };
+  for(mode of ["fail","wrong","lang"]) {
+    await ctx.openDetail({...card,_fromHistory:true});
+    if(mode==="fail") assert.match(element("#view").innerHTML,/重试原片源/);
+    assert.deepEqual(read("progress")["a:1"],p);
+  }
+  assert.equal(details,3);
+  assert.equal(plays,0);
+  mode="ok";
+  await ctx.openDetail({...card,_fromHistory:true});
+  assert.equal(plays,1);
+  assert.equal(await ctx.retryManagedPlayback(run("P.mountToken")),false);
+  assert.equal(searches,0);
+  assert.equal(read("progress")["a:1"].time,99);
+});
+
+test("已保存的片头内断点优先，拖动、自动换线同步进度，清除后不复活", async () => {
+  const {ctx,run,read,element,emit}=fixture({skip_cfg:{"a:1":{enabled:true,intro:80,outro:0}}});
+  run(`P.vodKey="a:1"; P.idx=0; P.eps=[{name:"正片",url:"one.mp4"}];
+    const alt={srcId:"b",vodId:"8",name:"备选",episodes:[{name:"正片",url:"two.mp4"}]};
+    P.managed={activeGroupIdx:0,allGroups:[{srcId:"a",vodId:"1",name:"原画"},alt],
+      backupGroups:[alt],tried:new Set(),attempts:0}`);
+  const video=element("#video");
+  Object.assign(video,{duration:600,currentTime:0,readyState:2});
+  await ctx.mountSource("one.mp4",32);
+  await emit("#video","loadedmetadata");
+  assert.equal(video.currentTime,32);
+  video.currentTime=62;
+  await emit("#video","seeked");
+  assert.equal(read("progress")["a:1"].time,62);
+  assert.equal(await ctx.retryManagedPlayback(run("P.mountToken")),true);
+  assert.deepEqual(read("progress")["a:1"].route,{srcId:"b",id:"8"});
+  assert.equal(read("progress")["a:1"].time,62);
+  run('historyBlocked.add("a:1"); applyHistoryState(NovaHistory.remove(historyState(),"a:1",Date.now()))');
+  video.currentTime=78;
+  ctx.flushPlaybackPosition();
+  assert.deepEqual(read("progress"),{});
+});
+
+test("从影片返回仍保留原搜索结果和分类，只有主动提交才重新搜索", async () => {
+  const {ctx,run}=fixture();
+  let searches=0, rendered=0;
+  ctx.renderSearchResults = () => rendered++;
+  ctx.NovaLocal.searchVodMulti=async () => {searches++;return [];};
+  run('_searchCache.set("雨",{ts:1,results:[{name:"雨"}],activeCat:"电影"})');
+  await ctx.doSearch("雨",true);
+  assert.equal(searches,0);
+  assert.equal(rendered,1);
+  assert.equal(run('_searchCache.get("雨").activeCat'),"电影");
+  await ctx.doSearch("雨",false);
+  assert.equal(searches,1);
 });

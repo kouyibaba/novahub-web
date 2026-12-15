@@ -17,7 +17,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=2026121406">
+<link rel="stylesheet" href="style.css?v=2026121501">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -123,14 +123,16 @@
       </div>
       <div id="fsEpBody" class="fs-ep-body"></div>
     </div>
-    <button id="btnBoxFs" class="player-box-fs" type="button" aria-label="全屏播放"></button>
   </div>
-  <div class="player-ctrl">
+  <div class="player-ctrl" role="group" aria-label="播放工具栏">
     <div class="player-ctrl-row">
-      <button id="btnPlay" aria-label="播放/暂停"></button>
-      <input id="seek" type="range" min="0" max="1000" value="0">
-      <span id="timeText">00:00 / 00:00</span>
-      <span id="liveBadge" class="live-badge hidden"><i></i> LIVE 直播中</span>
+      <button id="btnRewind15" type="button" class="portrait-tool" aria-label="快退15秒"></button>
+      <button id="btnPlay" type="button" aria-label="播放"></button>
+      <div class="player-timeline">
+        <input id="seek" aria-label="播放进度" type="range" min="0" max="1000" value="0">
+        <span id="timeText"><span id="timeNow">00:00</span><span class="time-divider"> / </span><span id="timeEnd">00:00</span></span>
+      </div>
+      <span id="liveBadge" class="live-badge hidden"><i></i>直播中</span>
     </div>
     <div class="player-ctrl-tools">
       <div class="player-ctrl-left">
@@ -141,21 +143,30 @@
           <option value="1.5">1.5x</option>
           <option value="2">2.0x</option>
         </select>
-        <select id="qualitySel"><option>自动</option></select>
+        <select id="qualitySel" aria-label="画质"><option>自动</option></select>
         <button id="btnSwitchRoute" class="player-tool-btn hidden" type="button" aria-label="切换片源线路">换源</button>
-        <button id="btnFwd30" class="player-tool-btn" type="button" aria-label="快进30秒">+30s</button>
+        <button id="btnFwd30" class="player-tool-btn" type="button" aria-label="快进30秒"><span class="fs-fwd">+30s</span><span class="portrait-fwd"></span></button>
         <button id="btnFwd60" class="player-tool-btn" type="button" aria-label="快进1分钟">+1m</button>
         <button id="btnNextEp" class="player-tool-btn hidden" type="button" aria-label="下一集">下一集</button>
         <button id="btnFsEp" class="player-tool-btn fs-ep-btn hidden" type="button" aria-label="全屏选集">选集</button>
         <button id="btnSkipCfg" class="player-tool-btn" type="button" aria-label="片头片尾设置">片头尾</button>
         <button id="btnVodDownload" class="player-tool-btn" type="button" aria-label="下载本集">下载</button>
         <button id="btnCast" class="player-tool-btn" type="button" aria-label="投屏">投屏</button>
+        <button id="btnPlayerMore" class="portrait-tool" type="button" aria-label="更多播放工具" aria-haspopup="dialog">更多</button>
         <button id="btnFit" class="player-fit-btn" type="button" aria-label="切换画面铺满">铺满</button>
       </div>
       <button id="btnFs" class="player-fs-btn" type="button" aria-label="全屏"></button>
     </div>
   </div>
-  <div id="epList" class="ep-list"></div>
+  <section id="playerBelow" class="player-below" aria-label="播放内容">
+    <div class="player-panels">
+      <button id="showEpisodes" type="button" aria-controls="epList">选集</button>
+      <button id="showInfo" type="button" aria-controls="playerInfo">简介</button>
+      <button id="locatePlaying" type="button">定位当前</button>
+    </div>
+    <div id="epList" class="ep-list"></div>
+    <div id="playerInfo" class="player-info"></div>
+  </section>
 </div>
 
 <!-- 弹窗 -->
@@ -175,10 +186,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=2026121406"></script>
-<script src="seed_data.js?v=2026121406"></script>
-<script src="source_importer.js?v=2026121406"></script>
-<script src="local_engine.js?v=2026121406"></script>
-<script src="app.js?v=2026121406"></script>
+<script src="history_state.js?v=2026121501"></script>
+<script src="seed_data.js?v=2026121501"></script>
+<script src="source_importer.js?v=2026121501"></script>
+<script src="local_engine.js?v=2026121501"></script>
+<script src="app.js?v=2026121501"></script>
 </body>
 </html>
