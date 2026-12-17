@@ -729,9 +729,352 @@ test("底部选择器保留设置值、触发原事件，返回键先关面板",
   assert.match(select.choice.innerHTML,/8 路/);
 });
 
-function musicFixture() {
-  return fixture({vod_home_layout:[{id:"Douban",hidden:true},{id:"Feed",hidden:true}]});
+function musicFixture(initial = {}) {
+  return fixture({...initial,vod_home_layout:[{id:"Douban",hidden:true},{id:"Feed",hidden:true}]});
 }
+
+function webSources(count) {
+  return Array.from({length:count}, (_,i) => ({
+    id:'s'+i, name:'测试源'+i, api:'https://s'+i+'.invalid/vod/', enabled:true
+  }));
+}
+const webJson = data => ({ok:true, status:200, text:async()=>JSON.stringify(data)});
+
+test("手机网页在不支持正则后行断言的环境中也能导源，词边界不变", () => {
+  const {ctx} = musicFixture();
+  const files = JSON.parse(source("web-version.json")).files.filter(f=>f.endsWith(".js"));
+  for (const file of files) {
+    assert.ok(!/\(\?<([!=])/.test(source(file)), file + " 含旧浏览器无法解析的后行断言");
+  }
+  for (const name of ["AV", "测试-sm!", "新AV站"]) assert.ok(ctx.NovaImporter.isAdultCategory(name));
+  for (const name of ["Avatar", "Small", "Travel"]) assert.ok(!ctx.NovaImporter.isAdultCategory(name));
+  assert.ok(ctx.NovaImporter.isAdultItem({name:"片名 FC2-12"}));
+  assert.ok(!ctx.NovaImporter.isAdultItem({name:"abcFC2-12"}));
+});
+
+test("手机网页升级 HTTP 公开请求并保持直连，原生桥和 WebDAV 请求不受影响", async () => {
+  const {ctx} = musicFixture();
+  const req = [], native = [];
+  ctx.fetch = async (url, init) => { req.push({url,init}); return webJson({ok:1}); };
+  const raw = 'http://s.invalid/vod/?wd=A%2FB&pg=4';
+  const headers = {'User-Agent':'app','Referer':'https://other.invalid/'};
+  await ctx.NovaLocal.fetchJson(raw,{headers});
+  assert.deepEqual(req.map(x=>x.url),['https://s.invalid/vod/?wd=A%2FB&pg=4']);
+  assert.deepEqual(Object.keys(req[0].init.headers),[]);
+  await ctx.NovaLocal.httpRequest('https://dav.invalid/private',{privateRequest:true,headers:{Authorization:'Basic test'}});
+  assert.equal(req[1].url,'https://dav.invalid/private');
+  assert.equal(req[1].init.redirect,'error');
+  assert.equal(req[1].init.headers.Authorization,'Basic test');
+  ctx.location.protocol='http:';
+  await ctx.NovaLocal.httpRequest(raw);
+  assert.equal(req[2].url,raw);
+  ctx.location.protocol='https:';
+  ctx.NovaNative = {httpRequest(id,url,method,h){
+    native.push([url,JSON.parse(h)]);
+    ctx.__nhNativeHttpDone(id,{ok:true,status:200,body:'{}'});
+  }};
+  await ctx.NovaLocal.fetchJson(raw,{headers});
+  assert.deepEqual(native,[[raw,headers]]);
+  assert.equal(req.length,3);
+});
+
+test("手机网页禁用 IndexedDB 时从内存缓存读取片库", async () => {
+  let calls=0;
+  const ctx={get indexedDB(){throw new Error("SecurityError");}};
+  const fetch=async()=>{calls++;return webJson({list:[{vod_id:5,vod_name:'缓存示例'}]});};
+  const env=vm.createContext({window:ctx,URL,fetch,setTimeout,clearTimeout,AbortController});
+  for(const file of ["source_importer.js","local_engine.js"])vm.runInContext(source(file),env);
+  const sources=webSources(1);
+  await ctx.NovaLocal.fetchVodHomeFeed({sources});
+  const again=await ctx.NovaLocal.fetchVodHomeFeed({sources});
+  assert.equal(again.items[0]?.name,'缓存示例');
+  assert.equal(calls,1);
+});
+
+test("手机网页缓存打开一直无响应时不阻塞片源，迟到的连接会关闭",async()=>{
+  const {ctx,timers}=musicFixture();
+  const open={};
+  let closed=false;
+  ctx.indexedDB={open:()=>open};
+  ctx.fetch=async()=>webJson({list:[{vod_id:7,vod_name:'本地模拟'}]});
+  const before=new Set(timers.keys());
+  const pending=ctx.NovaLocal.fetchVodHomeFeed({sources:webSources(1)});
+  const deadline=[...timers].find(([id])=>!before.has(id))?.[1];
+  assert.ok(deadline && deadline.ms<=2000);
+  deadline.fn();
+  assert.equal((await pending).items[0].name,'本地模拟');
+  open.result={close(){closed=true;}};
+  open.onsuccess();
+  assert.ok(closed);
+});
+
+test("手机网页首页首批不可读就换一批，翻页仍读命中批次，单源不串台", async () => {
+  const {ctx} = musicFixture();
+  const sources=webSources(16);
+  sources[5].enabled=false;
+  sources[6].isAdult=true;
+  const seen=[];
+  ctx.fetch=async url=>{
+    const u=new URL(url);
+    seen.push(u.host);
+    if(u.host!=='s8.invalid') throw new TypeError('Failed to fetch');
+    return webJson({list:Array.from({length:15},(_,i)=>({vod_id:i+1,vod_name:'示例'+u.searchParams.get('pg')+'-'+i}))});
+  };
+  const page=await ctx.NovaLocal.fetchVodHomeFeed({sources});
+  assert.equal(page.items[0]?.name,'示例1-0');
+  assert.equal(page.sourceOkCount,1);
+  assert.equal(page.hasMore,true);
+  assert.deepEqual(seen,['s0.invalid','s1.invalid','s2.invalid','s3.invalid','s4.invalid',
+    's7.invalid','s8.invalid','s9.invalid','s10.invalid','s11.invalid']);
+  seen.length=0;
+  const second=await ctx.NovaLocal.fetchVodHomeFeed({sources,page:2});
+  assert.equal(second.items[0]?.name,'示例2-0');
+  assert.deepEqual(seen,['s7.invalid','s8.invalid','s9.invalid','s10.invalid','s11.invalid']);
+  seen.length=0;
+  const pinned=await ctx.NovaLocal.fetchVodHomeFeed({sources,sourceId:'s0'});
+  assert.equal(pinned.items.length,0);
+  assert.deepEqual(seen,['s0.invalid']);
+});
+
+test("手机网页刷新后换了一批可用片源，下一页不混用之前的缓存",async()=>{
+  const {ctx}=musicFixture();
+  const sources=webSources(6);
+  let host='s0.invalid';
+  ctx.fetch=async url=>{
+    if(new URL(url).host!==host) throw TypeError('Failed to fetch');
+    return webJson({list:[{vod_id:1,vod_name:'示例'}]});
+  };
+  await ctx.NovaLocal.fetchVodHomeFeed({sources});
+  const old=await ctx.NovaLocal.fetchVodHomeFeed({sources,page:2});
+  assert.equal(old.items[0].srcId,'s0');
+  host='s5.invalid';
+  const first=await ctx.NovaLocal.fetchVodHomeFeed({sources,forceRefresh:true});
+  const next=await ctx.NovaLocal.fetchVodHomeFeed({sources,page:2,usedSources:first.usedSources});
+  assert.equal(next.items[0].srcId,'s5');
+});
+
+test("手机网页一旦已有结果或已取消，不再请求其他批次，App 保留原范围", async () => {
+  const {ctx}=musicFixture();
+  const sources=webSources(12), ac=new AbortController();
+  const requests=[];
+  ctx.fetch=async url=>{requests.push(url);return webJson({list:[{vod_id:1,vod_name:"片名"}]});};
+  await ctx.NovaLocal.fetchVodHomeFeed({sources});
+  assert.equal(requests.length,5);
+  requests.length=0;
+  ctx.fetch=async url=>{requests.push(url);ac.abort();throw Error('已取消');};
+  await ctx.NovaLocal.fetchVodHomeFeed({sources,signal:ac.signal,forceRefresh:true});
+  assert.equal(requests.length,1);
+  requests.length=0;
+  ctx.NovaNative={httpRequest(id,url){
+    requests.push(url);
+    ctx.__nhNativeHttpDone(id,{ok:false,status:0});
+  }};
+  await ctx.NovaLocal.fetchVodHomeFeed({sources,forceRefresh:true});
+  assert.equal(requests.length,5);
+});
+
+test("手机网页测速被浏览器拒绝不自动停用或清空片源，保留用户手动关闭状态",async()=>{
+  const {ctx,read}=musicFixture();
+  const sources=webSources(3);
+  sources[2].enabled=false;
+  ctx.saveVodSources(sources);
+  ctx.fetch=async()=>{throw new TypeError('Failed to fetch');};
+  await ctx.runQuickSourceProbeAndClean(false);
+  const flags=()=>Object.fromEntries(read('source').map(x=>[x.id,x.enabled]));
+  assert.deepEqual(flags(),{s0:true,s1:true,s2:false});
+  ctx.fetch=async url=>{
+    if(url.includes('s0.invalid'))return webJson({list:[{}]});
+    throw new TypeError('Failed to fetch');
+  };
+  await ctx.runQuickSourceProbeAndClean(true);
+  assert.deepEqual(flags(),{s0:true,s1:true,s2:false});
+});
+
+test("手机网页清理片源跳过临时拦截页和超时，仍能清除明确的 404",async()=>{
+  const {ctx,read}=musicFixture();
+  ctx.saveVodSources(webSources(4));
+  ctx.fetch=async url=>{
+    if(url.includes('s0.invalid'))return webJson({list:[{}]});
+    if(url.includes('s1.invalid'))return {ok:true,status:200,text:async()=>'<html>Wait</html>'};
+    return {ok:false,status:url.includes('s2.invalid')?404:504,text:async()=>''};
+  };
+  await ctx.runQuickSourceProbeAndClean(true);
+  assert.deepEqual(read('source').map(s=>s.id).sort(),['s0','s1','s3']);
+});
+
+test("手机网页旧版测速后零可用源，点恢复才重新启用失败项",async()=>{
+  const list=webSources(3).map(s=>({...s,enabled:false}));
+  Object.assign(list[0],{alive:false,checkedAt:9999});
+  Object.assign(list[2],{alive:false,checkedAt:9999,isAdult:true});
+  const {ctx,element,emit,read}=fixture({source:list,nh_sources_320:true,nh_douban_collapsed:true});
+  const seen=[];
+  ctx.fetch=async url=>{seen.push(new URL(url).host);return webJson({list:[{vod_id:7,vod_name:"恢复示例"}]});};
+  await new Promise(setImmediate);
+  assert.match(element('#homeGrid').innerHTML,/没有启用/);
+  assert.deepEqual(read('source').map(s=>s.enabled),[false,false,false]);
+  await emit('#homeReenableBtn','click');
+  await new Promise(setImmediate);
+  assert.deepEqual(read('source').map(s=>s.enabled),[true,false,false]);
+  assert.deepEqual(seen,['s0.invalid']);
+  assert.match(element('#homeGrid').innerHTML,/恢复示例/);
+});
+
+test("手机网页离开首页时中止在途加载，不再读下一批",async()=>{
+  const {ctx,write}=musicFixture();
+  ctx.saveVodSources(webSources(11));
+  write('vod_home_layout',[{id:"Douban",hidden:true}]);
+  const calls=[];
+  ctx.fetch=(url,init)=>new Promise((_,reject)=>{
+    calls.push({signal:init.signal,reject});
+    init.signal.addEventListener('abort',()=>reject(Error("取消")));
+  });
+  ctx.renderHome();
+  await new Promise(setImmediate);
+  assert.equal(calls.length,5);
+  ctx.cancelActiveSearch(true);
+  await new Promise(setImmediate);
+  assert.ok(calls.every(c=>c.signal.aborted));
+  assert.equal(calls.length,5);
+});
+
+test("手机网页搜索区分所有源无法读取和真实零结果",async()=>{
+  const {ctx,element}=musicFixture();
+  ctx.saveVodSources(webSources(2));
+  ctx.fetch=async()=>{throw TypeError("Failed to fetch");};
+  await ctx.doSearch("示例");
+  assert.match(element("#view").innerHTML,/网页.*片源/);
+  assert.doesNotMatch(element("#view").innerHTML,/未检索到/);
+  ctx.fetch=async()=>webJson({list:[]});
+  await ctx.doSearch("示例");
+  assert.match(element("#view").innerHTML,/未检索到/);
+});
+
+test("手机网页已支持 HLS 时无需等待外部脚本，在点击事件内直接播放",async()=>{
+  const {ctx,element}=musicFixture();
+  const video=element('#video');
+  video.canPlayType=type=>type.toLowerCase()==='application/x-mpegurl'?'probably':'';
+  let played=false;
+  video.play=async()=>{played=true;};
+  const task=ctx.mountSource('https://media.invalid/native.m3u8');
+  assert.ok(played);
+  assert.equal(video.src,'https://media.invalid/native.m3u8');
+  await task;
+});
+
+test("手机网页 HLS 网络错误可直接交给系统播放器，点播保留进度，直播也能回退",async()=>{
+  const {ctx,run,element,emit}=musicFixture();
+  const video=element('#video');
+  video.canPlayType=type=>type==='application/vnd.apple.mpegurl'?'maybe':'';
+  const events={};
+  ctx.Hls=class {
+    static isSupported(){return true;}
+    on(name,fn){events[name]=fn;}
+    loadSource(url){this.url=url;}
+    attachMedia(){}
+    destroy(){}
+  };
+  ctx.Hls.Events={ERROR:'error',MANIFEST_PARSED:'parsed',FRAG_LOADED:'loaded',FRAG_LOAD_PROGRESS:'progress'};
+  ctx.Hls.ErrorTypes={NETWORK_ERROR:'network',MEDIA_ERROR:'media'};
+  await ctx.mountSource('http://media.invalid/one.m3u8?x=1',36);
+  assert.equal(run('P.hls.url'),'https://media.invalid/one.m3u8?x=1');
+  const fail=events.error;
+  await fail(null,{fatal:true,type:'network'});
+  assert.equal(video.src,'https://media.invalid/one.m3u8?x=1');
+  video.duration=200;
+  await emit('#video','loadedmetadata');
+  assert.equal(video.currentTime,36);
+  run('P.isLive=true');
+  await ctx.mountSource('https://media.invalid/live.m3u8');
+  await fail(null,{fatal:true,type:'network'});
+  assert.equal(run('P.hls.url'),'https://media.invalid/live.m3u8');
+  await events.error(null,{fatal:true,type:'network'});
+  assert.equal(video.src,'https://media.invalid/live.m3u8');
+  assert.equal(run('P.hls'),null);
+});
+
+test("手机网页没有原生 HLS 时，清单加载失败只重读一次，失败后退出等待",async()=>{
+  const {ctx,element,timers}=musicFixture();
+  element('#video').canPlayType=()=>'';
+  const events={}, seen=[];
+  ctx.Hls=class {
+    static isSupported(){return true;}
+    on(name,fn){events[name]=fn;}
+    loadSource(url){seen.push(url);}
+    attachMedia(){}
+    startLoad(){seen.push("resume");}
+    destroy(){}
+  };
+  ctx.Hls.Events={ERROR:'error',MANIFEST_PARSED:'parsed',FRAG_LOADED:'loaded',FRAG_LOAD_PROGRESS:'progress'};
+  ctx.Hls.ErrorTypes={NETWORK_ERROR:'network',MEDIA_ERROR:'media'};
+  const url='https://media.invalid/main.m3u8';
+  const failure={fatal:true,type:'network',details:'manifestLoadError'};
+  await ctx.mountSource(url);
+  events.error(null,failure);
+  const retry=[...timers.values()].find(t=>t.ms===450);
+  retry?.fn();
+  assert.deepEqual(seen,[url,url]);
+  events.error(null,failure);
+  assert.match(element('#playerTip').textContent,/异常|无法/);
+  assert.deepEqual(seen,[url,url]);
+});
+
+test("手机网页预加载升级子清单和分片协议，重复调用不重复读取同一集",async()=>{
+  const {ctx}=musicFixture();
+  const requests=[];
+  ctx.fetch=async url=>{
+    requests.push(url);
+    const manifest=url.includes('master')?'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000\nhttp://s.invalid/sub.m3u8':
+      '#EXTM3U\n#EXTINF:3,\nhttp://s.invalid/1.ts';
+    return {ok:true,text:async()=>manifest,arrayBuffer:async()=>new ArrayBuffer(10)};
+  };
+  for(let i=0;i<2;i++)await ctx.prefetchNextEpisode('http://s.invalid/master.m3u8');
+  assert.deepEqual(requests,['https://s.invalid/master.m3u8','https://s.invalid/sub.m3u8','https://s.invalid/1.ts']);
+});
+
+test("手机网页 HLS 分片按 HTTPS 加载，App 不改原始请求对象",()=>{
+  const {ctx}=musicFixture();
+  const seen=[];
+  ctx.Hls={DefaultConfig:{loader:class {load(info){seen.push(info.url);}}}};
+  const Loader=ctx.makePrefetchHlsLoader();
+  const input=Object.freeze({url:'http://segments.invalid/a.ts?token=a%2Bb'});
+  new Loader().load(input);
+  ctx.NovaNative={httpRequest:noop};
+  new Loader().load(input);
+  assert.deepEqual(seen,['https://segments.invalid/a.ts?token=a%2Bb',input.url]);
+});
+
+test("手机网页热门电影读不到时标注离线榜单，电视剧不冒用电影榜",async()=>{
+  const {ctx,element,run}=fixture({nh_douban_collapsed:true,vod_home_layout:[{id:"Feed",hidden:true}]});
+  const toggle=element("#toggleDoubanBtn");
+  let calls=0;
+  ctx.fetch=async()=>{calls++;throw TypeError('Failed to fetch');};
+  await toggle.onclick();
+  assert.match(element("#doubanStatus").textContent,/保存.*电影榜/);
+  assert.equal(element("#doubanGrid").innerHTML.match(/class="db-card"/g)?.length,10);
+  assert.equal(calls,1);
+  toggle.onclick();
+  run('_homeState.doubanTab="tv_cn"');
+  await toggle.onclick();
+  assert.doesNotMatch(element("#doubanGrid").innerHTML,/class="db-card"/);
+  assert.ok(element("#doubanStatus").hidden);
+});
+
+test("手机网页音乐榜加载失败时结束等待，可重试并播放榜单提供的直链",async()=>{
+  const {ctx,run,element}=musicFixture();
+  run('appMode="music";currentRoute="m_discover"');
+  ctx.fetch=async()=>{throw TypeError("Failed to fetch");};
+  await ctx.loadChart();
+  assert.match(element("#mListWrap").innerHTML,/重试/);
+  ctx.fetch=async url=>{
+    if(url.includes("meting/"))return webJson([{id:7,title:"示例",artist:"示例歌手",url:"http://audio.invalid/track.mp3"}]);
+    throw TypeError("Failed to fetch");
+  };
+  await ctx.loadChart();
+  const song=run("discoverList[0]");
+  assert.equal(await ctx.resolveSongUrl(song),'https://audio.invalid/track.mp3');
+  ctx.fetch=async()=>webJson({data:[{id:7,freeTrialInfo:{},url:'https://audio.invalid/partial'}]});
+  assert.equal(await ctx.resolveSongUrl(song),'');
+});
 
 test("多源搜歌覆盖九路，已找到结果仍查其他源，单路失败不会清空列表",async()=>{
   const {ctx} = musicFixture();
@@ -778,7 +1121,7 @@ test("多源搜歌覆盖九路，已找到结果仍查其他源，单路失败�
 });
 
 test("音乐旧设置保留，禁用来源不查询，多个自定义平台共用地址也能导入",async()=>{
-  const {ctx,read}=fixture({nh_music_sources_v3:[{id:"kuwo_direct",enabled:false},{id:"meting_injahow",builtin:true,api:"https://example.invalid/"}]});
+  const {ctx,read}=musicFixture({nh_music_sources_v3:[{id:"kuwo_direct",enabled:false},{id:"meting_injahow",builtin:true,api:"https://example.invalid/"}]});
   const local=ctx.NovaLocal;
   assert.ok(!local.getMusicSources().find(s=>s.id==="kuwo_direct").enabled);
   assert.ok(!local.getMusicSources().some(s=>s.id==="meting_injahow"));

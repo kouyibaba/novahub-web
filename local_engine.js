@@ -54,6 +54,12 @@
     return !!(root && root.NovaNative && typeof root.NovaNative.httpRequest === "function");
   }
 
+  // HTTPS 页面不能直接读取明文资源。只替换协议，保留原主机、路径和签名参数。
+  function webResourceUrl(url) {
+    if (!url || hasNativeHttp() || root.location?.protocol !== "https:") return url;
+    return String(url).replace(/^http:\/\//i, "https://");
+  }
+
   /**
    * 统一网络请求：
    * - APK 内走 Android 原生 HttpURLConnection（无视 CORS，支持自定义 UA / Referer / WebDAV Basic Auth）
@@ -120,7 +126,9 @@
     };
 
     try {
-      return await fetchOnce(url, headers);
+      const publicGet = method === "GET" && !opts.privateRequest &&
+        !Object.keys(headers).some(k => /^(authorization|cookie)$/i.test(k));
+      return await fetchOnce(publicGet ? webResourceUrl(url) : url, headers);
     } catch (err) {
       return { ok: false, status: 0, body: "", error: String(err && err.message || err) };
     }
@@ -129,7 +137,9 @@
   async function fetchText(url, opts) {
     const r = await httpRequest(url, opts);
     if (!r || !r.ok) {
-      throw new Error((r && r.error) || `HTTP ${(r && r.status) || 0}`);
+      const error = new Error(r?.error || `HTTP ${r?.status || 0}`);
+      error.status = r?.status || 0;
+      throw error;
     }
     return r.body || "";
   }
@@ -149,12 +159,10 @@
 
   function openCacheDb() {
     if (_dbPromise) return _dbPromise;
-    if (!root || !root.indexedDB) {
-      _dbPromise = Promise.resolve(null);
-      return _dbPromise;
-    }
     _dbPromise = new Promise((resolve) => {
       try {
+        // 隐私模式下，读取 indexedDB 属性本身就可能抛出 SecurityError。
+        if (!root?.indexedDB) return resolve(null);
         const req = root.indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = () => {
           const db = req.result;
@@ -162,8 +170,19 @@
             db.createObjectStore(STORE_NAME, { keyPath: "key" });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+        // 有些手机浏览器会一直挂起打开请求，缓存不可用时仍要能读取片源。
+        let timer;
+        const useMemory = () => {
+          clearTimeout(timer);
+          req.onsuccess = () => req.result.close();
+          resolve(null);
+        };
+        if (!hasNativeHttp()) timer = setTimeout(useMemory, 1500);
+        req.onsuccess = () => {
+          clearTimeout(timer);
+          resolve(req.result);
+        };
+        req.onerror = req.onblocked = useMemory;
       } catch {
         resolve(null);
       }
@@ -580,11 +599,11 @@
     const timeoutMs = Math.max(6500, opts.timeoutMs || 7000);
     let data = null;
     try {
-      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs });
+      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs, signal: opts.signal });
     } catch {}
     if (!data || !Array.isArray(data.class) || !data.class.length) {
       try {
-        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs });
+        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs, signal: opts.signal });
       } catch {}
     }
     const rawCats = (data && Array.isArray(data.class)) ? data.class : [];
@@ -658,25 +677,56 @@
     const preferredSrcId = opts.sourceId || "";
     const reqTimeout = Math.max(6500, opts.timeoutMs || 6500);
 
-    let activeSources = selectActiveVodSources(opts.sources || [], allowAdult);
+    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult);
     const isSingleSource = !!(preferredSrcId && preferredSrcId !== "all");
-    if (isSingleSource) {
-      const pinned = resolveVodSource(preferredSrcId, activeSources);
-      if (pinned) activeSources = [pinned];
+    const webAuto = !hasNativeHttp() && !isSingleSource;
+    const pool = isSingleSource ? [resolveVodSource(preferredSrcId, activeSources)].filter(Boolean)
+      : activeSources.slice(0, webAuto ? 40 : 5);
+    const empty = { items: [], hasMore: false, usedSources: [], sourceOkCount: 0 };
+    if (!pool.length || opts.signal?.aborted) return empty;
+    const scope = webAuto ? "vod_home_web" : "vod_home_v2";
+    const cacheKey = (pg, list) => `${scope}:${allowAdult ? 1 : 0}:${preferredSrcId || "auto"}:${typeId || section}:p${pg}:${list.map(s=>s.id).join(",")}`;
+
+    // 首屏按原顺序每批读取 5 个源。沿用首屏的来源翻页，避免切到另一批源的第二页。
+    let candidates = pool;
+    if (webAuto && page > 1) {
+      const previous = opts.usedSources || (await NovaCache.get(cacheKey(1, pool)))?.usedSources;
+      const ids = new Set((previous || []).map(s => s.id));
+      candidates = ids.size ? pool.filter(s => ids.has(s.id)) : pool.slice(0, 5);
     }
-    if (!activeSources.length) return { items: [], hasMore: false, usedSources: [], sourceOkCount: 0 };
-
-    const pickCount = isSingleSource ? 1 : Math.min(5, activeSources.length);
-    const picked = activeSources.slice(0, pickCount);
-    const cacheKey = `vod_home_v2:${allowAdult ? 1 : 0}:${preferredSrcId || "auto"}:${typeId || section}:p${page}:${picked.map((s) => s.id).join(",")}`;
-
+    const key = cacheKey(page, candidates);
     if (!forceRefresh) {
-      const cached = await NovaCache.get(cacheKey);
-      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
-        return cached;
+      const cached = await NovaCache.get(key);
+      if (Array.isArray(cached?.items) && cached.items.length) return cached;
+    }
+    const budget = webAuto && page === 1 && pool.length > 5 ? new AbortController() : null;
+    const stop = () => budget?.abort();
+    const signal = budget?.signal || opts.signal;
+    const timer = budget && setTimeout(stop, reqTimeout * 2);
+    if (budget) opts.signal?.addEventListener("abort", stop, {once:true});
+    try {
+      let result = empty;
+      for (let i = 0; i < candidates.length && !signal?.aborted && !opts.signal?.aborted; i += 5) {
+        const batch = await fetchVodHomeBatch(candidates.slice(i,i+5), {
+          allowAdult, section, typeId, page, reqTimeout, signal, isSingleSource
+        });
+        if (opts.signal?.aborted) return empty;
+        if (batch.items.length) {
+          await NovaCache.set(key, batch, 20 * 60 * 1000, "vod");
+          return batch;
+        }
+        if (batch.sourceOkCount || !result.sourceOkCount) result = batch;
+      }
+      return result;
+    } finally {
+      if (budget) {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", stop);
       }
     }
+  }
 
+  async function fetchVodHomeBatch(picked, {allowAdult, section, typeId, page, reqTimeout, signal, isSingleSource}) {
     const collected = [];
     let sourceOkCount = 0;
     let resolvedTypeId = typeId;
@@ -685,7 +735,7 @@
     const pullSourceList = async (src, tid, pg) => {
       const sep = src.api.includes("?") ? "&" : "?";
       const tParam = tid ? `&t=${encodeURIComponent(tid)}` : "";
-      const data = await fetchJson(`${src.api}${sep}ac=detail${tParam}&pg=${pg}`, { timeoutMs: reqTimeout });
+      const data = await fetchJson(`${src.api}${sep}ac=detail${tParam}&pg=${pg}`, { timeoutMs: reqTimeout, signal });
       if (!data || !Array.isArray(data.list)) return { ok: false, items: [] };
       const items = [];
       for (const rawVod of data.list) {
@@ -706,7 +756,7 @@
           collected.push(...firstTry.items);
         } else if (page === 1) {
           // 默认无参或所选父分类返回为空（如首页被 18+ 过滤清空或父级为空壳）→ 自动读取该源真实原生分类并兜底拉取首个非空分类
-          const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout }).catch(() => []);
+          const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout, signal }).catch(() => []);
           if (cats.length > 0) {
             let candidates = [];
             if (typeId) {
@@ -747,7 +797,7 @@
             if (res.items.length > 0) {
               collected.push(...res.items);
             } else if (page === 1) {
-              const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout }).catch(() => []);
+              const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout, signal }).catch(() => []);
               if (cats.length > 0) {
                 const retry = await pullSourceList(src, cats[0].id, 1).catch(() => ({ ok: false, items: [] }));
                 if (retry.ok && !res.ok) sourceOkCount++;
@@ -762,7 +812,7 @@
       const catPairs = await Promise.all(
         picked.map(async (src) => {
           try {
-            const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout });
+            const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout, signal });
             return { src, typeIds: pickCandidateTypeIdsForSection(cats, section) };
           } catch {
             return { src, typeIds: [] };
@@ -804,7 +854,7 @@
     }
 
     const merged = mergeVodCards(collected);
-    const payload = {
+    return {
       items: merged,
       hasMore: isSingleSource ? collected.length >= 16 : collected.length >= 12,
       usedSources: picked.map((s) => ({ id: s.id, name: s.name })),
@@ -812,10 +862,6 @@
       resolvedTypeId,
       resolvedTypeName,
     };
-    if (merged.length > 0) {
-      await NovaCache.set(cacheKey, payload, 20 * 60 * 1000, "vod");
-    }
-    return payload;
   }
 
   /**
@@ -832,7 +878,10 @@
     const signal = opts.signal || null;
 
     const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, opts.maxSources || 40);
-    if (!activeSources.length) return [];
+    if (!activeSources.length) {
+      opts.onUnavailable?.(0);
+      return [];
+    }
 
     const cacheKey = `vod_search:${allowAdult ? 1 : 0}:${q.toLowerCase()}:${activeSources.map(s => s.id + "@" + s.api).join("|")}`;
     if (!opts.forceRefresh) {
@@ -844,6 +893,7 @@
     }
 
     const rawMatches = [];
+    let readable = 0;
     let cursor = 0;
     const qLower = toSimp(q).toLowerCase();
 
@@ -874,7 +924,9 @@
             data = await fetchJson(`${src.api}${sep}ac=list&wd=${encodeURIComponent(q)}`, { timeoutMs: 3500, signal });
             if (signal?.aborted) return;
           }
-          const list = (data && Array.isArray(data.list)) ? data.list : [];
+          if (!Array.isArray(data?.list)) continue;
+          readable++;
+          const list = data.list;
           let added = false;
           for (const rawVod of list) {
             const card = normalizeMacVodItem(rawVod, src);
@@ -896,6 +948,7 @@
     }
     await Promise.all(workers);
 
+    if (!readable && !signal?.aborted) opts.onUnavailable?.(activeSources.length);
     const finalCards = rankCards(mergeVodCards(rawMatches));
     if (finalCards.length > 0 && !(signal && signal.aborted)) {
       await NovaCache.set(cacheKey, finalCards, 15 * 60 * 1000, "vod");
@@ -1489,8 +1542,18 @@
     const src = track.source || "kuwo";
     if (src === "netease" && /^\d+$/.test(track.id)) {
       const rate = br === "999" ? 999000 : Number(br)*1000;
-      const data = await fetchJson(`https://music.163.com/api/song/enhance/player/url?ids=%5B${track.id}%5D&br=${rate}`,
-        {headers:{"Referer":"https://music.163.com/"},timeoutMs:4500,signal});
+      let data;
+      try {
+        data = await fetchJson(`https://music.163.com/api/song/enhance/player/url?ids=%5B${track.id}%5D&br=${rate}`,
+          {headers:{"Referer":"https://music.163.com/"},timeoutMs:4500,signal});
+      } catch (error) {
+        // 备用歌单已提供本曲音频时，仅在网页无法读取接口时尝试原有直链。
+        if (!hasNativeHttp() && !signal?.aborted && error.status === 0 && track.sourceId === "netease_direct"
+            && /^https?:\/\//i.test(track.url)) {
+          return {url:upgradeHttps(track.url), pic:track.pic, streamOnly:true};
+        }
+        throw error;
+      }
       const audio = data?.data?.[0];
       if (audio && String(audio.id) === String(track.id) && !audio.freeTrialInfo && /^https?:\/\//i.test(audio.url)) {
         return {url:upgradeHttps(audio.url),br:audio.br/1000,pic:track.pic};
@@ -1900,7 +1963,7 @@
     return ordered.filter(row => !seen.has(row.id) && seen.add(row.id)).slice(0,10);
   }
 
-  async function fetchMovieTop10(genre, {forceRefresh = false, signal} = {}) {
+  async function fetchMovieTop10(genre, {forceRefresh = false, signal, localOnly = false} = {}) {
     const code = Number(genre);
     if (!MOVIE_GENRES.some(([id]) => id === code)) throw new Error("未知电影类型");
     const key = "movie_top10_v1:" + code;
@@ -1909,6 +1972,13 @@
     if (!forceRefresh && cached?.items?.length === 10 && Date.now() - cached.at < 3 * 3600000) {
       return {...cached, from: "cache"};
     }
+    const saved = () => {
+      const backup = root.__NH_MOVIE_CHARTS__?.[code];
+      if (cached?.items?.length === 10 && cached.at >= (backup?.at || 0)) return {...cached, from:"stale"};
+      const items = rankedMovies(backup?.items);
+      return items.length === 10 ? {items, at:backup.at, from:"bundled"} : null;
+    };
+    if (localOnly) return saved();
     try {
       const rows = await fetchJson(`https://movie.douban.com/j/chart/top_list?type=${code}&interval_id=100:90&action=&start=0&limit=100`, {
         headers: {"User-Agent": UA_DESKTOP, "Referer": "https://movie.douban.com/"},
@@ -1921,10 +1991,8 @@
       return {...result, from: "online"};
     } catch (err) {
       if (signal?.aborted) throw err;
-      const backup = root.__NH_MOVIE_CHARTS__?.[code];
-      if (cached?.items?.length === 10 && cached.at >= (backup?.at || 0)) return {...cached, from:"stale"};
-      const items = rankedMovies(backup?.items);
-      if (items.length === 10) return {items, at:backup.at, from:"bundled"};
+      const fallback = saved();
+      if (fallback) return fallback;
       throw err;
     }
   }
@@ -2161,6 +2229,7 @@
     fetchMovieTop10,
     doubanPoster,
     hasNativeHttp,
+    webResourceUrl,
     httpRequest,
     fetchText,
     fetchJson,

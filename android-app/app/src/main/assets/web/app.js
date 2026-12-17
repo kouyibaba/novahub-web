@@ -386,7 +386,9 @@ const routes = {
 };
 let currentRoute = "home";
 const viewStack = [];
+let homeRequest = null;
 function pushView(fn) {
+  homeRequest?.abort();
   viewStack.push(fn);
   document.body.classList.add("detail-view");
   history.pushState({ depth: viewStack.length }, "");
@@ -774,6 +776,8 @@ function cancelActiveSearch(silent = false) {
   calendarRequest = null;
   doubanRequest?.abort();
   doubanRequest = null;
+  homeRequest?.abort();
+  homeRequest = null;
   chartRequest?.abort();
   chartRequest = null;
   const hadActive = _searchLoading || !!_searchAbort;
@@ -812,7 +816,7 @@ function renderSkeletonHtml(type = "grid", count = 6, bare = false) {
   return bare ? cards : `<div class="sk-grid">${cards}</div>`;
 }
 function applyStagger(container) {
-  if (!container) return;
+  if (!container || !window.CSS?.supports) return;
   container.classList.add("nh-stagger");
   if (!CSS.supports("animation-delay: calc(sibling-index() * 0.1s)")) {
     [...container.children].slice(0, 12).forEach((el, idx) => el.style.setProperty("--sibling-index", idx));
@@ -1030,7 +1034,16 @@ async function loadChart(chartId = curChart) {
       }
     } catch {}
   }
-  if (generation === musicChartGeneration && !discoverList.length && currentRoute === "m_discover") toast("榜单加载较慢，可直接搜索歌曲或播放本地歌单");
+  if (generation !== musicChartGeneration || discoverList.length || currentRoute !== "m_discover" || mIsSearch) return;
+  const wrap = $("#mListWrap");
+  if (!NovaLocal.hasNativeHttp() && wrap) {
+    wrap.innerHTML = `<div class="empty">网页暂时读不到音乐榜单，可直接搜索歌曲或打开本地歌单。<br>
+      <button class="btn ghost" id="retryMusicChart" type="button">重试</button></div>`;
+    $("#retryMusicChart").onclick = () => {
+      wrap.innerHTML = '<div class="empty">正在载入精选曲库…</div>';
+      loadChart(chartId);
+    };
+  } else toast("榜单加载较慢，可直接搜索歌曲或播放本地歌单");
 }
 
 function isFakeCoverTrack(name, q) {
@@ -2367,7 +2380,7 @@ const _homeState = {
   hasMore: false,
   items: [],
   loadingMore: false,
-  reqId: 0,
+  usedSources: [],
 };
 
 let _homeDdOutsideBound = false;
@@ -2953,6 +2966,7 @@ async function customizeHome() {
 }
 
 function renderHome() {
+  homeRequest?.abort();
   const mine = ++viewRequest;
   const likes = get(K.LIKE, []);
   const rows = NovaHistory.merge({}, historyState()).history.filter((x) => x.srcId && !String(x.id).startsWith("ep-"));
@@ -2981,6 +2995,7 @@ function renderHome() {
       <div class="m-chips" id="doubanTabs">
         ${(NovaLocal.DOUBAN_HOT_TABS || []).map((t) => `<button class="m-chip ${_homeState.doubanTab === t.id ? "active" : ""}" data-dbtab="${t.id}" type="button">${esc(t.name)}</button>`).join("")}
       </div>
+      <div class="hint" id="doubanStatus" hidden></div>
       <div class="db-strip" id="doubanGrid"><div class="hint" style="padding:8px 2px">正在载入豆瓣高分热榜…</div></div>
     </div>
     </section><section id="homeFeed">
@@ -3105,10 +3120,23 @@ function renderHome() {
     const request = doubanRequest = new AbortController();
     const active = () => mine === viewRequest && doubanRequest === request && !wrap.hidden && !request.signal.aborted;
     renderedTab = "";
+    const status = $("#doubanStatus");
+    status.hidden = true;
     grid.innerHTML = `<div class="hint" style="padding:8px 2px">正在加载豆瓣高分热榜…</div>`;
     try {
-      const items = await NovaLocal.fetchDoubanHotList(_homeState.doubanTab, { limit: 18, signal:request.signal });
+      const tab = _homeState.doubanTab;
+      let items = await NovaLocal.fetchDoubanHotList(tab, { limit: 18, signal:request.signal }).catch(() => []);
       if (!active()) return;
+      if (!items.length && !NovaLocal.hasNativeHttp() && (tab === "movie_hot" || tab === "movie_top")) {
+        const genre = NovaLocal.MOVIE_GENRES.find(([id]) => id === chartGenre) || NovaLocal.MOVIE_GENRES[0];
+        const saved = await NovaLocal.fetchMovieTop10(genre[0], {localOnly:true, signal:request.signal});
+        if (!active()) return;
+        if (saved) {
+          items = saved.items;
+          status.hidden = false;
+          status.textContent = `热榜暂不可用，显示 ${new Date(saved.at).toLocaleDateString("zh-CN")} 保存的${genre[1]}电影榜`;
+        }
+      }
       if (!items.length) {
         grid.innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜暂未返回数据，可直接在下方浏览片源片库</div>`;
         return;
@@ -3128,7 +3156,7 @@ function renderHome() {
           searchChartMovie(items[Number(btn.dataset.dbi)]);
         };
       });
-      renderedTab = _homeState.doubanTab;
+      if (status.hidden) renderedTab = tab;
     } catch {
       if (active()) grid.innerHTML = `<div class="hint" style="padding:8px 2px">豆瓣热榜连接较慢，可直接浏览下方片源片库</div>`;
     } finally {
@@ -3338,9 +3366,11 @@ function renderHome() {
   };
 
   const loadFeed = async (force = false, append = false) => {
-    const reqId = ++_homeState.reqId;
     const grid = $("#homeGrid");
     if (!grid) return;
+    homeRequest?.abort();
+    const request = homeRequest = new AbortController();
+    const active = () => mine === viewRequest && !request.signal.aborted && homeRequest === request;
     if (!append) {
       grid.innerHTML = renderSkeletonHtml("grid", 12, true);
     } else {
@@ -3356,11 +3386,13 @@ function renderHome() {
         section: _homeState.selectedSection,
         typeId: _homeState.selectedSource ? _homeState.selectedTypeId : "",
         page: _homeState.page,
+        usedSources: append ? _homeState.usedSources : undefined,
+        signal: request.signal,
         allowAdult: isAdultAllowed(),
         timeoutMs: Math.max(6500, getVodTimeoutMs()),
         forceRefresh: force,
       });
-      if (mine !== viewRequest || reqId !== _homeState.reqId || !$("#homeGrid")) return;
+      if (!active() || !$("#homeGrid")) return;
       if (_homeState.selectedSource && res.resolvedTypeId && res.resolvedTypeId !== _homeState.selectedTypeId) {
         _homeState.selectedTypeId = res.resolvedTypeId;
         const catKey = `${_homeState.selectedSource}:${isAdultAllowed() ? 1 : 0}`;
@@ -3375,15 +3407,35 @@ function renderHome() {
         _homeState.items = _homeState.items.concat(res.items || []);
         appendGridItems($("#homeGrid"), res.items || []);
       } else {
+        _homeState.usedSources = res.usedSources || [];
         _homeState.items = res.items || [];
         if (_homeState.items.length) {
           paintGrid($("#homeGrid"), _homeState.items);
         } else {
-          const emptyMsg = res.sourceOkCount > 0
-            ? "该分类下暂无片单，可点击上方其他分类或切回「全部最新」"
-            : "当前片源连接超时或暂无响应，可切换上方其他片源节点";
-          $("#homeGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">${emptyMsg}<br><div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap"><button class="btn ghost" id="homeEmptyResetBtn" type="button">看全部最新</button><button class="btn primary" id="homeEmptyImportBtn" type="button">${ico("bolt")} 万能导源中心</button></div></div>`;
+          const web = !NovaLocal.hasNativeHttp();
+          const emptyMsg = !activeSources.length ? "当前没有启用的片源，请在片源管理中选择"
+            : res.sourceOkCount > 0 ? "该分类下暂无片单，可尝试其他分类"
+            : web ? WEB_SOURCE_ERROR : "当前片源连接超时或暂无响应，可切换上方其他片源节点";
+          // 旧版测速和用户手动停用共用 enabled，不能在升级时擅自恢复。
+          const disabled = web && !res.sourceOkCount ? getVodSources().filter(s =>
+            s.enabled === false && s.checkedAt && s.alive === false && (isAdultAllowed() || !NovaImporter.isAdultSource(s))) : [];
+          grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${emptyMsg}
+            <div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap">
+              ${disabled.length ? `<button class="btn primary" id="homeReenableBtn" type="button">重新启用 ${disabled.length} 个测速失败的源</button>` : ""}
+              ${activeSources.length ? '<button class="btn ghost" id="homeEmptyResetBtn" type="button">看全部最新</button>'
+                : '<button class="btn ghost" id="homeManageBtn" type="button">管理片源</button>'}
+              <button class="btn ghost" id="homeEmptyImportBtn" type="button">${ico("bolt")} 万能导源中心</button>
+            </div></div>`;
+          $("#homeReenableBtn")?.addEventListener("click", () => {
+            saveVodSources(getVodSources().map(s => disabled.includes(s) ? {...s, enabled:true} : s));
+            updateTopbar();
+            saveSelectedHomeSource("");
+            _homeState.page = 1;
+            renderHome();
+          });
+          $("#homeManageBtn")?.addEventListener("click", openVodSourceManagerModal);
           $("#homeEmptyResetBtn")?.addEventListener("click", () => {
+            if (web && !res.sourceOkCount) saveSelectedHomeSource("");
             _homeState.selectedTypeId = "";
             _homeState.selectedSection = "all";
             _homeState.page = 1;
@@ -3394,15 +3446,17 @@ function renderHome() {
         }
       }
     } catch (e) {
-      if (!append && $("#homeGrid")) {
+      if (active() && !append && $("#homeGrid")) {
         $("#homeGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">片源连接较慢：${esc(e.message || "超时")}<br><button class="btn ghost" id="homeRetryBtn" style="margin-top:10px" type="button">重试加载</button></div>`;
         $("#homeRetryBtn")?.addEventListener("click", () => loadFeed(true, false));
       }
     } finally {
-      _homeState.loadingMore = false;
-      syncMoreBtn();
-      const b = $("#refreshHomeVod");
-      if (b) { b.disabled = false; b.textContent = "刷新"; }
+      if (homeRequest === request) {
+        homeRequest = null;
+        _homeState.loadingMore = false;
+        syncMoreBtn();
+        if (refBtn) { refBtn.disabled = false; refBtn.textContent = "刷新"; }
+      }
     }
   };
 
@@ -3968,11 +4022,13 @@ function classifyVodItem(typeName, remark, name) {
   return "其他";
 }
 
+const WEB_SOURCE_ERROR = "网页暂时读不到片源，可能是网络问题或片源限制跨域访问。请切换片源或导入支持网页访问的 HTTPS 接口。";
 function renderSearchResults(q, isStreaming = false) {
   const entry = _searchCache.get(q);
   if (!entry || !entry.results.length) {
     if (!isStreaming) {
-      $("#view").innerHTML = `${backBar("搜索：" + q)}<div class="empty">未检索到「${esc(q)}」<br>可在导源中心一键同步更多精选片源</div>`;
+      const message = entry?.error ? esc(entry.error) : `未检索到「${esc(q)}」<br>可在导源中心一键同步更多精选片源`;
+      $("#view").innerHTML = `${backBar("搜索：" + q)}<div class="empty">${message}</div>`;
     }
     return;
   }
@@ -4051,6 +4107,7 @@ async function doSearch(q, _fromBack, movie = null) {
     return true;
   };
   let lastPaintAt = 0;
+  let sourceError = "";
   try {
     const finalResults = await NovaLocal.searchVodMulti(q, {
       sources: getVodSources(),
@@ -4058,6 +4115,9 @@ async function doSearch(q, _fromBack, movie = null) {
       concurrency: getVodConcurrency(),
       timeoutMs: getVodTimeoutMs(),
       signal: ac.signal,
+      onUnavailable: count => {
+        if (!NovaLocal.hasNativeHttp()) sourceError = count ? WEB_SOURCE_ERROR : "当前没有启用的片源，请在片源管理中选择";
+      },
       onPartial: (partialList, fromCache) => {
         if (mine !== viewRequest || ac.signal.aborted) return;
         const now = Date.now();
@@ -4069,7 +4129,7 @@ async function doSearch(q, _fromBack, movie = null) {
     });
     if (mine !== viewRequest || ac.signal.aborted) return;
     if (_searchCache.size >= 25) _searchCache.delete(_searchCache.keys().next().value);
-    _searchCache.set(q, { results: finalResults, activeCat: _searchCache.get(q)?.activeCat || "全部" });
+    _searchCache.set(q, { results: finalResults, error:sourceError, activeCat: _searchCache.get(q)?.activeCat || "全部" });
     if (playMatch(finalResults, true)) return;
     renderSearchResults(q, false);
     if (movie && finalResults.length) toast("无法确认是同一部电影，请选择片源");
@@ -4331,7 +4391,7 @@ function resolvePlaylistEntries(m3u8Text, baseUrl) {
     if (line.startsWith("#EXT-X-STREAM-INF")) { isMaster = true; continue; }
     if (line.startsWith("#")) continue;
     try {
-      const abs = new URL(line, baseUrl).href;
+      const abs = NovaLocal.webResourceUrl(new URL(line, baseUrl).href);
       if (isMaster) streams.push(abs); else segs.push(abs);
     } catch {}
   }
@@ -4339,6 +4399,7 @@ function resolvePlaylistEntries(m3u8Text, baseUrl) {
 }
 
 async function prefetchNextEpisode(nextUrl) {
+  nextUrl = NovaLocal.webResourceUrl(nextUrl);
   if (!nextUrl || P.isLive || _vodPrefetch.doneUrls.has(nextUrl) || _vodPrefetch.activeUrl === nextUrl) return;
   if (!/\.m3u8(\?|$)/i.test(nextUrl)) return;
   abortVodPrefetch();
@@ -4387,6 +4448,8 @@ function makePrefetchHlsLoader() {
   if (!Base) return undefined;
   return class PrefetchAwareLoader extends Base {
     load(context, config, callbacks) {
+      const url = NovaLocal.webResourceUrl(context?.url);
+      if (url !== context?.url) context = { ...context, url };
       const cached = context && context.url ? _vodPrefetch.cache.get(context.url) : null;
       if (cached) {
         const isBuf = context.responseType === "arraybuffer";
@@ -4635,7 +4698,7 @@ async function retryManagedPlayback(mountToken, buffered = false) {
         if (!group) continue;
         const eps = group.episodes;
         const index = matchEpisodeIndex(eps, label, -1);
-        ctx.allGroups ||= [];
+        if (!ctx.allGroups) ctx.allGroups = [];
         ctx.activeGroupIdx = ctx.allGroups.push(group) - 1;
         P.eps = eps;
         P.idx = index;
@@ -4838,6 +4901,7 @@ async function ensureHlsReady() {
   return false;
 }
 async function mountSource(url, seekTime = 0, nativeHls = false) {
+  url = NovaLocal.webResourceUrl(url);
   destroyPlayers();
   stopMusicForVideo();
   const mountToken = P.mountToken;
@@ -4867,6 +4931,9 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
     v.addEventListener("canplay", applySeek, { once: true });
   }
   const isHls = /\.m3u8(\?|$)/i.test(url) || url.includes("/api/live/m3u8");
+  const web = !NovaLocal.hasNativeHttp();
+  const canPlayHls = isHls && (v.canPlayType("application/vnd.apple.mpegurl") ||
+    (web && v.canPlayType("application/x-mpegURL")));
   const isFlv = /\.flv(\?|$)/i.test(url);
   const isMp4 = /\.(mp4|mkv|webm|ts)(\?|$)/i.test(url);
   $("#qualitySel").innerHTML = "<option>自动</option>";
@@ -4876,7 +4943,8 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
   paintVideoTime(0,0);
   tip("");
   showPlayerLoading("正在连接视频流…");
-  if (isHls && !nativeHls) await ensureHlsReady();
+  // 播放脚本尚未就绪时，支持 HLS 的浏览器可在用户点击事件内直接起播。
+  if (isHls && !nativeHls && !(web && canPlayHls)) await ensureHlsReady();
   if (mountToken !== P.mountToken) return;
   if (isHls && !nativeHls && window.Hls && Hls.isSupported()) {
     const hlsCfg = {
@@ -4953,15 +5021,21 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
         P.hls.recoverMediaError();
         return;
       }
+      // 系统播放器可直接加载媒体，无需像 hls.js 那样让脚本读取跨域清单和分片。
+      if (web && canPlayHls && d.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        return mountSource(url, P.isLive ? 0 : v.currentTime || seekTime, true);
+      }
       if (!P.isLive && d.type === Hls.ErrorTypes.NETWORK_ERROR && !softNetRetried && P.hls) {
         softNetRetried = true;
         showPlayerLoading("首帧连接较慢，正在重连…");
         setTimeout(() => {
-          if (mountToken === P.mountToken && P.hls) P.hls.startLoad();
+          if (mountToken !== P.mountToken || !P.hls) return;
+          if (web && /^manifestLoad/i.test(d.details)) P.hls.loadSource(url);
+          else P.hls.startLoad();
         }, 450);
         return;
       }
-      if (!P.isLive && v.canPlayType("application/vnd.apple.mpegurl")) {
+      if (!P.isLive && canPlayHls) {
         return mountSource(url, v.currentTime || seekTime, true);
       } else if (P.isLive) {
         tip(
@@ -4979,7 +5053,7 @@ async function mountSource(url, seekTime = 0, nativeHls = false) {
     P.flv = flvjs.createPlayer({ type: "flv", url, isLive: true });
     P.flv.attachMediaElement(v); P.flv.load(); P.flv.play().catch(() => {});
     tip("");
-  } else if (isHls && v.canPlayType("application/vnd.apple.mpegurl")) {
+  } else if (canPlayHls) {
     v.src = url;
     v.play().catch(() => {}); tip("");
   } else {
@@ -6117,6 +6191,7 @@ async function handleUniversalSourceImport(rawText, sourceLabel = "输入内容"
 async function runQuickSourceProbeAndClean(removeDead = false) {
   const cur = getVodSources();
   if (!cur.length) return;
+  const native = NovaLocal.hasNativeHttp();
   toast(`正在并发测速 ${cur.length} 个影视片源…`, 5000);
   const res = await NovaImporter.probeVodSources(
     cur,
@@ -6124,7 +6199,7 @@ async function runQuickSourceProbeAndClean(removeDead = false) {
     {
       concurrency: 8,
       timeoutMs: 7500,
-      autoDisableDead: true,
+      autoDisableDead: native,
       onProgress: (done, total) => {
         if (done % 6 === 0 || done === total) {
           toast(`片源测速体检中 (${done}/${total})…`, 1400);
@@ -6134,10 +6209,15 @@ async function runQuickSourceProbeAndClean(removeDead = false) {
   );
   let nextList = res.list;
   if (removeDead && res.aliveCount > 0) {
-    nextList = nextList.filter((s) => s.alive);
+    nextList = nextList.filter((s) => s.alive !== false);
   }
   saveVodSources(nextList);
   updateTopbar();
+  if (!native) {
+    const cleaned = removeDead ? `，已清理 ${cur.length - nextList.length} 个无效源` : "，未自动停用片源";
+    toast(`网页可读 ${res.aliveCount} 个，无法确认 ${res.unknownCount} 个${cleaned}`, 3000);
+    return;
+  }
   toast(
     removeDead
       ? `体检清理完成：保留 ${nextList.length} 个极速活源，已清除 ${res.deadCount} 个失效死源`
@@ -6173,7 +6253,7 @@ async function openSmartImporterModal() {
   const html = `
     <div style="text-align:left">
       <div class="hint" style="font-size:12.5px;line-height:1.6;margin-bottom:10px">
-        无需区分格式！随便粘贴 <strong>TVBox 单仓/多仓链接或 JSON</strong>、<strong>微信群转发的采集接口链接</strong>、<strong>M3U/TXT 直播源</strong>、<strong>Meting 音乐源</strong> 或 <strong>网易云/QQ歌单分享口令</strong>，全部自动识别并测速去死源：
+        粘贴 <strong>TVBox 单仓/多仓链接或 JSON</strong>、<strong>采集接口链接</strong>、<strong>M3U/TXT 直播源</strong>、<strong>Meting 音乐源</strong> 或 <strong>网易云/QQ 歌单分享口令</strong>，自动识别格式并为影视源测速。
       </div>
       <textarea id="smartImportInput" class="pl-import-area" style="min-height:108px" placeholder="在此粘贴任意片源链接、JSON 文本、Meting 音乐接口或歌单分享口令…"></textarea>
       <div class="importer-quick-grid">
@@ -6247,7 +6327,8 @@ async function openVodSourceManagerModal() {
       const dotCls = s.alive === true ? "alive" : (s.alive === false ? "dead" : "");
       const msHtml = s.alive === true && s.latency < 9999
         ? `<span class="src-ms">${s.latency}ms</span>`
-        : (s.alive === false ? `<span class="src-ms dead">失效</span>` : "");
+        : (s.alive === false ? `<span class="src-ms dead">失效</span>` :
+          (s.checkedAt && !NovaLocal.hasNativeHttp() ? '<span class="src-ms">网页未确认</span>' : ""));
       const adultTag = NovaImporter.isAdultSource(s) ? `<span class="badge gray" style="font-size:10px">18+</span>` : "";
       return `
         <div class="src-manage-row">
@@ -6291,7 +6372,7 @@ async function openVodSourceManagerModal() {
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
         <button type="button" class="btn primary" id="btnProbeAllSrc" style="padding:6px 11px;font-size:12px">${ico("bolt")} 全源测速排优</button>
         <button type="button" class="btn ghost danger" id="btnCleanDeadSrc" style="padding:6px 11px;font-size:12px">${ico("trash")} 一键清理死源</button>
-        <button type="button" class="btn ghost" id="btnResetBuiltinSrc" style="padding:6px 11px;font-size:12px">恢复内置25源</button>
+        <button type="button" class="btn ghost" id="btnResetBuiltinSrc" style="padding:6px 11px;font-size:12px">恢复内置${BUILTIN_VOD_SOURCES.length}源</button>
       </div>
       <div class="src-manage-list" id="vodSrcManageBox"></div>
     </div>`);

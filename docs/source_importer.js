@@ -9,9 +9,9 @@
   }
 })(typeof window === "object" ? window : globalThis, function () {
   // 18+ 分类、站点与标题高置信度识别规则（与服务端 catalog.py 保持一致）
-  const ADULT_CATEGORY_RE = /成人|色情|情色|伦理|福利|理论|三级|午夜|写真|里番|无码|有码|人妻|熟女|丝袜|偷拍|自拍|主播秀|主播直播|探花|女优|少妇|巨乳|美乳|萝莉|门事件|抖阴|黑料|泄密|网红流出|野外露出|口交|颜射|素人|强奸|乱伦|凌辱|多p|调教|制服诱惑|制服丝袜|老鸭|黑木耳|激情|香艳|18\+|18禁|av资源|(?<![a-z])av(?![a-z])|(?<![a-z])sm(?![a-z])/i;
+  const ADULT_CATEGORY_RE = /成人|色情|情色|伦理|福利|理论|三级|午夜|写真|里番|无码|有码|人妻|熟女|丝袜|偷拍|自拍|主播秀|主播直播|探花|女优|少妇|巨乳|美乳|萝莉|门事件|抖阴|黑料|泄密|网红流出|野外露出|口交|颜射|素人|强奸|乱伦|凌辱|多p|调教|制服诱惑|制服丝袜|老鸭|黑木耳|激情|香艳|18\+|18禁|av资源|(?:^|[^a-z])(?:av|sm)(?![a-z])/i;
   const ADULT_SOURCE_RE = /森林|slapibf|奥斯卡|aosikazy|探探|apittzy|玉兔|辣椒|老色逼|色猫|semao|色窝|色南国|麻豆|精东|天美|蜜桃|草榴|香蕉|草莓|大象|黄瓜|丝瓜|番号|奶香香|乐播|lbapi|美少女|湿乐园|小鸡|花魁|滴滴|155api|155资源|鲨鱼|shayu|鸡坤|jkun|搞机|红杏|杏吧|桃花|羞羞|含羞草|hsck|淫水机|黄av|百万资源|老鸭|黑木耳|成人|色情|伦理|福利|av资源/i;
-  const ADULT_TITLE_RE = /无码|有码|中文字幕|av女优|成人视频|三级片|色情|丝袜诱惑|人妻|巨乳|偷拍|探花|门事件|黑料|里番|抖阴|乱伦|调教|老鸭|黑木耳|(?<![a-z])(fc2|heyzo|carib|tokyo-?hot|1pondo)(?![a-z])/i;
+  const ADULT_TITLE_RE = /无码|有码|中文字幕|av女优|成人视频|三级片|色情|丝袜诱惑|人妻|巨乳|偷拍|探花|门事件|黑料|里番|抖阴|乱伦|调教|老鸭|黑木耳|(?:^|[^a-z])(?:fc2|heyzo|carib|tokyo-?hot|1pondo)(?![a-z])/i;
 
   // 常见采集站域名到友好中文名速查表（当用户只粘贴裸链接时自动赋予清晰名称）
   const KNOWN_HOST_NAMES = {
@@ -911,13 +911,14 @@
           const data = parseLooseJson(body || "");
           const ok = !!(data && (Array.isArray(data.list) || Array.isArray(data.class) || data.code === 1));
           const cost = Math.max(1, Date.now() - t0);
-          src.alive = ok;
+          src.alive = ok || autoDisableDead ? ok : undefined;
           src.latency = ok ? cost : 99999;
           src.checkedAt = Date.now();
           if (!ok && autoDisableDead) src.enabled = false;
           if (ok && src.enabled === undefined) src.enabled = true;
-        } catch {
-          src.alive = false;
+        } catch (error) {
+          // 网页无法区分跨域拦截与断网。只有明确失效的响应才可参与清理。
+          src.alive = autoDisableDead || [404, 410].includes(error?.status) ? false : undefined;
           src.latency = 99999;
           src.checkedAt = Date.now();
           if (autoDisableDead) src.enabled = false;
@@ -947,7 +948,8 @@
     return {
       list,
       aliveCount: list.filter((s) => s.alive).length,
-      deadCount: list.filter((s) => !s.alive).length,
+      deadCount: list.filter((s) => s.alive === false).length,
+      unknownCount: list.filter((s) => s.alive === undefined).length,
     };
   }
 
