@@ -54,88 +54,10 @@
     return !!(root && root.NovaNative && typeof root.NovaNative.httpRequest === "function");
   }
 
-  /* 网页端自有平板代理发现与解析（仅在 !hasNativeHttp() 且显式启用自有代理时生效，绝不走第三方公共代理） */
-  let _selfProxyBase = "";
-  let _selfProxyLoaded = false;
-  let _selfProxyPromise = null;
-
-  function parseProxyBase(raw) {
-    try {
-      const u = new URL(String(raw || "").trim());
-      if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password || u.search || u.hash) return "";
-      if (root?.location?.protocol === "https:" && u.protocol !== "https:") return "";
-      return u.href.replace(/\/+$/, "");
-    } catch {
-      return "";
-    }
-  }
-
-  function isGithubPagesHost() {
-    return !!(root?.location?.hostname && String(root.location.hostname).toLowerCase().endsWith("github.io"));
-  }
-
-  function getSelfProxyBaseSync() {
-    if (hasNativeHttp()) return "";
-    const explicit = parseProxyBase(root?.__NH_API_BASE__);
-    if (explicit) return explicit;
-    if (_selfProxyBase) return _selfProxyBase;
-    if (root?.__NH_SELF_PROXY__ && !isGithubPagesHost() && /^https?:$/i.test(String(root?.location?.protocol || ""))) {
-      return String(root.location.origin || "").replace(/\/+$/, "");
-    }
-    return "";
-  }
-
-  async function resolveSelfProxyBase(force = false) {
-    if (hasNativeHttp()) return "";
-    const explicit = parseProxyBase(root?.__NH_API_BASE__);
-    if (explicit && !force) return explicit;
-    if (!root?.__NH_SELF_PROXY__) return explicit;
-    if (!isGithubPagesHost()) return getSelfProxyBaseSync();
-    if (!force && _selfProxyLoaded) return _selfProxyBase;
-    if (_selfProxyPromise) return _selfProxyPromise;
-    _selfProxyPromise = (async () => {
-      try {
-        const resp = await fetch("./endpoint.json?t=" + Date.now(), { cache: "no-store" });
-        if (resp && resp.ok) {
-          const data = await resp.json();
-          const parsed = parseProxyBase(data && data.url);
-          if (parsed) {
-            _selfProxyBase = parsed;
-            if (root) root.__NH_API_BASE__ = parsed;
-          }
-        }
-      } catch {}
-      _selfProxyLoaded = true;
-      return _selfProxyBase;
-    })().finally(() => { _selfProxyPromise = null; });
-    return _selfProxyPromise;
-  }
-
-  function canUseSelfProxy(targetUrl, method, headers, opts) {
-    if (hasNativeHttp()) return false;
-    if (method !== "GET" || opts?.privateRequest) return false;
-    if (!root?.__NH_SELF_PROXY__ && !parseProxyBase(root?.__NH_API_BASE__)) return false;
-    for (const k of Object.keys(headers || {})) {
-      if (/^(?:authorization|cookie)$/i.test(k)) return false;
-    }
-    try {
-      const u = new URL(targetUrl, root?.location?.href || undefined);
-      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-      if (root?.location?.origin && u.origin === root.location.origin) return false;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  if (root && typeof root === "object" && root.__NH_SELF_PROXY__ && !hasNativeHttp() && isGithubPagesHost()) {
-    resolveSelfProxyBase(false).catch(() => {});
-  }
-
   /**
    * 统一网络请求：
    * - APK 内走 Android 原生 HttpURLConnection（无视 CORS，支持自定义 UA / Referer / WebDAV Basic Auth）
-   * - 网页版公开 GET 优先经自有平板 /proxy 转发；私有请求或未配置自有代理时走标准 fetch（不向第三方公共代理转交地址）
+   * - 浏览器内走标准 fetch（不向第三方转交订阅地址）
    */
   async function httpRequest(url, options) {
     const opts = options || {};
@@ -170,12 +92,11 @@
     }
 
     // 浏览器标准 fetch 回退
-    const fetchOnce = async (targetUrl, customHdrs, customTimeoutMs) => {
+    const fetchOnce = async (targetUrl, customHdrs) => {
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
       const abort = () => ctrl?.abort();
       signal?.addEventListener("abort", abort, { once: true });
-      const effTimeout = Math.max(1500, Math.min(30000, customTimeoutMs || timeoutMs));
-      const t = ctrl ? setTimeout(() => ctrl.abort(), effTimeout) : null;
+      const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
       try {
         const safeHeaders = {};
         for (const [k, v] of Object.entries(customHdrs || {})) {
@@ -197,40 +118,6 @@
         signal?.removeEventListener("abort", abort);
       }
     };
-
-    if (canUseSelfProxy(url, method, headers, opts)) {
-      const retryableProxy = (st) => st === 502 || st === 503 || st === 530;
-      const proxyTimeoutMs = Math.max(timeoutMs, 16000);
-      const tryProxy = async (base) => {
-        const proxyUrl = `${base}/proxy?url=${encodeURIComponent(url)}`;
-        return await fetchOnce(proxyUrl, {}, proxyTimeoutMs);
-      };
-      let proxyBase = await resolveSelfProxyBase(false);
-      if (proxyBase) {
-        try {
-          let res = await tryProxy(proxyBase);
-          if (retryableProxy(res.status) && isGithubPagesHost()) {
-            const refreshed = await resolveSelfProxyBase(true);
-            if (refreshed && refreshed !== proxyBase) {
-              proxyBase = refreshed;
-              res = await tryProxy(proxyBase);
-            }
-          }
-          if (!retryableProxy(res.status)) return res;
-        } catch (err) {
-          if (signal?.aborted) return stopped("已取消");
-          if (isGithubPagesHost()) {
-            const refreshed = await resolveSelfProxyBase(true);
-            if (refreshed && refreshed !== proxyBase) {
-              try {
-                const res = await tryProxy(refreshed);
-                if (!retryableProxy(res.status)) return res;
-              } catch {}
-            }
-          }
-        }
-      }
-    }
 
     try {
       return await fetchOnce(url, headers);
@@ -769,8 +656,7 @@
     const page = Math.max(1, opts.page || 1);
     const forceRefresh = !!opts.forceRefresh;
     const preferredSrcId = opts.sourceId || "";
-    const isWebProxy = !hasNativeHttp() && !!(root?.__NH_SELF_PROXY__ || getSelfProxyBaseSync());
-    const reqTimeout = Math.max(isWebProxy ? 15000 : 6500, opts.timeoutMs || 6500);
+    const reqTimeout = Math.max(6500, opts.timeoutMs || 6500);
 
     let activeSources = selectActiveVodSources(opts.sources || [], allowAdult);
     const isSingleSource = !!(preferredSrcId && preferredSrcId !== "all");
@@ -780,7 +666,7 @@
     }
     if (!activeSources.length) return { items: [], hasMore: false, usedSources: [], sourceOkCount: 0 };
 
-    const pickCount = isSingleSource ? 1 : Math.min(isWebProxy ? 2 : 5, activeSources.length);
+    const pickCount = isSingleSource ? 1 : Math.min(5, activeSources.length);
     const picked = activeSources.slice(0, pickCount);
     const cacheKey = `vod_home_v2:${allowAdult ? 1 : 0}:${preferredSrcId || "auto"}:${typeId || section}:p${page}:${picked.map((s) => s.id).join(",")}`;
 
@@ -940,18 +826,12 @@
     if (!q) return [];
     const opts = options || {};
     const allowAdult = !!opts.allowAdult;
-    const isWebProxy = !hasNativeHttp() && !!(root?.__NH_SELF_PROXY__ || getSelfProxyBaseSync());
-    const concurrency = isWebProxy
-      ? Math.max(2, Math.min(3, opts.concurrency || 3))
-      : Math.max(2, Math.min(14, opts.concurrency || 8));
-    const timeoutMs = isWebProxy
-      ? Math.max(12000, Math.min(20000, opts.timeoutMs || 12000))
-      : Math.max(2000, Math.min(12000, opts.timeoutMs || 5000));
+    const concurrency = Math.max(2, Math.min(14, opts.concurrency || 8));
+    const timeoutMs = Math.max(2000, Math.min(12000, opts.timeoutMs || 5000));
     const onPartial = typeof opts.onPartial === "function" ? opts.onPartial : null;
     const signal = opts.signal || null;
 
-    const maxSrc = isWebProxy ? Math.min(opts.maxSources || 12, 12) : (opts.maxSources || 40);
-    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, maxSrc);
+    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, opts.maxSources || 40);
     if (!activeSources.length) return [];
 
     const cacheKey = `vod_search:${allowAdult ? 1 : 0}:${q.toLowerCase()}:${activeSources.map(s => s.id + "@" + s.api).join("|")}`;
@@ -2281,8 +2161,6 @@
     fetchMovieTop10,
     doubanPoster,
     hasNativeHttp,
-    getSelfProxyBaseSync,
-    resolveSelfProxyBase,
     httpRequest,
     fetchText,
     fetchJson,

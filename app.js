@@ -2397,39 +2397,21 @@ function saveSelectedHomeSource(srcId) {
   try { localStorage.setItem(HOME_SOURCE_KEY, _homeState.selectedSource); } catch {}
 }
 
-/* 封面先尝试豆瓣提供的图片和另一种尺寸，网页版自动经自有平板代理加载，再从已启用的片源匹配海报。 */
-function proxiedDoubanPoster(url) {
-  if (!url || NovaLocal.hasNativeHttp()) return url;
-  const base = typeof NovaLocal.getSelfProxyBaseSync === "function" ? NovaLocal.getSelfProxyBaseSync() : "";
-  return base ? `${base}/proxy?url=${encodeURIComponent(url)}` : url;
-}
+/* 封面先尝试豆瓣提供的图片和另一种尺寸，再从已启用的片源匹配海报。 */
 function dbPoster(item) {
   const url = NovaLocal.doubanPoster(item.pic);
-  const display = proxiedDoubanPoster(url);
-  const proxied = url && display !== url ? ' data-proxied="1"' : "";
-  const origin = url ? ` data-origin-pic="${esc(url)}"` : "";
-  const src = display ? `src="${esc(display)}"` : "data-no-cover";
-  return `<img ${src}${origin}${proxied} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+  const src = url ? `src="${esc(url)}"` : "data-no-cover";
+  return `<img ${src} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"
     data-title="${esc(item.name)}" data-year="${esc(item.year || "")}" data-type="${esc(item.type)}"
     onerror="_dbPosterRetry(this)">`;
 }
 
 let posterQueue = Promise.resolve();
 window._dbPosterRetry = img => {
-  const url = NovaLocal.doubanPoster((img.dataset && img.dataset.originPic) || img.src || "");
-  if (!NovaLocal.hasNativeHttp() && !img.dataset.proxied && url) {
-    const proxied = proxiedDoubanPoster(url);
-    if (proxied && proxied !== url) {
-      img.dataset.proxied = "1";
-      img.src = proxied;
-      return;
-    }
-  }
+  const url = NovaLocal.doubanPoster(img.src || "");
   if (!img.dataset.resized && url.includes("/s_ratio_poster/")) {
     img.dataset.resized = "1";
-    const resized = url.replace("/s_ratio_poster/", "/m_ratio_poster/");
-    img.dataset.originPic = resized;
-    img.src = proxiedDoubanPoster(resized);
+    img.src = url.replace("/s_ratio_poster/", "/m_ratio_poster/");
     return;
   }
   img.onerror = null;
