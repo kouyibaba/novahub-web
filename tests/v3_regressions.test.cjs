@@ -433,6 +433,48 @@ test("豆瓣海报支持另一尺寸和片库同片同年回退，不使用陌�
   assert.equal(dubbed.src,'https://fixture.invalid/dub');
 });
 
+test("网页豆瓣海报仅为可见的公开榜单卡片查一个已启用的内置源，严格匹配编号",async()=>{
+  const {ctx,write}=musicFixture(), calls=[];
+  let visible;
+  ctx.IntersectionObserver=class {
+    constructor(fn){visible=fn;}
+    observe(){}
+    disconnect(){}
+    unobserve(){}
+  };
+  const built=ctx.getVodSources().slice(0,2);
+  ctx.saveVodSources([webSources(1)[0],{...built[0],enabled:false},built[1]]);
+  ctx.NovaLocal.searchVodMulti=async(title,opts)=>{
+    calls.push({title,opts});
+    return ['456','123'].map(doubanId=>({name:title,doubanId,pic:'https://img.invalid/'+doubanId+'.jpg'}));
+  };
+  const img={dataset:{title:'热榜电影',type:'movie',doubanId:'123'},isConnected:true,closest:()=>true,replaceWith:noop};
+  ctx._dbPosterRetry(img);
+  assert.equal(typeof visible,'function');
+  visible([{target:img,isIntersecting:false}]);
+  await new Promise(setImmediate);
+  assert.equal(calls.length,0);
+  visible([{target:img,isIntersecting:true}]);
+  visible([{target:img,isIntersecting:false}]);
+  await new Promise(setImmediate);
+  assert.equal(calls.length,0,'排队时滑出屏幕的卡片不再查询');
+  visible([{target:img,isIntersecting:true}]);
+  await new Promise(setImmediate);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].opts.maxSources,1);
+  assert.deepEqual(Array.from(calls[0].opts.sources,s=>s.api),[built[1].api]);
+  assert.equal(img.src,'https://img.invalid/123.jpg');
+  ctx.cancelActiveSearch(true);
+  assert.ok(calls[0].opts.signal.aborted);
+  visible=null;
+  ctx._dbPosterRetry({...img,closest:()=>null});
+  write('nh_web_relay',false);
+  ctx._dbPosterRetry(img);
+  await new Promise(setImmediate);
+  assert.equal(visible,null);
+  assert.equal(calls.length,1);
+});
+
 test("分类面板高亮当前类型，可通过遮罩和安卓返回键取消，不重复加载相同类型", async () => {
   const {ctx,element,read} = fixture({nh_movie_genre:31});
   const sheet = element("#chartGenres");
@@ -740,10 +782,148 @@ function webSources(count) {
 }
 const webJson = data => ({ok:true, status:200, text:async()=>JSON.stringify(data)});
 
-const relayPrefix = 'https://api.allorigins.win/raw?url=';
+const relayPrefix = 'https://cors.tools/proxy?url=';
+const relayUrls = url => [relayPrefix+encodeURIComponent(url),
+  'https://proxy.cors.dev/'+url, 'https://api.allorigins.win/raw?url='+encodeURIComponent(url)];
 const demoVod = {vod_id:17, vod_name:'示例', type_name:'电影', vod_play_url:'正片$https://media.invalid/demo.mp4'};
 
-test("公共中转只在内置源直连失败后调用一次，覆盖首页、搜索、详情和分类",async()=>{
+test("公共中转在直连失败后依次尝试，超时、错误页自动切换，保留完整查询",async()=>{
+  const {ctx,timers}=musicFixture();
+  const url=ctx.getVodSources()[0].api+'?ac=detail&wd='+encodeURIComponent('示例 + A&B');
+  const calls=[], routes=relayUrls(url);
+  const before=new Set(timers.keys());
+  ctx.fetch=async(target,init)=>{
+    calls.push(target);
+    if(target===url) throw TypeError('offline');
+    assert.equal(init.credentials,'omit');
+    assert.equal(init.referrerPolicy,'no-referrer');
+    assert.equal(init.redirect,'error');
+    assert.deepEqual(Object.keys(init.headers),[]);
+    if(target===routes[0]) return new Promise((_,reject)=>init.signal.addEventListener('abort',
+      ()=>reject(Object.assign(Error(),{name:'AbortError'}))));
+    if(target===routes[1]) return {ok:true,status:200,text:async()=>'<html>error</html>'};
+    return webJson({list:[demoVod]});
+  };
+  const task=ctx.NovaLocal.httpRequest(url,{vod:true});
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,[url,routes[0]]);
+  const waits=[...timers].filter(([id])=>!before.has(id));
+  assert.equal(waits.length,1);
+  waits[0][1].fn();
+  const result=await task;
+  assert.equal(JSON.parse(result.body).list[0].vod_id,17);
+  assert.deepEqual(calls,[url,...routes]);
+});
+
+test("公共中转跳过非片单和错误的详情，收到有效空搜索结果即停止",async()=>{
+  const {ctx}=musicFixture();
+  const base=ctx.getVodSources()[0].api+'?ac=detail&';
+  for(const [query,invalid,valid] of [
+    ['wd=test',{list:[{error:'upstream error'}]},{list:[]}],
+    ['ids=17',{list:[{...demoVod,vod_id:18}]},{list:[demoVod]}]
+  ]){
+    const target=base+query, calls=[];
+    ctx.fetch=async url=>{
+      calls.push(url);
+      if(url===target) return {ok:false,status:502,text:async()=>''};
+      return webJson(calls.length===2 ? invalid : valid);
+    };
+    const result=await ctx.NovaLocal.httpRequest(target,{vod:true});
+    assert.deepEqual(calls,[target,...relayUrls(target).slice(0,2)]);
+    assert.deepEqual(JSON.parse(result.body),valid);
+  }
+});
+
+test("公共中转遇到限流先换线路，之后仍先直连，关闭开关后不再转发",async()=>{
+  const {ctx,emit}=musicFixture();
+  const target=ctx.getVodSources()[0].api+'?ac=detail&pg=1', routes=relayUrls(target);
+  const calls=[];
+  ctx.fetch=async url=>{
+    calls.push(url);
+    if(url===target) throw TypeError('offline');
+    if(url===routes[0])return {ok:false,status:429,text:async()=>''};
+    return webJson({list:[demoVod]});
+  };
+  for(let i=0;i<2;i++)assert.ok((await ctx.NovaLocal.httpRequest(target,{vod:true})).ok);
+  assert.deepEqual(calls,[target,routes[0],routes[1],target,routes[1]]);
+  ctx.renderMe();
+  ctx.fetch=async url=>{
+    calls.push(url);
+    if(url===target)throw TypeError('offline');
+    await emit('#toggleWebRelay','click');
+    return {ok:false,status:503,text:async()=>''};
+  };
+  await ctx.NovaLocal.httpRequest(target,{vod:true});
+  assert.deepEqual(calls.slice(5),[target,routes[1]]);
+});
+
+test("公共中转连续连接失败会暂时跳过，稍后恢复，原始直连一直优先",async()=>{
+  const {ctx}=musicFixture();
+  const target=ctx.getVodSources()[0].api+'?ac=detail&pg=1', routes=relayUrls(target);
+  const calls=[];
+  let now=Date.now();
+  ctx.Date={now:()=>now};
+  ctx.fetch=async url=>{
+    calls.push(url);
+    if(url===target||url===routes[0]) throw TypeError('offline');
+    return webJson({list:[demoVod]});
+  };
+  for(let i=0;i<3;i++)await ctx.NovaLocal.httpRequest(target,{vod:true});
+  assert.deepEqual(calls,[target,routes[0],routes[1],target,routes[0],routes[1],target,routes[1]]);
+  now+=31000;
+  await ctx.NovaLocal.httpRequest(target,{vod:true});
+  assert.deepEqual(calls.slice(8),[target,routes[0],routes[1]]);
+});
+
+test("公共中转为额外传输留时间，直连超时设置不变，首屏有总上限",async()=>{
+  const {ctx,timers}=musicFixture();
+  const sources=ctx.getVodSources().slice(0,6), times=[];
+  const before=new Set(timers.keys());
+  ctx.fetch=async url=>{
+    const waits=[...timers].filter(([id])=>!before.has(id)).map(([,t])=>t.ms);
+    times.push([waits[0],waits.at(-1)]);
+    if(url.startsWith('https://api.allorigins.win/'))return webJson({list:[demoVod]});
+    throw TypeError('offline');
+  };
+  const target=sources[0].api+'?ac=detail&pg=1';
+  assert.ok((await ctx.NovaLocal.httpRequest(target,{vod:true,timeoutMs:6500})).ok);
+  assert.deepEqual(times.map(t=>t[1]),[6500,9500,9500,3000]);
+  times.length=0;
+  ctx.fetch=async()=>{
+    const pending=[...timers].filter(([id])=>!before.has(id)).map(([,t])=>t.ms);
+    if(!times.length)times.push(...pending);
+    return webJson({list:[demoVod]});
+  };
+  await ctx.NovaLocal.fetchVodHomeFeed({sources,forceRefresh:true});
+  assert.ok(times.includes(28500));
+});
+
+test("公共中转首屏并发时分散到两条线路，慢线路不会阻塞其他结果",async()=>{
+  const {ctx,timers}=musicFixture(), sources=ctx.getVodSources().slice(0,6);
+  const urls=sources.map(s=>s.api+'?ac=detail&pg=1');
+  const calls=[], before=new Set(timers.keys());
+  ctx.fetch=async(url,init)=>{
+    calls.push(url);
+    if(urls.includes(url))throw TypeError('offline');
+    if(url.startsWith(relayPrefix)){
+      return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(Error('cancelled'))));
+    }
+    return webJson({list:[demoVod]});
+  };
+  const task=ctx.NovaLocal.fetchVodHomeFeed({sources,forceRefresh:true});
+  await new Promise(setImmediate);
+  assert.ok(calls.includes(relayUrls(urls[0])[0]));
+  assert.ok(calls.includes(relayUrls(urls[1])[1]));
+  assert.ok(!calls.includes(urls[5]));
+  const wait=[...timers].find(([id,t])=>!before.has(id)&&t.ms===900);
+  assert.ok(wait);
+  wait[1].fn();
+  const feed=await task;
+  assert.equal(feed.items[0]?.name,'示例');
+  assert.equal(calls.filter(u=>u.includes('allorigins')).length,0);
+});
+
+test("公共中转第一条可用即停止，覆盖首页、搜索、详情和分类",async()=>{
   const {ctx}=musicFixture();
   const api=ctx.NovaLocal, sources=ctx.getVodSources().slice(0,1), calls=[];
   ctx.fetch=async(url,init)=>{
@@ -821,14 +1001,14 @@ test("公共中转支持超时后恢复和用户取消，代理端失败不会�
     let attempts=0;
     ctx.fetch=async target=>{
       attempts++;
-      if(!target.startsWith(relayPrefix))throw TypeError('offline');
+      if(target===url)throw TypeError('offline');
       return response;
     };
     const failed=await ctx.NovaLocal.httpRequest(url,{vod:true});
     assert.equal(failed.status,0);
     assert.equal(failed.ok,false);
     assert.equal(failed.relayFailed,true);
-    assert.equal(attempts,2);
+    assert.equal(attempts,1+relayUrls(url).length);
   }
 });
 
@@ -876,13 +1056,13 @@ test("公共中转不接收私人订阅、凭据、签名、未知站点、内�
   ctx.NovaNative.httpRequest=id=>{native++;ctx.__nhNativeHttpDone(id,{ok:false,status:0,error:'offline'});};
   await ctx.NovaLocal.httpRequest(url,{vod:true});
   assert.equal(native,1);
-  assert.equal(calls.filter(x=>x.startsWith(relayPrefix)).length,0);
+  assert.equal(calls.filter(x=>relayUrls(url).includes(x)).length,0);
 });
 
 test("公共中转网页默认开启且可在设置关闭，App 不显示此开关",async()=>{
   const {ctx,element,emit,read}=musicFixture();
   ctx.renderMe();
-  assert.match(element('#view').innerHTML,/AllOrigins/);
+  for(const name of ['cors.tools','cors.dev','AllOrigins'])assert.ok(element('#view').innerHTML.includes(name));
   await emit('#toggleWebRelay','click');
   assert.equal(read('nh_web_relay'),false);
   const seen=[];
@@ -891,7 +1071,7 @@ test("公共中转网页默认开启且可在设置关闭，App 不显示此开�
   assert.equal(seen.length,1);
   ctx.NovaNative={httpRequest:noop};
   ctx.renderMe();
-  assert.doesNotMatch(element('#view').innerHTML,/toggleWebRelay|AllOrigins/);
+  assert.doesNotMatch(element('#view').innerHTML,/toggleWebRelay|AllOrigins|cors\.tools|cors\.dev/);
 });
 
 test("安卓直连不带来源页，详情列表拒绝后同站读取简表，搜索词与源参数不丢", async () => {
@@ -1362,14 +1542,14 @@ test("手机网页热门电影读不到时标注离线榜单，电视剧不冒�
   await toggle.onclick();
   assert.match(element("#doubanStatus").textContent,/保存.*电影榜/);
   assert.equal(element("#doubanGrid").innerHTML.match(/class="db-card"/g)?.length,10);
-  assert.equal(calls.length,2);
   assert.equal(new URL(calls[0]).host,'movie.douban.com');
-  assert.equal(calls[1],relayPrefix+encodeURIComponent(calls[0]));
+  assert.deepEqual(calls.slice(1),relayUrls(calls[0]));
+  calls.length=0;
   toggle.onclick();
   run('_homeState.doubanTab="tv_cn"');
   await toggle.onclick();
-  assert.equal(calls.length,4);
-  assert.equal(calls[3],relayPrefix+encodeURIComponent(calls[2]));
+  assert.equal(new URL(calls[0]).host,'movie.douban.com');
+  assert.deepEqual(calls.slice(1),relayUrls(calls[0]));
   assert.doesNotMatch(element("#doubanGrid").innerHTML,/class="db-card"/);
   assert.ok(element("#doubanStatus").hidden);
 });

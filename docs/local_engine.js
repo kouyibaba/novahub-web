@@ -90,16 +90,35 @@
     return false;
   }
 
-  function validRelayResponse(body, opts) {
+  // 只在当前页面记住中转的繁忙和短时故障状态，不保存目标地址或搜索内容。
+  const webRelays = [
+    {url: target => "https://cors.tools/proxy?url=" + encodeURIComponent(target), maxWait:9500},
+    {url: target => "https://proxy.cors.dev/" + target, maxWait:9500},
+    {url: target => "https://api.allorigins.win/raw?url=" + encodeURIComponent(target), maxWait:3000}
+  ].map(service => ({...service, pending:0, errors:0, retryAt:0}));
+
+  // 中转需要再向上游请求一次，给这一步额外留 3 秒，直连仍用原超时。
+  const relayWait = (relay, timeoutMs) => Math.min(timeoutMs + 3000, relay.maxWait);
+
+  function validRelayResponse(body, opts, target) {
     const data = Importer.parseLooseJson(body);
-    if (opts.vod) return !!vodRows(data) || Array.isArray(data?.class);
-    return Array.isArray(data) || Array.isArray(data?.subjects);
+    const url = new URL(target);
+    if (opts.vod) {
+      if (opts.categories) return Array.isArray(data?.class);
+      const rows = vodRows(data);
+      if (!rows || data.error) return false;
+      const id = url.searchParams.get("ids");
+      if (id) return String(rows[0]?.vod_id ?? rows[0]?.id ?? "") === id;
+      return !rows.length || rows.some(row => (row?.vod_id != null || row?.id) && (row.vod_name || row.name));
+    }
+    const rows = url.pathname === "/j/search_subjects" ? data?.subjects : data;
+    return Array.isArray(rows) && (!rows.length || rows.some(row => row?.title));
   }
 
   /**
    * 统一网络请求：
    * - APK 内走 Android 原生 HttpURLConnection（无视 CORS，支持自定义 UA / Referer / WebDAV Basic Auth）
-   * - 浏览器先直连，内置片源和豆瓣公开榜单连接失败时才可中转一次
+   * - 浏览器先直连，内置片源和豆瓣公开榜单连接失败时逐个尝试公共中转
    */
   async function httpRequest(url, options) {
     const opts = options || {};
@@ -134,12 +153,13 @@
     }
 
     // 浏览器标准 fetch 回退
-    const fetchOnce = async (targetUrl, customHdrs, relay = false) => {
+    const fetchOnce = async (targetUrl, customHdrs, relay = null) => {
       if (signal?.aborted) return stopped("已取消");
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
       const abort = () => ctrl?.abort();
       signal?.addEventListener("abort", abort, { once: true });
-      const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      const wait = relay ? relayWait(relay, timeoutMs) : timeoutMs;
+      const t = ctrl ? setTimeout(() => ctrl.abort(), wait) : null;
       try {
         const safeHeaders = {};
         for (const [k, v] of Object.entries(customHdrs || {})) {
@@ -176,11 +196,34 @@
     const retryable = direct.status === 0 || direct.status === 408 || direct.status >= 500;
     if (direct.ok || !publicGet || !retryable || !publicRelayTarget(target, opts, headers)) return direct;
 
-    const retry = await fetchOnce("https://api.allorigins.win/raw?url=" + encodeURIComponent(target), {}, true);
-    if (signal?.aborted) return stopped("已取消");
+    // 不同片源优先用较空闲的线路，同一个请求始终串行，AllOrigins 留到最后。
+    const [first, second, last] = webRelays;
+    const routes = first.pending > second.pending ? [second, first, last] : webRelays;
+    let attempted = false;
+    for (const relay of routes) {
+      if (signal?.aborted) return stopped("已取消");
+      if (!relayVodApis || root.NovaNative) break;
+      if (relay.retryAt > Date.now()) continue;
+      attempted = true;
+      relay.pending++;
+      let retry;
+      try {
+        retry = await fetchOnce(relay.url(target), {}, relay);
+      } finally {
+        relay.pending--;
+      }
+      if (signal?.aborted) return stopped("已取消");
+      // 限流或连续连接失败时让后续片源暂时跳过该服务。单个片源的错误不影响其他源。
+      if (retry.status === 429 || (retry.status === 0 && ++relay.errors >= 2)) {
+        relay.retryAt = Date.now() + 30000;
+        relay.errors = 0;
+      } else if (retry.status) {
+        relay.errors = 0;
+      }
+      if (retry.ok && validRelayResponse(retry.body, opts, target)) return retry;
+    }
     // 中转服务的错误码与上游不同，不能用它的 404 清理用户的片源。
-    if (!retry.ok || !validRelayResponse(retry.body, opts)) return {...direct, relayFailed:true};
-    return retry;
+    return attempted ? {...direct, relayFailed:true} : direct;
   }
 
   async function fetchText(url, opts) {
@@ -738,11 +781,11 @@
     const timeoutMs = Math.max(6500, opts.timeoutMs || 7000);
     let data = null;
     try {
-      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs, signal: opts.signal, vod:true });
+      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs, signal: opts.signal, vod:true, categories:true });
     } catch {}
     if (!data || !Array.isArray(data.class) || !data.class.length) {
       try {
-        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs, signal: opts.signal, vod:true });
+        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs, signal: opts.signal, vod:true, categories:true });
       } catch {}
     }
     const rawCats = (data && Array.isArray(data.class)) ? data.class : [];
@@ -841,7 +884,10 @@
     const budget = webAuto && page === 1 && pool.length > 5 ? new AbortController() : null;
     const stop = () => budget?.abort();
     const signal = budget?.signal || opts.signal;
-    let timer = budget && setTimeout(stop, reqTimeout * 2);
+    // 首屏给一次完整的直连和逐条中转留出时间。第一批有结果后仍只等 900ms。
+    const relayBudget = budget && pool.some(s => relayVodApis?.has(webResourceUrl(s.api)))
+      ? webRelays.reduce((sum, r) => sum + relayWait(r, reqTimeout), 0) : 0;
+    let timer = budget && setTimeout(stop, reqTimeout + Math.max(reqTimeout, relayBudget));
     const failures = new Map();
     const firstResult = () => {
       clearTimeout(timer);

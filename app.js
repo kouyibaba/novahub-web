@@ -390,8 +390,15 @@ const routes = {
 let currentRoute = "home";
 const viewStack = [];
 let homeRequest = null;
+let webPosters = null;
+function stopWebPosters() {
+  webPosters?.controller.abort();
+  webPosters?.observer.disconnect();
+  webPosters = null;
+}
 function pushView(fn) {
   homeRequest?.abort();
+  stopWebPosters();
   viewStack.push(fn);
   document.body.classList.add("detail-view");
   history.pushState({ depth: viewStack.length }, "");
@@ -775,6 +782,7 @@ function setSearchLoading(on) {
 function cancelActiveSearch(silent = false) {
   dismissChartGenres();
   closeChoice();
+  stopWebPosters();
   calendarRequest?.abort();
   calendarRequest = null;
   doubanRequest?.abort();
@@ -2418,11 +2426,47 @@ function dbPoster(item) {
   const url = NovaLocal.doubanPoster(item.pic);
   const src = url ? `src="${esc(url)}"` : "data-no-cover";
   return `<img ${src} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+    data-douban-id="${esc(item.id || "")}"
     data-title="${esc(item.name)}" data-year="${esc(item.year || "")}" data-type="${esc(item.type)}"
     onerror="_dbPosterRetry(this)">`;
 }
 
 let posterQueue = Promise.resolve();
+
+// 官方海报和本页片库都缺图时，仅为屏幕内的公开榜单逐张补图。个人片架不参与。
+function queueWebPoster(img, title, matches, use) {
+  const id = img.dataset.doubanId;
+  if (!webRelayEnabled() || !/^[1-9]\d*$/.test(id) || !img.closest?.("#doubanGrid, #chartList")
+      || typeof IntersectionObserver !== "function") return use(null);
+  if (!webPosters) {
+    const controller = new AbortController(), tasks = new WeakMap(), visible = new WeakSet();
+    const observer = new IntersectionObserver(entries => {
+      for (const {target,isIntersecting} of entries) {
+        if (!isIntersecting) { visible.delete(target); continue; }
+        visible.add(target);
+        posterQueue = posterQueue.then(async () => {
+          if (!visible.has(target) || controller.signal.aborted) return;
+          observer.unobserve(target);
+          const task = tasks.get(target);
+          tasks.delete(target);
+          if (task) await task();
+        }).catch(() => {});
+      }
+    });
+    webPosters = {controller,observer,tasks};
+  }
+  const {controller:{signal},observer,tasks} = webPosters;
+  tasks.set(img, async () => {
+    if (signal.aborted || !img.isConnected || !webRelayEnabled()) return;
+    const sources = getVodSources().filter(s => s.enabled !== false && BUILTIN_VOD_SOURCES.some(b => b.api === s.api));
+    const results = await NovaLocal.searchVodMulti(title, {
+      sources, maxSources:1, timeoutMs:3500, allowAdult:false, signal
+    }).catch(() => []);
+    if (!signal.aborted) use(results.find(item => item.doubanId === id && matches(item)));
+  });
+  observer.observe(img);
+}
+
 window._dbPosterRetry = img => {
   const url = NovaLocal.doubanPoster(img.src || "");
   if (!img.dataset.resized && url.includes("/s_ratio_poster/")) {
@@ -2447,7 +2491,8 @@ window._dbPosterRetry = img => {
     img.src = item.pic;
   };
   const local = _homeState.items.find(matches);
-  if (local || !title || !NovaLocal.hasNativeHttp()) return use(local);
+  if (local || !title) return use(local);
+  if (!NovaLocal.hasNativeHttp()) return queueWebPoster(img, title, matches, use);
   // Limit concurrent work on a weak connection. Never issue a full multi-source search for a poster.
   posterQueue = posterQueue.then(async () => {
     if (!img.isConnected) return;
@@ -2516,6 +2561,7 @@ async function renderMovieCharts() {
     const genre = genres.find(([code]) => code === id);
     if (!genre) return;
     chartRequest?.abort();
+    stopWebPosters();
     const ac = chartRequest = new AbortController();
     const active = () => mine === viewRequest && !ac.signal.aborted && chartRequest === ac;
     chartGenre = id;
@@ -2970,6 +3016,7 @@ async function customizeHome() {
 
 function renderHome() {
   homeRequest?.abort();
+  stopWebPosters();
   const mine = ++viewRequest;
   const likes = get(K.LIKE, []);
   const rows = NovaHistory.merge({}, historyState()).history.filter((x) => x.srcId && !String(x.id).startsWith("ep-"));
@@ -3121,6 +3168,7 @@ function renderHome() {
   const loadDoubanHot = async () => {
     if (wrap.hidden || renderedTab === _homeState.doubanTab) return;
     doubanRequest?.abort();
+    stopWebPosters();
     const request = doubanRequest = new AbortController();
     const active = () => mine === viewRequest && doubanRequest === request && !wrap.hidden && !request.signal.aborted;
     renderedTab = "";
@@ -6796,7 +6844,7 @@ function renderMe() {
         <span class="r-ico">${ico("cloud")}</span>
         <div class="r-main">
           <div class="r-title">直连失败后使用公共中转</div>
-          <div class="r-sub">仅用于内置片源和豆瓣榜单。中转时 AllOrigins 可看到请求地址和提交的影视搜索词。</div>
+          <div class="r-sub">仅用于内置片源和豆瓣榜单。直连失败后逐个尝试 cors.tools、cors.dev 和 AllOrigins，成功即停。榜单缺图时会用公开片名查一个内置源。中转可看到请求地址、搜索词和影片编号。</div>
         </div>
         <span class="nh-toggle ${webRelayEnabled() ? "on" : ""}" aria-hidden="true"></span>
       </div>` : ""}
