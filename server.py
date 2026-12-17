@@ -146,6 +146,23 @@ def _is_safe_proxy_target(target_url):
         return False
 
 
+def _proxy_upstream_headers(target_url):
+    """按目标域名白名单补齐上游所需的 Referer 与 User-Agent，供网页版通过平板代理访问豆瓣及音乐源。"""
+    try:
+        host = (urllib.parse.urlsplit(target_url).hostname or "").lower()
+    except Exception:
+        host = ""
+    if host == "douban.com" or host.endswith(".douban.com") or host == "doubanio.com" or host.endswith(".doubanio.com"):
+        return {"User-Agent": UA_DESKTOP, "Referer": "https://movie.douban.com/"}
+    if host == "music.163.com" or host.endswith(".music.163.com"):
+        return {"User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/"}
+    if host == "y.qq.com" or host.endswith(".y.qq.com"):
+        return {"User-Agent": UA_DESKTOP, "Referer": "https://y.qq.com/"}
+    if host == "nmobi.kuwo.cn":
+        return {"User-Agent": "okhttp/3.10.0"}
+    return {"User-Agent": UA_MOBILE}
+
+
 def _http_get_full(url, headers=None, timeout=8, max_bytes=4_194_304):
     """发起通用 HTTP/HTTPS GET 请求并返回状态码、字节流、Content-Type 与重定向后的最终 URL。"""
     return safe_http.request(url, headers=headers or {"User-Agent": UA_DESKTOP},
@@ -1859,13 +1876,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if p == "/proxy":
             if not self._is_same_origin_request():
                 return self.send_json({"error": "Forbidden origin"}, 403)
-            if not _check_rate_limit(self._client_ip(), "proxy", 90, 60):
+            if not _check_rate_limit(self._client_ip(), "proxy", 300, 60):
                 return self.send_json({"error": "请求过于频繁"}, 429)
             target = qs.get("url", [""])[0]
             if not _is_safe_proxy_target(target):
                 return self.send_json({"error": "Invalid target url"}, 400)
             try:
-                status, data, ctype = _http_get_bytes(target, headers={"User-Agent": UA_MOBILE}, timeout=12)
+                status, data, ctype = _http_get_bytes(target, headers=_proxy_upstream_headers(target), timeout=12)
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))

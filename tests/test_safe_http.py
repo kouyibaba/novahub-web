@@ -70,6 +70,19 @@ class SafeHttpTests(unittest.TestCase):
             _, _, addrs = safe_http.resolve_public("https://public.example/api.php")
         self.assertEqual(addrs, ["104.21.41.102", "2606:4700:3034::1"])
 
+    def test_proxy_upstream_headers_whitelist(self):
+        import server
+        h_db = server._proxy_upstream_headers("https://img9.doubanio.com/view/photo/s_ratio_poster/public/p1.jpg")
+        self.assertEqual(h_db.get("Referer"), "https://movie.douban.com/")
+        h_ne = server._proxy_upstream_headers("https://music.163.com/api/v6/playlist/detail?id=1")
+        self.assertEqual(h_ne.get("Referer"), "https://music.163.com/")
+        h_qq = server._proxy_upstream_headers("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
+        self.assertEqual(h_qq.get("Referer"), "https://y.qq.com/")
+        h_kw = server._proxy_upstream_headers("http://nmobi.kuwo.cn/mobi.s?f=web")
+        self.assertEqual(h_kw.get("User-Agent"), "okhttp/3.10.0")
+        h_vod = server._proxy_upstream_headers("https://api.example.invalid/api.php/provide/vod/")
+        self.assertNotIn("Referer", h_vod)
+
 
 if __name__ == "__main__":
     unittest.main()

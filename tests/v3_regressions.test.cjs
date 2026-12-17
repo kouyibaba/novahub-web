@@ -1054,3 +1054,42 @@ test("从影片返回仍保留原搜索结果和分类，只有主动提交才�
   await ctx.doSearch("雨",false);
   assert.equal(searches,1);
 });
+
+test("网页版按需走自有平板代理，私有请求与 APK 不走代理，豆瓣海报自动经代理加载", async () => {
+  const {ctx}=musicFixture();
+  ctx.location.hostname = "kouyibaba.github.io";
+  ctx.location.origin = "https://kouyibaba.github.io";
+  ctx.location.href = "https://kouyibaba.github.io/novahub-web/";
+  ctx.__NH_SELF_PROXY__ = true;
+  const seen = [];
+  ctx.fetch = async url => {
+    const s = String(url);
+    seen.push(s);
+    if (s.startsWith("./endpoint.json")) {
+      return { ok: true, status: 200, json: async () => ({ url: "https://tablet.example.invalid" }) };
+    }
+    return { ok: true, status: 200, text: async () => '{"ok":1}', url: s };
+  };
+  const pub = await ctx.NovaLocal.httpRequest("https://movie.douban.com/j/search_subjects?type=movie");
+  assert.equal(pub.ok, true);
+  assert.equal(seen[0].startsWith("./endpoint.json"), true);
+  assert.equal(seen[1], "https://tablet.example.invalid/proxy?url=" + encodeURIComponent("https://movie.douban.com/j/search_subjects?type=movie"));
+
+  // WebDAV 或带认证头的私有请求绝不走 /proxy
+  seen.length = 0;
+  await ctx.NovaLocal.httpRequest("https://dav.example.invalid/backup.json", {
+    method: "GET", privateRequest: true, headers: { Authorization: "Basic dGVzdDp0ZXN0" }
+  });
+  assert.deepEqual(seen, ["https://dav.example.invalid/backup.json"]);
+
+  // 网页版豆瓣海报走自有平板代理
+  const posterUrl = "https://img9.doubanio.com/view/photo/s_ratio_poster/public/p513344864.jpg";
+  const htmlWeb = ctx.dbPoster({ name: "盗梦空间", year: "2010", type: "movie", pic: posterUrl });
+  assert.match(htmlWeb, /https:\/\/tablet\.example\.invalid\/proxy\?url=/);
+
+  // APK 端有原生桥时完全不走平板代理
+  ctx.NovaNative = { httpRequest: () => {} };
+  const htmlApp = ctx.dbPoster({ name: "盗梦空间", year: "2010", type: "movie", pic: posterUrl });
+  assert.doesNotMatch(htmlApp, /\/proxy\?url=/);
+  assert.match(htmlApp, /img9\.doubanio\.com/);
+});
