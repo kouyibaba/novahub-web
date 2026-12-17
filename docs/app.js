@@ -3010,6 +3010,7 @@ function renderHome() {
       <div class="vod-dd" id="homeSourceBar"></div>
       <div class="vod-dd" id="homeCatBar"></div>
     </div>
+    <div id="manualHomeStatus" class="hint" hidden></div>
     <div class="grid" id="homeGrid">${renderSkeletonHtml("grid", 12, true)}</div>
     <div class="home-more-wrap hidden" id="homeMoreWrap"><button class="btn ghost" id="homeLoadMoreBtn" type="button">加载更多</button></div>
     </section></div>`;
@@ -3372,6 +3373,7 @@ function renderHome() {
     const request = homeRequest = new AbortController();
     const active = () => mine === viewRequest && !request.signal.aborted && homeRequest === request;
     if (!append) {
+      $("#manualHomeStatus").hidden = true;
       grid.innerHTML = renderSkeletonHtml("grid", 12, true);
     } else {
       _homeState.loadingMore = true;
@@ -3411,21 +3413,31 @@ function renderHome() {
         _homeState.items = res.items || [];
         if (_homeState.items.length) {
           paintGrid($("#homeGrid"), _homeState.items);
+          if (res.manual) showManualHomeStatus();
         } else {
           const web = !NovaLocal.hasNativeHttp();
           const emptyMsg = !activeSources.length ? "当前没有启用的片源，请在片源管理中选择"
             : res.sourceOkCount > 0 ? "该分类下暂无片单，可尝试其他分类"
-            : web ? WEB_SOURCE_ERROR : "当前片源连接超时或暂无响应，可切换上方其他片源节点";
+            : web ? esc(webSourceError(res.failures)) : "当前片源连接超时或暂无响应，可切换上方其他片源节点";
           // 旧版测速和用户手动停用共用 enabled，不能在升级时擅自恢复。
           const disabled = web && !res.sourceOkCount ? getVodSources().filter(s =>
             s.enabled === false && s.checkedAt && s.alive === false && (isAdultAllowed() || !NovaImporter.isAdultSource(s))) : [];
+          const offered = web && !res.sourceOkCount ? manualSources(_homeState.selectedSource) : [];
           grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${emptyMsg}
             <div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap">
+              ${offered.length ? manualVodButton() : ""}
               ${disabled.length ? `<button class="btn primary" id="homeReenableBtn" type="button">重新启用 ${disabled.length} 个测速失败的源</button>` : ""}
               ${activeSources.length ? '<button class="btn ghost" id="homeEmptyResetBtn" type="button">看全部最新</button>'
                 : '<button class="btn ghost" id="homeManageBtn" type="button">管理片源</button>'}
               <button class="btn ghost" id="homeEmptyImportBtn" type="button">${ico("bolt")} 万能导源中心</button>
             </div></div>`;
+          if (offered.length) $("#manualVodBtn").addEventListener("click", async () => {
+            const items = await openManualVod(offered, {typeId:_homeState.selectedTypeId, page:_homeState.page});
+            if (!items || mine !== viewRequest || grid !== $("#homeGrid")) return;
+            _homeState.items = items;
+            paintGrid(grid, items);
+            showManualHomeStatus();
+          });
           $("#homeReenableBtn")?.addEventListener("click", () => {
             saveVodSources(getVodSources().map(s => disabled.includes(s) ? {...s, enabled:true} : s));
             updateTopbar();
@@ -4022,13 +4034,81 @@ function classifyVodItem(typeName, remark, name) {
   return "其他";
 }
 
-const WEB_SOURCE_ERROR = "网页暂时读不到片源，可能是网络问题或片源限制跨域访问。请切换片源或导入支持网页访问的 HTTPS 接口。";
+function manualSources(id) {
+  return NovaLocal.selectActiveVodSources(getVodSources(), isAdultAllowed())
+    .filter(src => (!id || src.id === id) && NovaLocal.webVodPageUrl(src));
+}
+function manualVodButton() {
+  return '<button class="btn primary" id="manualVodBtn" type="button">手动读片单</button>';
+}
+function showManualHomeStatus() {
+  const status = $("#manualHomeStatus");
+  status.hidden = false;
+  status.textContent = "手动片单 · 仅本次打开有效";
+}
+async function openManualVod(list, query) {
+  const task = modal("手动读片单", `<div class="form">
+    <label for="manualVodSelect">选择已启用的片源</label>
+    <select id="manualVodSelect">${list.map((s,i) => `<option value="${i}">${esc(s.name)}</option>`).join("")}</select>
+    <a id="manualVodLink" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="btn ghost block">在新标签页打开${query.keyword ? "搜索结果" : "片单"} ↗</a>
+    <div class="hint">如果能打开，请全选并复制返回的内容，回到这里粘贴。如果浏览器下载了文件，也可以直接选择文件。无需登录。</div>
+    <textarea class="pl-import-area" id="manualVodText" placeholder="粘贴片源返回的 JSON" aria-label="片单内容" autocomplete="off" spellcheck="false"></textarea>
+    <input id="manualVodFile" type="file" aria-label="选择片单文件" accept=".json,.txt,application/json,text/plain">
+    <div class="hint" id="manualVodHint" role="status">仅保留本次手动读取的一页，刷新后清除。</div>
+  </div>`);
+  const select = $("#manualVodSelect"), input = $("#manualVodText"), file = $("#manualVodFile");
+  const hint = $("#manualVodHint"), ok = $("#modalOk"), finish = ok.onclick;
+  const current = () => list[Number(select.value)];
+  select.onchange = () => {
+    $("#manualVodLink").href = NovaLocal.webVodPageUrl(current(), query);
+    input.value = file.value = "";
+  };
+  select.onchange();
+  file.onchange = async () => {
+    const picked = file.files?.[0];
+    if (!picked) return;
+    input.value = "";
+    if (picked.size > 4 * 1024 * 1024) { hint.textContent = "文件太大，请只选一页。"; return; }
+    try {
+      const text = await picked.text();
+      if (file.files[0] === picked) input.value = text;
+    } catch { hint.textContent = "文件读取失败，请直接粘贴。"; }
+  };
+  let items;
+  ok.textContent = "读取片单";
+  ok.onclick = () => {
+    try {
+      items = NovaLocal.importVodPage(current(), input.value, isAdultAllowed());
+      for (const [q, entry] of _searchCache) if (entry.manual) _searchCache.delete(q);
+      finish();
+    } catch (e) { hint.textContent = e.message; }
+  };
+  const accepted = await task;
+  input.value = file.value = "";
+  return accepted ? items : null;
+}
+
+function webSourceError(failures = {}) {
+  const labels = {network:"连接失败", timeout:"超时", format:"格式不符"};
+  const counts = Object.entries(failures).map(([kind,n]) => `${labels[kind] || kind + " ×"} ${n}`);
+  const hint = failures.network ? "。连接失败可能是网络异常或片源限制跨域读取" : "";
+  return "网页暂时读不到片源。" + (counts.length ? counts.join("，") + hint + "。" : "") + "可切换片源后重试。";
+}
 function renderSearchResults(q, isStreaming = false) {
   const entry = _searchCache.get(q);
   if (!entry || !entry.results.length) {
     if (!isStreaming) {
       const message = entry?.error ? esc(entry.error) : `未检索到「${esc(q)}」<br>可在导源中心一键同步更多精选片源`;
-      $("#view").innerHTML = `${backBar("搜索：" + q)}<div class="empty">${message}</div>`;
+      const offered = entry?.error ? manualSources() : [];
+      $("#view").innerHTML = `${backBar("搜索：" + q)}<div class="empty">${message}
+        ${offered.length ? `<div style="margin-top:12px">${manualVodButton()}</div>` : ""}</div>`;
+      if (offered.length) $("#manualVodBtn").addEventListener("click", async () => {
+        const mine = viewRequest;
+        const items = await openManualVod(offered, {keyword:q});
+        if (!items || mine !== viewRequest) return;
+        _searchCache.set(q, {results:items, manual:true, activeCat:"全部"});
+        renderSearchResults(q);
+      });
     }
     return;
   }
@@ -4050,7 +4130,7 @@ function renderSearchResults(q, isStreaming = false) {
 
   const streamHint = isStreaming ? " · 仍在检索更多片源…" : "";
   $("#view").innerHTML = `
-    ${backBar(`检索结果 (${shown.length}${streamHint})`)}
+    ${backBar(`${entry.manual ? "本次手动片单" : "检索结果"} (${shown.length}${streamHint})`)}
     <div class="search-toolbar">
       <div class="vod-cat-bar" id="vodCatBar">${catsHtml}</div>
       <div class="view-mode-switch" role="group" aria-label="视图切换">
@@ -4108,6 +4188,7 @@ async function doSearch(q, _fromBack, movie = null) {
   };
   let lastPaintAt = 0;
   let sourceError = "";
+  let manual = false;
   try {
     const finalResults = await NovaLocal.searchVodMulti(q, {
       sources: getVodSources(),
@@ -4115,8 +4196,9 @@ async function doSearch(q, _fromBack, movie = null) {
       concurrency: getVodConcurrency(),
       timeoutMs: getVodTimeoutMs(),
       signal: ac.signal,
-      onUnavailable: count => {
-        if (!NovaLocal.hasNativeHttp()) sourceError = count ? WEB_SOURCE_ERROR : "当前没有启用的片源，请在片源管理中选择";
+      onManual: () => { manual = true; },
+      onUnavailable: (count, failures) => {
+        if (!NovaLocal.hasNativeHttp()) sourceError = count ? webSourceError(failures) : "当前没有启用的片源，请在片源管理中选择";
       },
       onPartial: (partialList, fromCache) => {
         if (mine !== viewRequest || ac.signal.aborted) return;
@@ -4129,8 +4211,8 @@ async function doSearch(q, _fromBack, movie = null) {
     });
     if (mine !== viewRequest || ac.signal.aborted) return;
     if (_searchCache.size >= 25) _searchCache.delete(_searchCache.keys().next().value);
-    _searchCache.set(q, { results: finalResults, error:sourceError, activeCat: _searchCache.get(q)?.activeCat || "全部" });
-    if (playMatch(finalResults, true)) return;
+    _searchCache.set(q, { results: finalResults, manual, error:sourceError, activeCat: _searchCache.get(q)?.activeCat || "全部" });
+    if (!manual && playMatch(finalResults, true)) return;
     renderSearchResults(q, false);
     if (movie && finalResults.length) toast("无法确认是同一部电影，请选择片源");
   } catch (e) {
@@ -6195,7 +6277,7 @@ async function runQuickSourceProbeAndClean(removeDead = false) {
   toast(`正在并发测速 ${cur.length} 个影视片源…`, 5000);
   const res = await NovaImporter.probeVodSources(
     cur,
-    (u, o) => NovaLocal.fetchText(u, o),
+    (u, o) => NovaLocal.fetchText(u, {...o, vod:true}),
     {
       concurrency: 8,
       timeoutMs: 7500,

@@ -740,6 +740,163 @@ function webSources(count) {
 }
 const webJson = data => ({ok:true, status:200, text:async()=>JSON.stringify(data)});
 
+test("安卓直连不带来源页，详情列表拒绝后同站读取简表，搜索词与源参数不丢", async () => {
+  const {ctx}=musicFixture();
+  const sources=webSources(1);
+  sources[0].api+='?key=a%2Fb%2Bc';
+  const calls=[];
+  ctx.fetch=async(url,opts)=>{
+    const u=new URL(url);
+    calls.push({u,opts});
+    if(u.searchParams.get('ac')==='detail'){
+      if(u.searchParams.has('wd')) return {ok:true,status:200,text:async()=>'<html>Unsupported</html>'};
+      return {ok:false,status:400,text:async()=>''};
+    }
+    return webJson({data:{list:[{vod_id:3,vod_name:'示例'}]}});
+  };
+  const home=await ctx.NovaLocal.fetchVodHomeFeed({sources});
+  const search=await ctx.NovaLocal.searchVodMulti('示例 + A&B',{sources});
+  assert.equal(home.items[0]?.name,'示例');
+  assert.equal(search[0]?.srcId,'s0');
+  assert.deepEqual(calls.map(x=>x.u.searchParams.get('ac')),['detail','list','detail','list']);
+  assert.equal(calls[3].u.searchParams.get('wd'),'示例 + A&B');
+  assert.equal(calls[1].u.searchParams.get('pg'),'1');
+  for(const {u,opts} of calls){
+    assert.equal(u.host,'s0.invalid');
+    assert.equal(u.searchParams.get('key'),'a/b+c');
+    assert.equal(opts.referrerPolicy,'no-referrer');
+    assert.equal(opts.credentials,'omit');
+  }
+  await ctx.NovaLocal.httpRequest('https://dav.invalid/',{privateRequest:true,headers:{Authorization:'Basic test'}});
+  assert.equal(calls[4].opts.credentials,undefined);
+  assert.equal(calls[4].opts.referrerPolicy,undefined);
+});
+
+test("安卓直连导入带查询参数的接口不会在参数值后补斜线",async()=>{
+  const {ctx}=musicFixture();
+  const url="https://example.invalid/api.php/provide/vod/?key=a%2Fb%2Bc";
+  const imported=await ctx.NovaImporter.parseAny(JSON.stringify({api_site:{s:{name:'参数源',api:url}}}));
+  const {list}=ctx.NovaImporter.dedupeVodSources([],imported.vodSources);
+  assert.equal(list[0].api,url);
+  assert.equal(ctx.NovaLocal.webVodPageUrl(list[0],{}),url+'&ac=detail&pg=1');
+});
+
+test("安卓直连前面有慢源不占住整批，后面可用源能在截止前返回",async()=>{
+  const {ctx,timers}=musicFixture();
+  const sources=webSources(18), started=[];
+  let live=0, peak=0;
+  ctx.fetch=async(url,opts)=>{
+    const host=new URL(url).hostname;
+    started.push(host);
+    peak=Math.max(peak,++live);
+    try {
+      if(host==='s0.invalid'||host==='s5.invalid'){
+        await new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(new Error('取消'))));
+      }
+      if(host==='s12.invalid')return webJson({list:[{vod_id:1,vod_name:'后面的片源'}]});
+      throw TypeError('Failed to fetch');
+    } finally {live--;}
+  };
+  const oldTimers=new Set(timers.keys());
+  const task=ctx.NovaLocal.fetchVodHomeFeed({sources});
+  await new Promise(setImmediate);
+  for(let i=0;i<3;i++){
+    for(const [id,timer] of [...timers]) if(!oldTimers.has(id) && timer.ms<500)timer.fn();
+    await new Promise(setImmediate);
+  }
+  const progressed=started.includes('s12.invalid');
+  for(const timer of [...timers.values()]) if(timer.ms>=6000)timer.fn();
+  const result=await task;
+  assert.ok(progressed,'还有空闲请求时不应等待整批超时');
+  assert.equal(result.items[0]?.name,'后面的片源');
+  assert.equal(result.usedSources.length,5);
+  assert.ok(result.usedSources.some(x=>x.id==='s12'));
+  assert.ok(peak<=5);
+  assert.equal(live,0);
+});
+
+test("安卓直连只记录本次实际请求的失败类别，不记录网址或关键词，不重复请求已被阻断的源",async()=>{
+  const {ctx,element}=musicFixture();
+  ctx.saveVodSources(webSources(4));
+  const calls=[];
+  ctx.fetch=async(url,init)=>{
+    const host=new URL(url).host;
+    calls.push(host);
+    if(host==='s0.invalid')throw new TypeError('Failed to fetch '+url);
+    if(host==='s1.invalid')return {ok:false,status:403,text:async()=>''};
+    if(host==='s2.invalid')return {ok:true,status:200,text:async()=>'<html>not JSON</html>'};
+    const err=Error('timeout');err.name='AbortError';throw err;
+  };
+  await ctx.doSearch('查询内容');
+  const html=element('#view').innerHTML.split('class="empty"').pop();
+  assert.match(html,/连接失败 1/);
+  assert.match(html,/超时 1/);
+  assert.match(html,/HTTP 403 × 1/);
+  assert.match(html,/格式不符 1/);
+  assert.doesNotMatch(html,/invalid|查询内容/);
+  assert.equal(calls.filter(x=>x==='s0.invalid').length,1);
+  assert.equal(calls.filter(x=>x==='s1.invalid').length,1);
+});
+
+test("安卓直连遇到跨域限制时能打开同一片源的搜索页，手动片单可选集且不写入备份",async()=>{
+  const {ctx,element,emit,read}=musicFixture();
+  const sources=webSources(3);
+  sources[0].enabled=false;
+  sources[2].isAdult=true;
+  ctx.saveVodSources(sources);
+  ctx.fetch=async()=>{throw TypeError('Failed to fetch');};
+  await ctx.doSearch("示例 + 1");
+  assert.match(element('#view').innerHTML,/手动读片单/);
+  const importing=emit('#manualVodBtn','click');
+  const html=element('#modalBody').innerHTML;
+  assert.doesNotMatch(html,/测试源0|测试源2/);
+  assert.match(html,/noopener noreferrer/);
+  const target=new URL(element('#manualVodLink').href);
+  assert.equal(target.host,'s1.invalid');
+  assert.equal(target.searchParams.get('wd'),'示例 + 1');
+  assert.equal(target.searchParams.get('ac'),'detail');
+  element('#manualVodText').value=JSON.stringify({list:[
+    {vod_id:99,vod_name:'示例 + 1',vod_play_url:'第一集$https://media.invalid/1.m3u8#第二集$https://media.invalid/2.m3u8'},
+    {vod_id:98,vod_name:'过滤项',type_name:'成人',vod_play_url:'正片$https://media.invalid/3.mp4'},
+    {vod_id:97,vod_name:'无效地址',vod_play_url:'正片$javascript:alert(1)'}
+  ]});
+  element('#modalOk').click();
+  await importing;
+  assert.match(element('#sGrid').innerHTML,/示例 \+ 1/);
+  assert.doesNotMatch(element('#sGrid').innerHTML,/过滤项|无效地址/);
+  let reads=0;
+  ctx.fetch=async()=>{reads++; throw TypeError('Failed to fetch');};
+  const detail=await ctx.NovaLocal.fetchVodDetail('s1','99',sources);
+  assert.equal(detail.groups[0].episodes[1].url,'https://media.invalid/2.m3u8');
+  assert.equal(reads,0);
+  assert.doesNotMatch(JSON.stringify([read('source'),read('history'),read('like')]),/media\.invalid/);
+  const results=await ctx.NovaLocal.searchVodMulti('示例',{sources});
+  assert.equal(results.length,1);
+  assert.equal((await ctx.NovaLocal.searchVodMulti('另一部',{sources})).length,0);
+  await ctx.NovaLocal.NovaCache.clearTemp();
+  await assert.rejects(ctx.NovaLocal.fetchVodDetail('s1','99',sources));
+});
+
+test("安卓直连手动读取只收带分集的 JSON，按源隔离，首页不混入关闭的源",async()=>{
+  const {ctx}=musicFixture();
+  const api=ctx.NovaLocal, sources=webSources(2);
+  const raw=JSON.stringify({list:[{vod_id:3,vod_name:'临时示例',vod_play_url:'正片$https://media.invalid/a.mp4'}]});
+  assert.equal(api.webVodPageUrl(sources[0],{page:2,typeId:'36'}),'https://s0.invalid/vod/?ac=detail&t=36&pg=2');
+  assert.equal(api.webVodPageUrl({api:'javascript:alert(1)'}),'');
+  assert.throws(()=>api.importVodPage(sources[0],'<html>bad</html>'),/JSON/);
+  assert.throws(()=>api.importVodPage(sources[0],'{"list":[]}'),/片单/);
+  assert.throws(()=>api.importVodPage({...sources[0],enabled:false},raw));
+  assert.equal(api.importVodPage(sources[0],raw).length,1);
+  const page=await api.fetchVodHomeFeed({sources});
+  assert.equal(page.items[0]?.name,'临时示例');
+  assert.ok(page.manual);
+  assert.equal((await api.fetchVodHomeFeed({sources,sourceId:'s1'})).items.length,0);
+  await assert.rejects(api.fetchVodDetail('s1',3,sources));
+  sources[0].enabled=false;
+  assert.equal((await api.fetchVodHomeFeed({sources})).items.length,0);
+  await assert.rejects(api.fetchVodDetail('s0',3,sources));
+});
+
 test("手机网页在不支持正则后行断言的环境中也能导源，词边界不变", () => {
   const {ctx} = musicFixture();
   const files = JSON.parse(source("web-version.json")).files.filter(f=>f.endsWith(".js"));

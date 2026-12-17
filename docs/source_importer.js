@@ -273,6 +273,12 @@
     }
   }
 
+  function vodApiUrl(url) {
+    // 只为无参数的目录地址补斜线，不能把斜线拼到查询参数值里。
+    const base = url.split("#")[0];
+    return base.includes("?") || base.endsWith("/") ? base : base + "/";
+  }
+
   function canonicalApiKey(apiUrl) {
     const clean = normalizeHttpUrl(apiUrl);
     if (!clean) return "";
@@ -435,7 +441,7 @@
         const item = {
           id: makeSourceId(u, key),
           name: String(val.name || key || friendlyNameFromUrl(u, "片源")).slice(0, 60),
-          api: u.endsWith("/") ? u : u + "/",
+          api: vodApiUrl(u),
           type: "mac",
           enabled: true,
         };
@@ -507,7 +513,7 @@
         const src = {
           id: makeSourceId(cleanApi, s.id || s.key),
           name: cleanName,
-          api: cleanApi.endsWith("/") ? cleanApi : cleanApi + "/",
+          api: vodApiUrl(cleanApi),
           type: "mac",
           enabled: s.enabled !== false,
         };
@@ -547,7 +553,7 @@
       const normalized = {
         id: item.id || makeSourceId(cleanApi),
         name: String(item.name || friendlyNameFromUrl(cleanApi, "片源")).trim(),
-        api: cleanApi.endsWith("/") ? cleanApi : cleanApi + "/",
+        api: vodApiUrl(cleanApi),
         type: "mac",
         enabled: item.enabled !== false,
         isAdult: isAdultSource(item),
@@ -610,7 +616,7 @@
         const src = {
           id: makeSourceId(url),
           name: friendlyNameFromUrl(url, "片源"),
-          api: url.endsWith("/") ? url : url + "/",
+          api: vodApiUrl(url),
           type: "mac",
           enabled: true,
         };
@@ -639,7 +645,7 @@
             const src = {
               id: makeSourceId(url),
               name: friendlyNameFromUrl(url, "片源"),
-              api: url.endsWith("/") ? url : url + "/",
+              api: vodApiUrl(url),
               type: "mac",
               enabled: true,
             };
@@ -682,7 +688,7 @@
       const src = {
         id: makeSourceId(url),
         name: friendlyNameFromUrl(url, "片源"),
-        api: url.endsWith("/") ? url : url + "/",
+        api: vodApiUrl(url),
         type: "mac",
         enabled: true,
       };

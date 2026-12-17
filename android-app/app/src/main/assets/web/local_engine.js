@@ -113,6 +113,9 @@
         const resp = await fetch(targetUrl, {
           method,
           headers: safeHeaders,
+          // 公开影视接口不需要当前站点的来源页或 Cookie。保留浏览器正常的跨域检查。
+          ...(opts.vod && !opts.privateRequest && method === "GET"
+            ? {referrerPolicy:"no-referrer", credentials:"omit"} : {}),
           redirect: opts.privateRequest ? "error" : "follow",
           body: (method === "POST" || method === "PUT") && body ? body : undefined,
           signal: ctrl ? ctrl.signal : undefined,
@@ -130,7 +133,8 @@
         !Object.keys(headers).some(k => /^(authorization|cookie)$/i.test(k));
       return await fetchOnce(publicGet ? webResourceUrl(url) : url, headers);
     } catch (err) {
-      return { ok: false, status: 0, body: "", error: String(err && err.message || err) };
+      return { ok: false, status: 0, body: "", timedOut: !signal?.aborted && err?.name === "AbortError",
+        error: String(err && err.message || err) };
     }
   }
 
@@ -139,6 +143,7 @@
     if (!r || !r.ok) {
       const error = new Error(r?.error || `HTTP ${r?.status || 0}`);
       error.status = r?.status || 0;
+      error.timedOut = !!r?.timedOut;
       throw error;
     }
     return r.body || "";
@@ -338,6 +343,7 @@
 
     async clearTemp() {
       _memCache.clear();
+      manualPage = null;
       try {
         this.lastPrune = 0;
       } catch {}
@@ -581,9 +587,96 @@
     return list;
   }
 
-  /**
-   * 拉取单个苹果 CMS 源的原生分类列表（优先读取 ac=list 的 class 字段，若缺失则回退 ac=detail 并按 18+ 规则过滤）。
-   */
+  function vodUrl(src, action, query) {
+    const base = src.api.split("#")[0];
+    const sep = !base.includes("?") ? "?" : /[?&]$/.test(base) ? "" : "&";
+    return webResourceUrl(`${base}${sep}ac=${action}&${query}`);
+  }
+
+  function vodRows(data) {
+    if (Array.isArray(data?.list)) return data.list;
+    if (!hasNativeHttp() && Array.isArray(data?.data?.list)) return data.data.list;
+    return null;
+  }
+
+  // 有些接口允许直接打开，却不允许网页脚本读取。只接受用户主动交给本页的 JSON。
+  // 暂存一页，原始记录和分集链接不进入 IndexedDB、收藏或备份。
+  let manualPage = null;
+  function webVodPageUrl(src, {keyword, typeId, page = 1} = {}) {
+    if (hasNativeHttp() || !src?.api || src.enabled === false) return "";
+    const query = keyword ? `wd=${encodeURIComponent(keyword)}`
+      : (typeId ? `t=${encodeURIComponent(typeId)}&` : "") + `pg=${page}`;
+    try {
+      const u = new URL(vodUrl(src, "detail", query));
+      return u.protocol === "https:" && !u.username && !u.password ? u.href : "";
+    } catch { return ""; }
+  }
+
+  function importVodPage(src, text, allowAdult = false) {
+    if (!webVodPageUrl(src) || (!allowAdult && Importer.isAdultSource(src))) throw new Error("请先选择可用的片源");
+    if (typeof text !== "string" || text.length > 4 * 1024 * 1024) throw new Error("片单太大，请只选一页");
+    let list;
+    try { list = vodRows(JSON.parse(text.replace(/^\uFEFF/, ""))); }
+    catch { throw new Error("请粘贴完整的 JSON 内容或选择下载的 JSON 文件"); }
+    if (!list?.length) throw new Error("没有读到片单，请换一个片源");
+    const rows = new Map();
+    const items = [];
+    for (const vod of list.slice(0, 100)) {
+      if (!vod?.vod_id || typeof vod.vod_name !== "string" || typeof vod.vod_play_url !== "string") continue;
+      const card = normalizeMacVodItem(vod, src);
+      if (!card || rows.has(card.id) || (!allowAdult && Importer.isAdultItem(card))) continue;
+      if (!parseVodPlayGroups(vod.vod_play_from, vod.vod_play_url).length) continue;
+      rows.set(card.id, vod);
+      items.push(card);
+    }
+    if (!items.length) throw new Error("这页没有可用的分集地址，请换一个片源");
+    manualPage = {src, api:src.api, rows, items};
+    return items;
+  }
+
+  function manualItems(sources, {allowAdult, keyword, section, typeId}) {
+    const p = manualPage;
+    if (!p || hasNativeHttp() || !sources.includes(p.src) || p.src.api !== p.api) return [];
+    const q = toSimp(keyword).toLowerCase();
+    return p.items.filter(card => (allowAdult || !Importer.isAdultItem(card))
+      && (!q || toSimp(card.name).toLowerCase().includes(q))
+      && (!section || section === "all" || card.section === section)
+      && (!typeId || String(p.rows.get(card.id).type_id) === typeId));
+  }
+
+  // 只统计本次读取的结果，不追加探测，不保存关键词或接口地址。
+  function failureCounts(failures) {
+    const counts = {};
+    for (const type of failures.values()) counts[type] = (counts[type] || 0) + 1;
+    return counts;
+  }
+
+  async function readVodRows(src, query, {timeoutMs, signal, failures, search = false}) {
+    const web = !hasNativeHttp();
+    const read = async action => vodRows(await fetchJson(vodUrl(src, action, query), {
+      timeoutMs: action === "list" ? Math.min(timeoutMs, 3500) : timeoutMs, signal, vod:true
+    }));
+    try {
+      let rows;
+      try {
+        rows = await read("detail");
+      } catch (e) {
+        // 只在服务端能响应却不支持详情格式时改读简表。断网、跨域和限流不重复请求。
+        if (!web || signal?.aborted || (e.status !== undefined && ![400,405,422].includes(e.status))) throw e;
+      }
+      if (!rows && !signal?.aborted && (web || search)) rows = await read("list");
+      if (!rows) throw new Error("片源没有返回影片列表");
+      failures.delete(src);
+      return rows;
+    } catch (e) {
+      const type = e.timedOut || signal?.aborted ? "timeout" : e.status === 0 ? "network"
+        : e.status ? `HTTP ${e.status}` : "format";
+      failures.set(src, type);
+      throw e;
+    }
+  }
+
+  /** 拉取单个苹果 CMS 源的原生分类列表。 */
   async function fetchVodSourceCategories(src, options) {
     if (!src || !src.api) return [];
     const opts = options || {};
@@ -599,11 +692,11 @@
     const timeoutMs = Math.max(6500, opts.timeoutMs || 7000);
     let data = null;
     try {
-      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs, signal: opts.signal });
+      data = await fetchJson(`${src.api}${sep}ac=list&pg=1`, { timeoutMs, signal: opts.signal, vod:true });
     } catch {}
     if (!data || !Array.isArray(data.class) || !data.class.length) {
       try {
-        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs, signal: opts.signal });
+        data = await fetchJson(`${src.api}${sep}ac=detail&pg=1`, { timeoutMs, signal: opts.signal, vod:true });
       } catch {}
     }
     const rawCats = (data && Array.isArray(data.class)) ? data.class : [];
@@ -702,13 +795,21 @@
     const budget = webAuto && page === 1 && pool.length > 5 ? new AbortController() : null;
     const stop = () => budget?.abort();
     const signal = budget?.signal || opts.signal;
-    const timer = budget && setTimeout(stop, reqTimeout * 2);
+    let timer = budget && setTimeout(stop, reqTimeout * 2);
+    const failures = new Map();
+    const firstResult = () => {
+      clearTimeout(timer);
+      timer = setTimeout(stop, 900);
+    };
     if (budget) opts.signal?.addEventListener("abort", stop, {once:true});
     try {
       let result = empty;
-      for (let i = 0; i < candidates.length && !signal?.aborted && !opts.signal?.aborted; i += 5) {
-        const batch = await fetchVodHomeBatch(candidates.slice(i,i+5), {
-          allowAdult, section, typeId, page, reqTimeout, signal, isSingleSource
+      const rolling = budget && section === "all";
+      const step = rolling ? candidates.length : 5;
+      for (let i = 0; i < candidates.length && !signal?.aborted && !opts.signal?.aborted; i += step) {
+        const batch = await fetchVodHomeBatch(candidates.slice(i,i+step), {
+          allowAdult, section, typeId, page, reqTimeout, signal, isSingleSource, failures,
+          firstResult: rolling ? firstResult : null
         });
         if (opts.signal?.aborted) return empty;
         if (batch.items.length) {
@@ -717,7 +818,11 @@
         }
         if (batch.sourceOkCount || !result.sourceOkCount) result = batch;
       }
-      return result;
+      if (!result.sourceOkCount && page === 1 && !opts.signal?.aborted) {
+        const items = manualItems(pool, {allowAdult, section:isSingleSource ? "all" : section, typeId});
+        if (items.length) return {...empty, items, manual:true};
+      }
+      return { ...result, failures: failureCounts(failures) };
     } finally {
       if (budget) {
         clearTimeout(timer);
@@ -726,19 +831,17 @@
     }
   }
 
-  async function fetchVodHomeBatch(picked, {allowAdult, section, typeId, page, reqTimeout, signal, isSingleSource}) {
+  async function fetchVodHomeBatch(picked, {allowAdult, section, typeId, page, reqTimeout, signal, isSingleSource, failures, firstResult}) {
     const collected = [];
     let sourceOkCount = 0;
     let resolvedTypeId = typeId;
     let resolvedTypeName = "";
 
     const pullSourceList = async (src, tid, pg) => {
-      const sep = src.api.includes("?") ? "&" : "?";
-      const tParam = tid ? `&t=${encodeURIComponent(tid)}` : "";
-      const data = await fetchJson(`${src.api}${sep}ac=detail${tParam}&pg=${pg}`, { timeoutMs: reqTimeout, signal });
-      if (!data || !Array.isArray(data.list)) return { ok: false, items: [] };
+      const tParam = tid ? `t=${encodeURIComponent(tid)}&` : "";
+      const list = await readVodRows(src, `${tParam}pg=${pg}`, {timeoutMs:reqTimeout, signal, failures});
       const items = [];
-      for (const rawVod of data.list) {
+      for (const rawVod of list) {
         const card = normalizeMacVodItem(rawVod, src);
         if (!card) continue;
         if (!allowAdult && Importer.isAdultItem(card)) continue;
@@ -789,24 +892,41 @@
         }
       } catch {}
     } else if (section === "all") {
-      await Promise.all(
-        picked.map(async (src) => {
-          try {
-            const res = await pullSourceList(src, "", page);
-            if (res.ok) sourceOkCount++;
-            if (res.items.length > 0) {
-              collected.push(...res.items);
-            } else if (page === 1) {
-              const cats = await fetchVodSourceCategories(src, { allowAdult, timeoutMs: reqTimeout, signal }).catch(() => []);
-              if (cats.length > 0) {
-                const retry = await pullSourceList(src, cats[0].id, 1).catch(() => ({ ok: false, items: [] }));
-                if (retry.ok && !res.ok) sourceOkCount++;
-                if (retry.items.length > 0) collected.push(...retry.items);
-              }
-            }
-          } catch {}
-        })
-      );
+      // 最多五个请求同时在途，哪个先结束就补哪个空位。展示和翻页仍使用同一组。
+      let winner = -1;
+      const groups = new Map();
+      async function latest(src, group) {
+        let res = await pullSourceList(src, "", page);
+        sourceOkCount++;
+        if (!res.items.length && page === 1 && !signal?.aborted) {
+          const cats = await fetchVodSourceCategories(src, {allowAdult, timeoutMs:reqTimeout, signal});
+          if (cats.length && !signal?.aborted) res = await pullSourceList(src, cats[0].id, 1);
+        }
+        if (!res.items.length) return;
+        if (winner < 0) firstResult?.();
+        if (winner < 0 || group < winner) winner = group;
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(...res.items);
+      }
+      const pending = new Set();
+      for (let i = 0; i < picked.length && !signal?.aborted; i++) {
+        if (i && i % 5 === 0 && pending.size) {
+          // 给同组快源短暂的返回机会，避免一条失败回复就触发下一组。
+          let grace;
+          await Promise.race([Promise.all(pending), new Promise(resolve => { grace = setTimeout(resolve, 200); })]);
+          clearTimeout(grace);
+        }
+        if (pending.size >= 5) await Promise.race(pending);
+        const group = Math.floor(i / 5) * 5;
+        if (signal?.aborted || (winner >= 0 && group > winner)) break;
+        const task = latest(picked[i], group).catch(() => {}).finally(() => pending.delete(task));
+        pending.add(task);
+      }
+      await Promise.all(pending);
+      if (winner >= 0) {
+        picked = picked.slice(winner, winner + 5);
+        collected.push(...groups.get(winner));
+      }
     } else {
       // 多源聚合按大类浏览：先读取各源原生分类映射出候选 type_id 列表，主分类为空时自动尝试同大类子分类
       const catPairs = await Promise.all(
@@ -894,6 +1014,7 @@
 
     const rawMatches = [];
     let readable = 0;
+    const failures = new Map();
     let cursor = 0;
     const qLower = toSimp(q).toLowerCase();
 
@@ -916,17 +1037,9 @@
         if (signal && signal.aborted) return;
         const src = activeSources[cursor++];
         try {
-          const sep = src.api.includes("?") ? "&" : "?";
-          // 优先 ac=detail 一次拿到封面图与备注，部分老站不支持 detail 搜索时自动降级 ac=list
-          let data = await fetchJson(`${src.api}${sep}ac=detail&wd=${encodeURIComponent(q)}`, { timeoutMs, signal });
+          const list = await readVodRows(src, `wd=${encodeURIComponent(q)}`, {timeoutMs, signal, failures, search:true});
           if (signal?.aborted) return;
-          if (!data || !Array.isArray(data.list)) {
-            data = await fetchJson(`${src.api}${sep}ac=list&wd=${encodeURIComponent(q)}`, { timeoutMs: 3500, signal });
-            if (signal?.aborted) return;
-          }
-          if (!Array.isArray(data?.list)) continue;
           readable++;
-          const list = data.list;
           let added = false;
           for (const rawVod of list) {
             const card = normalizeMacVodItem(rawVod, src);
@@ -948,7 +1061,14 @@
     }
     await Promise.all(workers);
 
-    if (!readable && !signal?.aborted) opts.onUnavailable?.(activeSources.length);
+    if (!readable && !signal?.aborted) {
+      const local = manualItems(activeSources, {allowAdult, keyword:q});
+      if (local.length) {
+        opts.onManual?.();
+        return local;
+      }
+      opts.onUnavailable?.(activeSources.length, failureCounts(failures));
+    }
     const finalCards = rankCards(mergeVodCards(rawMatches));
     if (finalCards.length > 0 && !(signal && signal.aborted)) {
       await NovaCache.set(cacheKey, finalCards, 15 * 60 * 1000, "vod");
@@ -971,9 +1091,10 @@
     if (!primarySrc) throw new Error("未找到对应的影视源，请在导源中心检查片源");
 
     const fetchSingleRoute = async (sObj, vId) => {
-      const sep = sObj.api.includes("?") ? "&" : "?";
-      const data = await fetchJson(`${sObj.api}${sep}ac=detail&ids=${encodeURIComponent(vId)}`, { timeoutMs: 6500 });
-      const vod = data && Array.isArray(data.list) ? data.list[0] : null;
+      const saved = !hasNativeHttp() && manualPage?.src === sObj && sObj.api === manualPage.api
+        && sObj.enabled !== false && manualPage.rows.get(String(vId));
+      const vod = saved || vodRows(await fetchJson(vodUrl(sObj,"detail",`ids=${encodeURIComponent(vId)}`),
+        {timeoutMs:6500, vod:true}))?.[0];
       if (!vod || (vod.vod_id && String(vod.vod_id) !== String(vId))) return null;
       const groups = parseVodPlayGroups(vod.vod_play_from, vod.vod_play_url);
       return { vod, groups, src: sObj };
@@ -2192,9 +2313,8 @@
         if (!src || !src.api) return;
         const vodKey = `${item.srcId}:${item.id}`;
         try {
-          const sep = src.api.includes("?") ? "&" : "?";
-          const data = await fetchJson(`${src.api}${sep}ac=detail&ids=${encodeURIComponent(item.id)}`, {
-            timeoutMs: opts.timeoutMs || 5500, signal: opts.signal,
+          const data = await fetchJson(vodUrl(src, "detail", `ids=${encodeURIComponent(item.id)}`), {
+            timeoutMs: opts.timeoutMs || 5500, signal: opts.signal, vod:true,
           });
           const raw = data && Array.isArray(data.list) && data.list[0] ? data.list[0] : null;
           if (!raw) return;
@@ -2241,6 +2361,7 @@
     normalizeMacVodItem,
     mergeVodCards,
     parseVodPlayGroups,
+    webVodPageUrl, importVodPage,
     selectActiveVodSources,
     matchChartMovie, routeHealth, nextRouteStats,
     fetchVodSourceCategories,
