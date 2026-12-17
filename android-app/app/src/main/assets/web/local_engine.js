@@ -170,11 +170,12 @@
     }
 
     // 浏览器标准 fetch 回退
-    const fetchOnce = async (targetUrl, customHdrs) => {
+    const fetchOnce = async (targetUrl, customHdrs, customTimeoutMs) => {
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
       const abort = () => ctrl?.abort();
       signal?.addEventListener("abort", abort, { once: true });
-      const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      const effTimeout = Math.max(1500, Math.min(30000, customTimeoutMs || timeoutMs));
+      const t = ctrl ? setTimeout(() => ctrl.abort(), effTimeout) : null;
       try {
         const safeHeaders = {};
         for (const [k, v] of Object.entries(customHdrs || {})) {
@@ -199,9 +200,10 @@
 
     if (canUseSelfProxy(url, method, headers, opts)) {
       const retryableProxy = (st) => st === 502 || st === 503 || st === 530;
+      const proxyTimeoutMs = Math.max(timeoutMs, 16000);
       const tryProxy = async (base) => {
         const proxyUrl = `${base}/proxy?url=${encodeURIComponent(url)}`;
-        return await fetchOnce(proxyUrl, {});
+        return await fetchOnce(proxyUrl, {}, proxyTimeoutMs);
       };
       let proxyBase = await resolveSelfProxyBase(false);
       if (proxyBase) {
@@ -767,7 +769,8 @@
     const page = Math.max(1, opts.page || 1);
     const forceRefresh = !!opts.forceRefresh;
     const preferredSrcId = opts.sourceId || "";
-    const reqTimeout = Math.max(6500, opts.timeoutMs || 6500);
+    const isWebProxy = !hasNativeHttp() && !!(root?.__NH_SELF_PROXY__ || getSelfProxyBaseSync());
+    const reqTimeout = Math.max(isWebProxy ? 15000 : 6500, opts.timeoutMs || 6500);
 
     let activeSources = selectActiveVodSources(opts.sources || [], allowAdult);
     const isSingleSource = !!(preferredSrcId && preferredSrcId !== "all");
@@ -777,7 +780,7 @@
     }
     if (!activeSources.length) return { items: [], hasMore: false, usedSources: [], sourceOkCount: 0 };
 
-    const pickCount = isSingleSource ? 1 : Math.min(5, activeSources.length);
+    const pickCount = isSingleSource ? 1 : Math.min(isWebProxy ? 2 : 5, activeSources.length);
     const picked = activeSources.slice(0, pickCount);
     const cacheKey = `vod_home_v2:${allowAdult ? 1 : 0}:${preferredSrcId || "auto"}:${typeId || section}:p${page}:${picked.map((s) => s.id).join(",")}`;
 
@@ -937,12 +940,18 @@
     if (!q) return [];
     const opts = options || {};
     const allowAdult = !!opts.allowAdult;
-    const concurrency = Math.max(2, Math.min(14, opts.concurrency || 8));
-    const timeoutMs = Math.max(2000, Math.min(12000, opts.timeoutMs || 5000));
+    const isWebProxy = !hasNativeHttp() && !!(root?.__NH_SELF_PROXY__ || getSelfProxyBaseSync());
+    const concurrency = isWebProxy
+      ? Math.max(2, Math.min(3, opts.concurrency || 3))
+      : Math.max(2, Math.min(14, opts.concurrency || 8));
+    const timeoutMs = isWebProxy
+      ? Math.max(12000, Math.min(20000, opts.timeoutMs || 12000))
+      : Math.max(2000, Math.min(12000, opts.timeoutMs || 5000));
     const onPartial = typeof opts.onPartial === "function" ? opts.onPartial : null;
     const signal = opts.signal || null;
 
-    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, opts.maxSources || 40);
+    const maxSrc = isWebProxy ? Math.min(opts.maxSources || 12, 12) : (opts.maxSources || 40);
+    const activeSources = selectActiveVodSources(opts.sources || [], allowAdult).slice(0, maxSrc);
     if (!activeSources.length) return [];
 
     const cacheKey = `vod_search:${allowAdult ? 1 : 0}:${q.toLowerCase()}:${activeSources.map(s => s.id + "@" + s.api).join("|")}`;

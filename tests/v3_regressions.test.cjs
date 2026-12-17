@@ -1093,3 +1093,56 @@ test("网页版按需走自有平板代理，私有请求与 APK 不走代理，
   assert.doesNotMatch(htmlApp, /\/proxy\?url=/);
   assert.match(htmlApp, /img9\.doubanio\.com/);
 });
+
+test("竖屏视频放大保持竖屏，横屏视频放大保持横屏", async () => {
+  const {ctx,element}=musicFixture();
+  const classes = new Set();
+  const layer = element("#playerLayer");
+  layer.classList = {
+    add: (...a) => a.forEach(x => classes.add(x)),
+    remove: (...a) => a.forEach(x => classes.delete(x)),
+    toggle: (x, force) => {
+      const on = force === undefined ? !classes.has(x) : !!force;
+      if (on) classes.add(x); else classes.delete(x);
+      return on;
+    },
+    contains: x => classes.has(x),
+  };
+  let locked = "";
+  layer.requestFullscreen = async () => {};
+  ctx.screen = { orientation: { lock: async dir => { locked = dir; }, unlock: () => {} } };
+  ctx.innerHeight = 844;
+  ctx.innerWidth = 390;
+
+  // 1. 竖屏视频在浏览器全屏：锁 portrait，不加 fs-rotate
+  const v = element("#video");
+  v.videoWidth = 720;
+  v.videoHeight = 1280;
+  await ctx.setPlayerFullscreen(true);
+  assert.equal(locked, "portrait");
+  assert.equal(classes.has("is-fs"), true);
+  assert.equal(classes.has("fs-portrait"), true);
+  assert.equal(classes.has("fs-rotate"), false);
+  ctx.updateFsRotate();
+  assert.equal(classes.has("fs-rotate"), false);
+  await ctx.setPlayerFullscreen(false);
+
+  // 2. 横屏视频在浏览器全屏：锁 landscape
+  locked = "";
+  v.videoWidth = 1920;
+  v.videoHeight = 1080;
+  await ctx.setPlayerFullscreen(true);
+  assert.equal(locked, "landscape");
+  assert.equal(classes.has("fs-portrait"), false);
+  await ctx.setPlayerFullscreen(false);
+
+  // 3. 旧版 APK（仅含 setFullscreen，无 setFullscreenPortrait）播放竖屏视频不触发强制横屏
+  let nativeLandCalls = 0;
+  ctx.NovaNative = { setFullscreen: enter => { if (enter) nativeLandCalls++; } };
+  v.videoWidth = 720;
+  v.videoHeight = 1280;
+  await ctx.setPlayerFullscreen(true);
+  assert.equal(nativeLandCalls, 0);
+  assert.equal(classes.has("is-fs"), true);
+  assert.equal(classes.has("fs-portrait"), true);
+});

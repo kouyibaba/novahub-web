@@ -432,6 +432,17 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setFullscreenPortrait(final boolean enter) {
+            runOnUiThread(() -> {
+                jsFullscreen = enter;
+                applyImmersive(enter);
+                setRequestedOrientation(enter
+                        ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            });
+        }
+
+        @JavascriptInterface
         public void updateMediaNotification(final String title, final String artist, final boolean playing, final String mediaType) {
             MediaNotifyService.pushUpdate(MainActivity.this, title, artist, playing, mediaType);
         }

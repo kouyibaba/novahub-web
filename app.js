@@ -5197,11 +5197,16 @@ function toggleFsControls() {
   }
 }
 
+function isPortraitVideo() {
+  const v = $("#video");
+  return !!(v && v.videoHeight > 0 && v.videoWidth > 0 && v.videoHeight > v.videoWidth);
+}
+
 function updateFsRotate() {
   const layer = $("#playerLayer");
   if (!layer) return;
   const nativeFs = !!(window.NovaNative && typeof window.NovaNative.setFullscreen === "function");
-  if (!layer.classList.contains("is-fs") || nativeFs) {
+  if (!layer.classList.contains("is-fs") || nativeFs || layer.classList.contains("fs-portrait") || isPortraitVideo()) {
     layer.classList.remove("fs-rotate");
     return;
   }
@@ -5274,10 +5279,19 @@ async function setPlayerFullscreen(enter) {
   if (!layer) return;
   syncFsButtons(!!enter);
   if (enter) {
+    const portrait = isPortraitVideo();
     layer.classList.add("is-fs");
+    layer.classList.toggle("fs-portrait", portrait);
+    if (portrait) layer.classList.remove("fs-rotate");
     syncFitButton();
     showFsControls(true);
     if (window.NovaNative && typeof window.NovaNative.setFullscreen === "function") {
+      if (portrait) {
+        if (typeof window.NovaNative.setFullscreenPortrait === "function") {
+          try { window.NovaNative.setFullscreenPortrait(true); } catch {}
+        }
+        return;
+      }
       try { window.NovaNative.setFullscreen(true); } catch {}
       return;
     }
@@ -5288,19 +5302,26 @@ async function setPlayerFullscreen(enter) {
       } catch {
         try { await reqFs.call(layer); } catch {}
       }
-      await screen.orientation?.lock?.("landscape").catch(() => {});
-      setTimeout(updateFsRotate, 220);
+      if (portrait) {
+        await screen.orientation?.lock?.("portrait").catch(() => {});
+      } else {
+        await screen.orientation?.lock?.("landscape").catch(() => {});
+        setTimeout(updateFsRotate, 220);
+      }
       return;
     }
     if (v && v.webkitEnterFullscreen) {
       try { v.webkitEnterFullscreen(); return; } catch {}
     }
-    setTimeout(updateFsRotate, 120);
+    if (!portrait) setTimeout(updateFsRotate, 120);
   } else {
-    layer.classList.remove("is-fs", "fs-ui-hide", "fs-rotate", "fs-cover");
+    layer.classList.remove("is-fs", "fs-portrait", "fs-ui-hide", "fs-rotate", "fs-cover");
     if (typeof openFsEpDrawer === "function") openFsEpDrawer(false);
     if (_fsUiTimer) { clearTimeout(_fsUiTimer); _fsUiTimer = null; }
     syncFitButton();
+    if (window.NovaNative && typeof window.NovaNative.setFullscreenPortrait === "function") {
+      try { window.NovaNative.setFullscreenPortrait(false); } catch {}
+    }
     if (window.NovaNative && typeof window.NovaNative.setFullscreen === "function") {
       try { window.NovaNative.setFullscreen(false); } catch {}
     }
@@ -5319,7 +5340,7 @@ window.addEventListener("orientationchange", () => setTimeout(updateFsRotate, 12
     syncOverlayHost($("#toast"));
     const nativeFs = !!(window.NovaNative && typeof window.NovaNative.setFullscreen === "function");
     if (!nativeFs && !document.fullscreenElement && !document.webkitFullscreenElement) {
-      $("#playerLayer")?.classList.remove("is-fs", "fs-ui-hide", "fs-rotate", "fs-cover");
+      $("#playerLayer")?.classList.remove("is-fs", "fs-portrait", "fs-ui-hide", "fs-rotate", "fs-cover");
       if (_fsUiTimer) { clearTimeout(_fsUiTimer); _fsUiTimer = null; }
       syncFitButton();
       syncFsButtons(false);
