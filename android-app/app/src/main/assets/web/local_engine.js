@@ -60,10 +60,46 @@
     return String(url).replace(/^http:\/\//i, "https://");
   }
 
+  // 从随包清单取白名单，不从个人订阅、测速结果或备份中扩展。
+  let relayVodApis = null;
+  function configureWebRelay(builtins, enabled) {
+    relayVodApis = enabled && !root.NovaNative
+      ? new Set(builtins.map(s => webResourceUrl(s.api))) : null;
+  }
+
+  function publicRelayTarget(url, opts, headers) {
+    if (!relayVodApis || root.NovaNative || opts.privateRequest || opts.body != null) return false;
+    if (Object.keys(headers).some(k => !/^(user-agent|referer)$/i.test(k))) return false;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "https:" || u.username || u.password || u.hash) return false;
+      const base = u.origin + u.pathname;
+      const keys = [...u.searchParams.keys()];
+      if (new Set(keys).size !== keys.length) return false;
+      if (opts.vod && relayVodApis.has(base)) {
+        return ["list","detail"].includes(u.searchParams.get("ac"))
+          && keys.every(k => ["ac","pg","t","wd","ids"].includes(k));
+      }
+      if (opts.douban && u.origin === "https://movie.douban.com") {
+        if (u.pathname === "/j/search_subjects")
+          return keys.every(k => ["type","tag","sort","page_limit","page_start"].includes(k));
+        if (u.pathname === "/j/chart/top_list")
+          return keys.every(k => ["type","interval_id","action","start","limit"].includes(k));
+      }
+    } catch {}
+    return false;
+  }
+
+  function validRelayResponse(body, opts) {
+    const data = Importer.parseLooseJson(body);
+    if (opts.vod) return !!vodRows(data) || Array.isArray(data?.class);
+    return Array.isArray(data) || Array.isArray(data?.subjects);
+  }
+
   /**
    * 统一网络请求：
    * - APK 内走 Android 原生 HttpURLConnection（无视 CORS，支持自定义 UA / Referer / WebDAV Basic Auth）
-   * - 浏览器内走标准 fetch（不向第三方转交订阅地址）
+   * - 浏览器先直连，内置片源和豆瓣公开榜单连接失败时才可中转一次
    */
   async function httpRequest(url, options) {
     const opts = options || {};
@@ -98,7 +134,8 @@
     }
 
     // 浏览器标准 fetch 回退
-    const fetchOnce = async (targetUrl, customHdrs) => {
+    const fetchOnce = async (targetUrl, customHdrs, relay = false) => {
+      if (signal?.aborted) return stopped("已取消");
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
       const abort = () => ctrl?.abort();
       signal?.addEventListener("abort", abort, { once: true });
@@ -114,28 +151,36 @@
           method,
           headers: safeHeaders,
           // 公开影视接口不需要当前站点的来源页或 Cookie。保留浏览器正常的跨域检查。
-          ...(opts.vod && !opts.privateRequest && method === "GET"
+          ...(relay || (opts.vod && !opts.privateRequest && method === "GET")
             ? {referrerPolicy:"no-referrer", credentials:"omit"} : {}),
-          redirect: opts.privateRequest ? "error" : "follow",
+          ...(relay ? {cache:"no-store"} : {}),
+          redirect: relay || opts.privateRequest ? "error" : "follow",
           body: (method === "POST" || method === "PUT") && body ? body : undefined,
           signal: ctrl ? ctrl.signal : undefined,
         });
         const txt = await resp.text();
         return { ok: resp.ok, status: resp.status, body: txt, finalUrl: resp.url || targetUrl };
+      } catch (err) {
+        return { ...stopped(String(err?.message || err)), timedOut: !signal?.aborted && err?.name === "AbortError" };
       } finally {
         if (t) clearTimeout(t);
         signal?.removeEventListener("abort", abort);
       }
     };
 
-    try {
-      const publicGet = method === "GET" && !opts.privateRequest &&
-        !Object.keys(headers).some(k => /^(authorization|cookie)$/i.test(k));
-      return await fetchOnce(publicGet ? webResourceUrl(url) : url, headers);
-    } catch (err) {
-      return { ok: false, status: 0, body: "", timedOut: !signal?.aborted && err?.name === "AbortError",
-        error: String(err && err.message || err) };
-    }
+    const publicGet = method === "GET" && !opts.privateRequest &&
+      !Object.keys(headers).some(k => /^(authorization|cookie)$/i.test(k));
+    const target = publicGet ? webResourceUrl(url) : url;
+    const direct = await fetchOnce(target, headers);
+    if (signal?.aborted) return stopped("已取消");
+    const retryable = direct.status === 0 || direct.status === 408 || direct.status >= 500;
+    if (direct.ok || !publicGet || !retryable || !publicRelayTarget(target, opts, headers)) return direct;
+
+    const retry = await fetchOnce("https://api.allorigins.win/raw?url=" + encodeURIComponent(target), {}, true);
+    if (signal?.aborted) return stopped("已取消");
+    // 中转服务的错误码与上游不同，不能用它的 404 清理用户的片源。
+    if (!retry.ok || !validRelayResponse(retry.body, opts)) return {...direct, relayFailed:true};
+    return retry;
   }
 
   async function fetchText(url, opts) {
@@ -144,6 +189,7 @@
       const error = new Error(r?.error || `HTTP ${r?.status || 0}`);
       error.status = r?.status || 0;
       error.timedOut = !!r?.timedOut;
+      error.relayFailed = !!r?.relayFailed;
       throw error;
     }
     return r.body || "";
@@ -669,7 +715,7 @@
       failures.delete(src);
       return rows;
     } catch (e) {
-      const type = e.timedOut || signal?.aborted ? "timeout" : e.status === 0 ? "network"
+      const type = e.relayFailed ? "relay" : e.timedOut || signal?.aborted ? "timeout" : e.status === 0 ? "network"
         : e.status ? `HTTP ${e.status}` : "format";
       failures.set(src, type);
       throw e;
@@ -2102,6 +2148,7 @@
     if (localOnly) return saved();
     try {
       const rows = await fetchJson(`https://movie.douban.com/j/chart/top_list?type=${code}&interval_id=100:90&action=&start=0&limit=100`, {
+        douban:true,
         headers: {"User-Agent": UA_DESKTOP, "Referer": "https://movie.douban.com/"},
         timeoutMs: 7000, signal
       });
@@ -2140,6 +2187,7 @@
 
     const url = `https://movie.douban.com/j/search_subjects?type=${encodeURIComponent(tab.type)}&tag=${encodeURIComponent(tab.tag)}&sort=recommend&page_limit=${limit}&page_start=0`;
     const data = await fetchJson(url, {
+      douban:true,
       headers: {
         "User-Agent": UA_DESKTOP,
         "Referer": "https://movie.douban.com/",
@@ -2349,6 +2397,7 @@
     fetchMovieTop10,
     doubanPoster,
     hasNativeHttp,
+    configureWebRelay,
     webResourceUrl,
     httpRequest,
     fetchText,

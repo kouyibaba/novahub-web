@@ -181,6 +181,9 @@ const HOME_SOURCE_KEY = "nh_home_source";
 const VOD_CONCURRENCY_KEY = "nh_vod_concurrency";
 const VOD_TIMEOUT_KEY = "nh_vod_timeout";
 const SEARCH_VIEW_KEY = "nh_search_view";
+const WEB_RELAY_KEY = "nh_web_relay";
+const webRelayEnabled = () => !window.NovaNative && get(WEB_RELAY_KEY, true) === true;
+if (!window.NovaNative) NovaLocal.configureWebRelay(BUILTIN_VOD_SOURCES, webRelayEnabled());
 
 let sources = get(K.SOURCE, []);
 (function initVodSources() {
@@ -4089,7 +4092,7 @@ async function openManualVod(list, query) {
 }
 
 function webSourceError(failures = {}) {
-  const labels = {network:"连接失败", timeout:"超时", format:"格式不符"};
+  const labels = {network:"连接失败", timeout:"超时", format:"格式不符", relay:"直连和中转均失败"};
   const counts = Object.entries(failures).map(([kind,n]) => `${labels[kind] || kind + " ×"} ${n}`);
   const hint = failures.network ? "。连接失败可能是网络异常或片源限制跨域读取" : "";
   return "网页暂时读不到片源。" + (counts.length ? counts.join("，") + hint + "。" : "") + "可切换片源后重试。";
@@ -6750,7 +6753,7 @@ function renderMe() {
     <div class="importer-hero">
       <div class="importer-hero-head">
         <div class="importer-hero-title">${ico("bolt")} 导入资源</div>
-        <span class="badge">纯本地 v3.2.1</span>
+        <span class="badge">${window.NovaNative ? "纯本地" : "网页"} v3.2.1</span>
       </div>
       <div class="importer-hero-desc">
         粘贴订阅链接或选择文件，可导入影视源、直播频道、音源和歌单。
@@ -6789,6 +6792,14 @@ function renderMe() {
         </div>
         <span class="r-arrow">${ico("chevronRight")}</span>
       </div>
+      ${!window.NovaNative ? `<div class="row" id="toggleWebRelay" role="switch" tabindex="0" aria-checked="${webRelayEnabled()}">
+        <span class="r-ico">${ico("cloud")}</span>
+        <div class="r-main">
+          <div class="r-title">直连失败后使用公共中转</div>
+          <div class="r-sub">仅用于内置片源和豆瓣榜单。中转时 AllOrigins 可看到请求地址和提交的影视搜索词。</div>
+        </div>
+        <span class="nh-toggle ${webRelayEnabled() ? "on" : ""}" aria-hidden="true"></span>
+      </div>` : ""}
       <div class="row" id="toggleAdultRow" role="switch" aria-checked="${isAdultAllowed() ? "true" : "false"}">
         <span class="r-ico">${ico("film")}</span>
         <div class="r-main">
@@ -6908,6 +6919,22 @@ function renderMe() {
   });
 
   $("#rowManageVodSrc")?.addEventListener("click", openVodSourceManagerModal);
+  const relaySwitch = $("#toggleWebRelay");
+  if (!window.NovaNative && relaySwitch) {
+    relaySwitch.addEventListener("click", () => {
+      const enabled = !webRelayEnabled();
+      set(WEB_RELAY_KEY, enabled);
+      NovaLocal.configureWebRelay(BUILTIN_VOD_SOURCES, enabled);
+      relaySwitch.setAttribute("aria-checked", String(enabled));
+      relaySwitch.querySelector(".nh-toggle").classList.toggle("on", enabled);
+      toast(enabled ? "直连失败时将尝试公共中转" : "已关闭公共中转，仅使用直连");
+    });
+    relaySwitch.addEventListener("keydown", e => {
+      if (e.key !== " " && e.key !== "Enter") return;
+      e.preventDefault();
+      relaySwitch.click();
+    });
+  }
   $("#rowVodPerf")?.addEventListener("click", async () => {
     const ok = await modal("多源并发与超时设置", `
       <div class="form" style="margin:0;border:none;padding:0;text-align:left">

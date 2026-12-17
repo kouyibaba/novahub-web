@@ -740,6 +740,160 @@ function webSources(count) {
 }
 const webJson = data => ({ok:true, status:200, text:async()=>JSON.stringify(data)});
 
+const relayPrefix = 'https://api.allorigins.win/raw?url=';
+const demoVod = {vod_id:17, vod_name:'示例', type_name:'电影', vod_play_url:'正片$https://media.invalid/demo.mp4'};
+
+test("公共中转只在内置源直连失败后调用一次，覆盖首页、搜索、详情和分类",async()=>{
+  const {ctx}=musicFixture();
+  const api=ctx.NovaLocal, sources=ctx.getVodSources().slice(0,1), calls=[];
+  ctx.fetch=async(url,init)=>{
+    calls.push({url,init});
+    if(!url.startsWith(relayPrefix)) throw TypeError('Failed to fetch');
+    return webJson({list:[demoVod],class:[{type_id:1,type_name:'电影'}]});
+  };
+  assert.equal((await api.fetchVodHomeFeed({sources})).items[0]?.name,'示例');
+  assert.equal((await api.searchVodMulti('示例 + A&B',{sources}))[0]?.id,'17');
+  const detail=await api.fetchVodDetail(sources[0].id,'17',sources);
+  assert.equal(detail.groups[0].episodes[0].url,'https://media.invalid/demo.mp4');
+  assert.equal((await api.fetchVodSourceCategories(sources[0]))[0].name,'电影');
+  assert.equal(calls.length,8);
+  for(let i=0;i<calls.length;i+=2){
+    const direct=calls[i], relay=calls[i+1];
+    assert.ok(direct.url.startsWith(sources[0].api));
+    assert.equal(relay.url,relayPrefix+encodeURIComponent(direct.url));
+    assert.equal(relay.init.credentials,'omit');
+    assert.equal(relay.init.referrerPolicy,'no-referrer');
+    assert.deepEqual(Object.keys(relay.init.headers),[]);
+    assert.equal(relay.init.redirect,'error');
+    assert.equal(relay.init.body,undefined);
+  }
+  assert.equal(new URL(calls[2].url).searchParams.get('wd'),'示例 + A&B');
+});
+
+test("公共中转不抢跑，成功、空片单、拒绝访问、限流及取消均不触发",async()=>{
+  const {ctx}=musicFixture();
+  const url=ctx.getVodSources()[0].api+'?ac=detail&pg=1';
+  let calls=0;
+  for(const status of [200,401,403,404,410,429]){
+    ctx.fetch=async()=>{calls++;return {ok:status===200,status,text:async()=>'{"list":[]}'};};
+    const got=await ctx.NovaLocal.httpRequest(url,{vod:true});
+    assert.equal(got.status,status);
+  }
+  assert.equal(calls,6);
+  const ac=new AbortController();
+  let release;
+  ctx.fetch=async()=>{calls++;return new Promise((_,reject)=>{release=reject;});};
+  const task=ctx.NovaLocal.httpRequest(url,{vod:true,signal:ac.signal});
+  await new Promise(setImmediate);
+  assert.equal(calls,7);
+  ac.abort();
+  release(new TypeError('aborted'));
+  assert.equal((await task).ok,false);
+  assert.equal(calls,7);
+});
+
+test("公共中转支持超时后恢复和用户取消，代理端失败不会误判片源已下线",async()=>{
+  const {ctx,timers}=musicFixture();
+  const url=ctx.getVodSources()[0].api+'?ac=detail&pg=1';
+  const seen=[];
+  ctx.fetch=(target,init)=>{
+    seen.push(target);
+    if(target.startsWith(relayPrefix)) return Promise.resolve(webJson({list:[demoVod]}));
+    return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(Object.assign(Error(),{name:'AbortError'}))));
+  };
+  const result=ctx.NovaLocal.httpRequest(url,{vod:true,timeoutMs:4500});
+  [...timers.values()].find(t=>t.ms===4500).fn();
+  assert.equal((await result).ok,true);
+  assert.equal(seen.length,2);
+  const ac=new AbortController();
+  let relaySignal;
+  ctx.fetch=async(target,init)=>{
+    if(!target.startsWith(relayPrefix))throw TypeError('offline');
+    relaySignal=init.signal;
+    return new Promise((_,reject)=>relaySignal.addEventListener('abort',()=>reject(Error('cancelled'))));
+  };
+  const cancelled=ctx.NovaLocal.httpRequest(url,{vod:true,signal:ac.signal});
+  await new Promise(setImmediate);
+  ac.abort();
+  assert.ok(relaySignal?.aborted);
+  assert.equal((await cancelled).ok,false);
+  for(const response of [{ok:false,status:404,text:async()=>''},{ok:true,status:200,text:async()=>'<html>Unavailable</html>'}]){
+    let attempts=0;
+    ctx.fetch=async target=>{
+      attempts++;
+      if(!target.startsWith(relayPrefix))throw TypeError('offline');
+      return response;
+    };
+    const failed=await ctx.NovaLocal.httpRequest(url,{vod:true});
+    assert.equal(failed.status,0);
+    assert.equal(failed.ok,false);
+    assert.equal(failed.relayFailed,true);
+    assert.equal(attempts,2);
+  }
+});
+
+test("公共中转保留豆瓣热门和分类榜，失败才重试且不转交请求头",async()=>{
+  const {ctx}=musicFixture(), seen=[];
+  ctx.fetch=async(target,init)=>{
+    seen.push({target,init});
+    if(!target.startsWith(relayPrefix))return {ok:false,status:503,text:async()=>''};
+    const dest=new URL(new URL(target).searchParams.get('url'));
+    if(dest.pathname==='/j/search_subjects')return webJson({subjects:[{id:'1',title:'热门示例',rate:'9'}]});
+    return webJson(Array.from({length:10},(_,i)=>({title:'分类示例'+i,score:'8',id:i+1})));
+  };
+  const hot=await ctx.NovaLocal.fetchDoubanHotList('movie_hot',{forceRefresh:true});
+  assert.equal(hot[0]?.name,'热门示例');
+  const top=await ctx.NovaLocal.fetchMovieTop10(11,{forceRefresh:true});
+  assert.equal(top.from,'online');
+  assert.equal(seen.length,4);
+  for(const i of [1,3]){
+    assert.equal(seen[i].target,relayPrefix+encodeURIComponent(seen[i-1].target));
+    assert.deepEqual(Object.keys(seen[i].init.headers),[]);
+  }
+});
+
+test("公共中转不接收私人订阅、凭据、签名、未知站点、内网、WebDAV、非 GET 和 App 请求",async()=>{
+  const {ctx}=musicFixture();
+  const url=ctx.getVodSources()[0].api+'?ac=detail&pg=1';
+  const calls=[];
+  ctx.fetch=async target=>{calls.push(target);throw TypeError('Failed to fetch');};
+  const cases=[
+    [url,{privateRequest:true}], [url,{method:'PUT',body:'data'}], [url,{method:'POST'}],
+    [url,{headers:{authorization:'Basic fixture'}}],[url,{headers:{'X-Api-Key':'test'}}],[url,{headers:{Cookie:'x=1'}}],
+    [url+'&token=private',{}],[url+'&key=private',{}],[url+'#hidden',{}],[url.replace('https://','https://user:secret@'),{}],
+    ['https://private.invalid/api.php/provide/vod/?ac=detail&pg=1',{}],
+    ['https://192.168.0.2/api.php/provide/vod/?ac=list&pg=1',{}],
+    ['https://movie.douban.com/j/search_subjects?token=test',{douban:true}],
+    ['https://subscriptions.invalid/list?key=private',{}]
+  ];
+  for(const [target,opts] of cases)await ctx.NovaLocal.httpRequest(target,{vod:true,...opts});
+  await ctx.NovaLocal.httpRequest(url,{});
+  assert.equal(calls.length,cases.length+1);
+  ctx.NovaNative={getAppVersion:()=>3};
+  await ctx.NovaLocal.httpRequest(url,{vod:true});
+  assert.equal(calls.length,cases.length+2);
+  let native=0;
+  ctx.NovaNative.httpRequest=id=>{native++;ctx.__nhNativeHttpDone(id,{ok:false,status:0,error:'offline'});};
+  await ctx.NovaLocal.httpRequest(url,{vod:true});
+  assert.equal(native,1);
+  assert.equal(calls.filter(x=>x.startsWith(relayPrefix)).length,0);
+});
+
+test("公共中转网页默认开启且可在设置关闭，App 不显示此开关",async()=>{
+  const {ctx,element,emit,read}=musicFixture();
+  ctx.renderMe();
+  assert.match(element('#view').innerHTML,/AllOrigins/);
+  await emit('#toggleWebRelay','click');
+  assert.equal(read('nh_web_relay'),false);
+  const seen=[];
+  ctx.fetch=async url=>{seen.push(url);throw TypeError('offline');};
+  await ctx.NovaLocal.searchVodMulti('示例',{sources:ctx.getVodSources().slice(0,1)});
+  assert.equal(seen.length,1);
+  ctx.NovaNative={httpRequest:noop};
+  ctx.renderMe();
+  assert.doesNotMatch(element('#view').innerHTML,/toggleWebRelay|AllOrigins/);
+});
+
 test("安卓直连不带来源页，详情列表拒绝后同站读取简表，搜索词与源参数不丢", async () => {
   const {ctx}=musicFixture();
   const sources=webSources(1);
@@ -1203,15 +1357,19 @@ test("手机网页 HLS 分片按 HTTPS 加载，App 不改原始请求对象",()
 test("手机网页热门电影读不到时标注离线榜单，电视剧不冒用电影榜",async()=>{
   const {ctx,element,run}=fixture({nh_douban_collapsed:true,vod_home_layout:[{id:"Feed",hidden:true}]});
   const toggle=element("#toggleDoubanBtn");
-  let calls=0;
-  ctx.fetch=async()=>{calls++;throw TypeError('Failed to fetch');};
+  const calls=[];
+  ctx.fetch=async url=>{calls.push(url);throw TypeError('Failed to fetch');};
   await toggle.onclick();
   assert.match(element("#doubanStatus").textContent,/保存.*电影榜/);
   assert.equal(element("#doubanGrid").innerHTML.match(/class="db-card"/g)?.length,10);
-  assert.equal(calls,1);
+  assert.equal(calls.length,2);
+  assert.equal(new URL(calls[0]).host,'movie.douban.com');
+  assert.equal(calls[1],relayPrefix+encodeURIComponent(calls[0]));
   toggle.onclick();
   run('_homeState.doubanTab="tv_cn"');
   await toggle.onclick();
+  assert.equal(calls.length,4);
+  assert.equal(calls[3],relayPrefix+encodeURIComponent(calls[2]));
   assert.doesNotMatch(element("#doubanGrid").innerHTML,/class="db-card"/);
   assert.ok(element("#doubanStatus").hidden);
 });
