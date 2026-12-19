@@ -2038,6 +2038,13 @@ body.in-mplayer > .mode-pills {
   padding: 14px 0 6px;
 }
 .home-more-wrap.hidden { display: none; }
+.home-pager {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 4px 0 10px;
+}
+.home-pager.hidden { display: none; }
+.home-pager-info { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.home-pager-btn { padding: 4px 12px; font-size: 12px; min-height: 32px; }
 .nh-toggle {
   position: relative;
   width: 42px;

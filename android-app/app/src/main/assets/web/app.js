@@ -3126,9 +3126,18 @@ function renderHome() {
       <div class="vod-dd" id="homeSourceBar"></div>
       <div class="vod-dd" id="homeCatBar"></div>
     </div>
+    <div class="home-pager" id="homePagerTop">
+      <button class="btn ghost home-pager-btn" id="homePrevTop" type="button" disabled>上一页</button>
+      <span class="home-pager-info" id="homePageInfoTop">第 1 页</span>
+      <button class="btn ghost home-pager-btn" id="homeNextTop" type="button">下一页</button>
+    </div>
     <div id="manualHomeStatus" class="hint" hidden></div>
     <div class="grid" id="homeGrid">${renderSkeletonHtml("grid", 12, true)}</div>
-    <div class="home-more-wrap hidden" id="homeMoreWrap"><button class="btn ghost" id="homeLoadMoreBtn" type="button">加载更多</button></div>
+    <div class="home-more-wrap hidden" id="homeMoreWrap">
+      <button class="btn ghost home-pager-btn" id="homePrevBot" type="button" disabled>上一页</button>
+      <span class="home-pager-info" id="homePageInfoBot" style="margin:0 10px">第 1 页</span>
+      <button class="btn ghost home-pager-btn" id="homeLoadMoreBtn" type="button">下一页</button>
+    </div>
     </section></div>`;
   $("#openTonight").onclick = () => openTonight();
   $("#openShelf").onclick = () => openShelf();
@@ -3477,16 +3486,30 @@ function renderHome() {
   };
 
   const syncMoreBtn = () => {
+    const page = Math.max(1, Number(_homeState.page) || 1);
+    const busy = !!_homeState.loadingMore;
+    const hasMore = !!_homeState.hasMore;
+    const topBar = $("#homePagerTop");
+    const prevTop = $("#homePrevTop");
+    const nextTop = $("#homeNextTop");
+    const infoTop = $("#homePageInfoTop");
     const wrap = $("#homeMoreWrap");
-    const btn = $("#homeLoadMoreBtn");
-    if (!wrap || !btn) return;
-    if (!_homeState.hasMore) {
-      wrap.classList.add("hidden");
-      return;
+    const prevBot = $("#homePrevBot");
+    const nextBot = $("#homeLoadMoreBtn");
+    const infoBot = $("#homePageInfoBot");
+
+    if (topBar) topBar.classList.toggle("hidden", !hasMore && page <= 1);
+    if (infoTop) infoTop.textContent = busy ? "加载中…" : `第 ${page} 页`;
+    if (prevTop) prevTop.disabled = busy || page <= 1;
+    if (nextTop) nextTop.disabled = busy || !hasMore;
+
+    if (wrap) wrap.classList.toggle("hidden", !hasMore && page <= 1);
+    if (infoBot) infoBot.textContent = busy ? "加载中…" : `第 ${page} 页`;
+    if (prevBot) prevBot.disabled = busy || page <= 1;
+    if (nextBot) {
+      nextBot.disabled = busy || !hasMore;
+      nextBot.textContent = busy ? "加载中…" : "下一页";
     }
-    wrap.classList.remove("hidden");
-    btn.disabled = _homeState.loadingMore;
-    btn.textContent = _homeState.loadingMore ? "正在加载下一页…" : `加载更多（第 ${_homeState.page + 1} 页）`;
   };
 
   const loadFeed = async (force = false, append = false) => {
@@ -3497,6 +3520,8 @@ function renderHome() {
     const active = () => mine === viewRequest && !request.signal.aborted && homeRequest === request;
     if (!append) {
       $("#manualHomeStatus").hidden = true;
+      _homeState.loadingMore = true;
+      syncMoreBtn();
       grid.innerHTML = renderSkeletonHtml("grid", 12, true);
     } else {
       _homeState.loadingMore = true;
@@ -3606,11 +3631,21 @@ function renderHome() {
     if (_homeState.selectedSource) ensureSingleSourceCats(_homeState.selectedSource, true);
     loadFeed(true, false);
   });
-  $("#homeLoadMoreBtn")?.addEventListener("click", () => {
-    if (_homeState.loadingMore || !_homeState.hasMore) return;
-    _homeState.page += 1;
-    loadFeed(false, true);
-  });
+  const goHomePage = (targetPage, scrollBack = false) => {
+    if (_homeState.loadingMore) return;
+    const next = Math.max(1, Number(targetPage) || 1);
+    if (next === _homeState.page) return;
+    if (next > _homeState.page && !_homeState.hasMore) return;
+    _homeState.page = next;
+    if (scrollBack) {
+      $("#homeFeed")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    }
+    loadFeed(false, false);
+  };
+  $("#homePrevTop")?.addEventListener("click", () => goHomePage((_homeState.page || 1) - 1, false));
+  $("#homeNextTop")?.addEventListener("click", () => goHomePage((_homeState.page || 1) + 1, false));
+  $("#homePrevBot")?.addEventListener("click", () => goHomePage((_homeState.page || 1) - 1, true));
+  $("#homeLoadMoreBtn")?.addEventListener("click", () => goHomePage((_homeState.page || 1) + 1, true));
   $("#homeQuickProbeBtn")?.addEventListener("click", async () => {
     await runQuickSourceProbeAndClean(false);
     if (currentRoute === "home") renderHome();
