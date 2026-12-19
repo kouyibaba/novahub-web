@@ -18,9 +18,9 @@ button, input, select {
 .topbar {
   position: fixed; top: 0; left: 0; right: 0; z-index: 20;
   background: #14161c; border-bottom: 1px solid #262933;
-  padding: 10px 12px;
+  padding: 8px 14px;
 }
-.topbar-inner { max-width: 1100px; margin: 0 auto; overflow: hidden; }
+.topbar-inner { max-width: 1680px; margin: 0 auto; overflow: hidden; }
 .brand {
   float: left; font-size: 18px; font-weight: bold; color: #e5b869;
   line-height: 40px; margin-right: 12px; cursor: pointer;
@@ -48,22 +48,24 @@ button, input, select {
   background: #e5b869; color: #111318; font-weight: bold;
   border-radius: 0 7px 7px 0; cursor: pointer; vertical-align: middle;
 }
-.main { max-width: 1100px; margin: 0 auto; padding: 72px 12px 32px; }
-.bar-row { margin-bottom: 12px; overflow: hidden; }
+.main { max-width: 1680px; margin: 0 auto; padding: 66px 14px 20px; }
+.bar-row { margin-bottom: 10px; overflow: hidden; }
 .bar-title { font-size: 17px; font-weight: bold; color: #f7ead1; float: left; line-height: 36px; }
 .bar-right { float: right; }
 .sel {
   height: 36px; padding: 0 10px; border-radius: 8px;
   border: 1px solid #323644; background: #1a1d26; color: #f2f2f4;
 }
-.status { color: #a4a9b8; font-size: 13px; margin: 8px 0 12px; }
+.status { color: #a4a9b8; font-size: 13px; margin: 6px 0 10px; }
 .grid { margin: 0 -6px; font-size: 0; }
 .card {
-  display: inline-block; vertical-align: top; width: 20%;
-  padding: 0 6px 14px; font-size: 14px; cursor: pointer;
+  display: inline-block; vertical-align: top; width: 14.285%;
+  padding: 0 6px 12px; font-size: 14px; cursor: pointer;
 }
-@media (max-width: 900px) { .card { width: 25%; } }
-@media (max-width: 640px) { .card { width: 33.333%; } }
+@media (max-width: 1360px) { .card { width: 16.666%; } }
+@media (max-width: 1024px) { .card { width: 20%; } }
+@media (max-width: 800px) { .card { width: 25%; } }
+@media (max-width: 600px) { .card { width: 33.333%; } }
 @media (max-width: 420px) { .card { width: 50%; } }
 .card-box {
   background: #161820; border: 1px solid #242733; border-radius: 8px; overflow: hidden;
@@ -120,6 +122,21 @@ button, input, select {
   background: #1e212b; color: #d0d4e0; cursor: pointer; font-size: 13px;
 }
 .route-btn.active { border-color: #e5b869; color: #e5b869; background: #262218; }
+.play-layout { overflow: hidden; }
+.play-left { width: 100%; }
+.play-right { width: 100%; }
+@media (min-width: 960px) {
+  .play-left { float: left; width: 65%; }
+  .play-right { float: right; width: 33.5%; max-height: 78vh; overflow-y: auto; }
+  #video { max-height: 58vh; }
+}
+@media (min-width: 1200px) and (max-height: 820px) {
+  .play-left { width: 67%; }
+  .play-right { width: 31.5%; max-height: 74vh; }
+  #video { max-height: 54vh; min-height: 180px; }
+  .ctrl-bar { padding: 6px 8px; }
+  .ctrl-bar .btn { height: 36px; line-height: 34px; padding: 0 11px; margin: 2px 4px 2px 0; font-size: 13px; }
+}
 .hidden { display: none; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js"></script>
@@ -148,31 +165,37 @@ button, input, select {
         <button type="button" class="btn" id="btnClosePlayer">返回列表</button>
       </div>
     </div>
-    <div class="player-wrap">
-      <div class="video-stage">
-        <video id="video" controls playsinline webkit-playsinline></video>
-        <div id="subOverlay" class="sub-overlay hidden"></div>
+    <div class="play-layout">
+      <div class="play-left">
+        <div class="player-wrap">
+          <div class="video-stage">
+            <video id="video" controls playsinline webkit-playsinline></video>
+            <div id="subOverlay" class="sub-overlay hidden"></div>
+          </div>
+          <div class="ctrl-bar">
+            <button type="button" class="btn primary" id="btnPlayToggle">播放 / 暂停</button>
+            <button type="button" class="btn" id="btnRw15">-15秒</button>
+            <button type="button" class="btn" id="btnFw30">+30秒</button>
+            <button type="button" class="btn" id="btnFw60">+60秒</button>
+            <button type="button" class="btn" id="btnNextEp">下一集</button>
+            <button type="button" class="btn" id="btnFs">全屏</button>
+            <label class="btn" style="display:inline-block">导入字幕<input id="subFile" type="file" accept=".srt,.vtt,.txt" style="display:none"></label>
+            <button type="button" class="btn" id="btnClearSub">关字幕</button>
+          </div>
+        </div>
       </div>
-      <div class="ctrl-bar">
-        <button type="button" class="btn primary" id="btnPlayToggle">播放 / 暂停</button>
-        <button type="button" class="btn" id="btnRw15">-15秒</button>
-        <button type="button" class="btn" id="btnFw30">+30秒</button>
-        <button type="button" class="btn" id="btnFw60">+60秒</button>
-        <button type="button" class="btn" id="btnNextEp">下一集</button>
-        <button type="button" class="btn" id="btnFs">全屏</button>
-        <label class="btn" style="display:inline-block">导入字幕<input id="subFile" type="file" accept=".srt,.vtt,.txt" style="display:none"></label>
-        <button type="button" class="btn" id="btnClearSub">关字幕</button>
+      <div class="play-right">
+        <div class="panel" id="routePanel">
+          <div style="margin-bottom:6px;font-weight:bold;color:#e5b869">播放线路</div>
+          <div id="routeList"></div>
+        </div>
+        <div class="panel">
+          <div style="margin-bottom:6px;font-weight:bold;color:#e5b869">选集</div>
+          <div id="epList"></div>
+        </div>
+        <div class="panel" id="descPanel"></div>
       </div>
     </div>
-    <div class="panel" id="routePanel">
-      <div style="margin-bottom:6px;font-weight:bold;color:#e5b869">播放线路</div>
-      <div id="routeList"></div>
-    </div>
-    <div class="panel">
-      <div style="margin-bottom:6px;font-weight:bold;color:#e5b869">选集</div>
-      <div id="epList"></div>
-    </div>
-    <div class="panel" id="descPanel"></div>
   </div>
 
   <div id="listSection">
