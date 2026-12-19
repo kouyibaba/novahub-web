@@ -3546,13 +3546,17 @@ body.chart-picking { overflow:hidden; }
   #playerLayer:not(.is-fs) .player-box { max-height:39vh; max-height:39dvh; }
   #playerLayer:not(.is-fs) .player-ctrl {
     order:1; display:grid; flex:none; align-items:center; justify-items:center; gap:2px 0;
-    grid-template-columns:repeat(5,minmax(0,1fr));
+    grid-template-columns:repeat(3,minmax(0,1fr)) 56px repeat(3,minmax(0,1fr));
     grid-template-rows:36px 58px 46px;
-    grid-template-areas:"time time time time time" "rewind play forward forward60 fs" "tools tools tools tools tools";
+    grid-template-areas:
+      "time  time  time  time  time      time      time"
+      ".     .     .     play  forward   forward60 fs"
+      "tools tools tools tools tools     tools     tools";
     padding:0 max(10px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));
     background:var(--surface); border:0; border-top:1px solid var(--line-strong);
     border-radius:20px 20px 0 0; box-shadow:0 -6px 20px rgba(0,0,0,.16);
   }
+  #playerLayer:not(.is-fs) #btnRewind15 { display:none !important; }
   #playerLayer:not(.is-fs) .player-ctrl-row, #playerLayer:not(.is-fs) .player-ctrl-tools,
   #playerLayer:not(.is-fs) #timeText { display:contents; }
   #playerLayer:not(.is-fs) .player-ctrl-left {
@@ -3584,7 +3588,6 @@ body.chart-picking { overflow:hidden; }
   #playerLayer:not(.is-fs) .player-ctrl button.active { color:var(--accent); border-color:rgba(229,184,105,.42); background:rgba(229,184,105,.14); }
   #playerLayer:not(.is-fs) .player-ctrl button:active { background:var(--accent-soft); }
   #playerLayer:not(.is-fs) .player-ctrl button:disabled { opacity:.4; }
-  #playerLayer:not(.is-fs) #btnRewind15 { grid-area:rewind; color:var(--text); }
   #playerLayer:not(.is-fs) #btnPlay {
     grid-area:play; width:52px; height:52px; border-radius:50%;
     color:var(--accent-ink); background:var(--accent);
