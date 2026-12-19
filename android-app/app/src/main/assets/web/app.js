@@ -5803,12 +5803,17 @@ async function searchOnlineSubtitles(query) {
     const htmlText = await NovaLocal.fetchText(searchUrl, opts);
     const items = [];
     const seen = new Set();
-    const re = /href="(\/xml\/sub\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const re = /<a([^>]+)href="(\/xml\/sub\/\d+\/\d+\.xml(?:\?[^"]*)?)"([^>]*)>([\s\S]*?)<\/a>/gi;
+    const normQ = q.toLowerCase().replace(/[\s·\-_:：,，.。!！?？()（）【】[\]]+/g, "");
     let m;
     while ((m = re.exec(htmlText)) !== null) {
-      const href = m[1];
-      const title = m[2]
+      const attrs = m[1] + " " + m[3];
+      const href = m[2];
+      // 过滤掉页面底部的无关推荐（class="sug-item" 或 utm_source=rlt_suggestion）
+      if (/sug-item/i.test(attrs) || /rlt_suggestion/i.test(href)) continue;
+      const title = m[4]
         .replace(/<[^>]+>/g, "")
+        .replace(/&nbsp;/gi, " ")
         .replace(/&amp;/g, "&")
         .replace(/&quot;/g, '"')
         .replace(/&#x27;|&#39;/g, "'")
@@ -5816,9 +5821,21 @@ async function searchOnlineSubtitles(query) {
         .replace(/&gt;/g, ">")
         .replace(/\s+/g, " ")
         .trim();
-      if (!href || !title || seen.has(href)) continue;
-      seen.add(href);
-      items.push({ title, url: `https://assrt.net${href}`, lang: "中字", ext: "SRT/ASS" });
+      const cleanHref = href.split("?")[0];
+      if (!cleanHref || !title || seen.has(cleanHref)) continue;
+      // 若搜索词>=2字，校验标题至少命中搜索词的连续2字或完整词，防止无关结果混入
+      const normTitle = title.toLowerCase().replace(/[\s·\-_:：,，.。!！?？()（）【】[\]]+/g, "");
+      if (normQ.length >= 2) {
+        let hit = normTitle.includes(normQ);
+        if (!hit) {
+          for (let i = 0; i <= normQ.length - 2; i++) {
+            if (normTitle.includes(normQ.slice(i, i + 2))) { hit = true; break; }
+          }
+        }
+        if (!hit) continue;
+      }
+      seen.add(cleanHref);
+      items.push({ title, url: `https://assrt.net${cleanHref}`, lang: "中字", ext: "SRT/ASS" });
       if (items.length >= 15) break;
     }
     return items;

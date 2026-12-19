@@ -1,6 +1,6 @@
 {
   "version": "v3.2.1",
-  "build": 2026121902,
+  "build": 2026121903,
   "notes": "网页优先直连。内置片源和豆瓣榜单连接失败后可自动切换三条公共中转，成功即停。可在网页设置中关闭，App 继续原生直连。",
   "files": [
     "index.html",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "b80cab598af83f228b02fa23d78dd6a03a32560011a03298ae435afac83f7dd8",
+    "index.html": "558889ec804e7f1f6d95184ce9404b187b3b2336e4dc9691f343dddaa8abab99",
     "style.css": "95bf42f5b13ce1497db5027602df1922c7763b1b341603c3cd3019849bb5ff6f",
-    "app.js": "d769e7721f265ce5633104be2e5167c40437e44c25b3e7a327372f0a9a07555b",
+    "app.js": "630182fb081b6347e99f9e86e54b1c3bc3e0651bccd8c978a6dcf3e38f168f0a",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",

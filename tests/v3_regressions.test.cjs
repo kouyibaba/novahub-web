@@ -1773,11 +1773,13 @@ test("字幕引擎支持 SRT/VTT/ASS 解析、时间轴渲染与偏移微调，�
   ctx.clearVideoSubtitle();
   assert.equal(element("#playerSubOverlay").classList.contains("hidden"), true);
 
-  ctx.NovaLocal.fetchText = async () => '<a href="/xml/sub/713/713711.xml">沙丘2 <b>Dune</b> (2024)</a>';
+  ctx.NovaLocal.fetchText = async () => '<a href="/xml/sub/713/713711.xml">沙丘2 <b>Dune</b> (2024)</a><a class="sug-item" href="/xml/sub/255/255929.xml?utm_source=rlt_suggestion">无关动画字幕</a>';
   const subs = await ctx.searchOnlineSubtitles("沙丘2");
   assert.equal(subs.length, 1);
   assert.equal(subs[0].title, "沙丘2 Dune (2024)");
   assert.equal(subs[0].url, "https://assrt.net/xml/sub/713/713711.xml");
+  const emptySubs = await ctx.searchOnlineSubtitles("山村老尸");
+  assert.equal(emptySubs.length, 0);
 });
 
 test("今晚看什么支持根据观影历史推断偏好类型与限制级分类", async () => {
