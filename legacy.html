@@ -174,7 +174,6 @@ button, input, select {
 .m-row-sub { font-size: 12px; color: #8c91a2; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hidden { display: none; }
 </style>
-<script async defer src="https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js"></script>
 </head>
 <body>
 <div class="topbar">
@@ -207,6 +206,7 @@ button, input, select {
         <div class="player-wrap">
           <div class="video-stage">
             <video id="video" controls autoplay playsinline webkit-playsinline preload="auto"></video>
+            <iframe id="webFrame" class="hidden" style="width:100%;height:54vh;min-height:220px;border:0;display:block;background:#000" allowfullscreen></iframe>
             <div id="subOverlay" class="sub-overlay hidden"></div>
           </div>
           <div id="playTip" class="status" style="padding:4px 10px;margin:0;background:#181b24;color:#e5b869">准备播放…</div>
@@ -290,6 +290,7 @@ button, input, select {
   </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js"></script>
 <script>
 (function () {
   "use strict";
@@ -533,9 +534,19 @@ button, input, select {
         }
       }
       if (eps.length) {
-        groups.push({ name: froms[i] || ("线路" + (i + 1)), eps: eps });
+        var firstUrl = eps[0].url;
+        var isDirect = /\.(m3u8|mp4|webm|mkv)(\?|$)/i.test(firstUrl);
+        var rawName = froms[i] || ("线路" + (i + 1));
+        groups.push({
+          name: isDirect ? rawName : (rawName + " (网页)"),
+          isDirect: isDirect,
+          eps: eps
+        });
       }
     }
+    groups.sort(function (a, b) {
+      return (b.isDirect ? 1 : 0) - (a.isDirect ? 1 : 0);
+    });
     return groups;
   }
 
@@ -592,6 +603,7 @@ button, input, select {
   function showListSection() {
     var v = $("video");
     try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {}
+    try { $("webFrame").src = "about:blank"; $("webFrame").className = "hidden"; } catch (e) {}
     if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
     $("playerSection").className = "hidden";
     $("musicSection").className = "hidden";
@@ -656,19 +668,32 @@ button, input, select {
   }
 
   function playEpisode(idx, seekSec) {
-    var eps = playState.groups[playState.groupIdx].eps;
+    var grp = playState.groups[playState.groupIdx];
+    var eps = grp.eps;
     if (!eps[idx]) return;
     playState.epIdx = idx;
     renderEpisodes();
     var ep = eps[idx];
     var playUrl = String(ep.url || "");
-    if (location.protocol === "https:" && /^http:\/\//i.test(playUrl)) {
-      playUrl = playUrl.replace(/^http:\/\//i, "https://");
-    }
     $("playTitle").textContent = (playState.vod.vod_name || "") + " · " + ep.name;
-    $("playTip").textContent = "正在加载视频地址…";
     var v = $("video");
+    var wf = $("webFrame");
     if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
+
+    var isMedia = /\.(m3u8|mp4|webm|mkv)(\?|$)/i.test(playUrl);
+    if (!isMedia) {
+      try { v.pause(); v.removeAttribute("src"); } catch (e) {}
+      v.className = "hidden";
+      wf.className = "";
+      wf.src = playUrl;
+      $("playTip").textContent = "当前为网页播放器线路（若黑屏请切换右侧带 m3u8 的直链线路）";
+      saveHistory(playState.vod, idx, 0);
+      return;
+    }
+    wf.src = "about:blank";
+    wf.className = "hidden";
+    v.className = "";
+    $("playTip").textContent = "正在加载视频地址…";
 
     function fallbackNative(reason) {
       if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
