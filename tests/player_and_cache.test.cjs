@@ -61,7 +61,8 @@ test('player UI includes +30s, +1m, next episode, fullscreen episode drawer, ski
   assert.ok(appSource.includes('function openCastModal('));
   assert.ok(appSource.includes("syncCastEpisode("));
   assert.ok(appSource.includes("cancelActiveSearch("));
-  assert.ok(appSource.includes("seekByDelta(x < 0.33 ? -10 : 10)"));
+  assert.ok(appSource.includes("const doubleTap = () => togglePlayPause();"));
+  assert.ok(!appSource.includes("seekByDelta(x < 0.33"));
   assert.ok(appSource.includes("function bindHomeSwipeNavigation("));
 });
 

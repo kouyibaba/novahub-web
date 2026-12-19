@@ -5788,23 +5788,38 @@ async function searchOnlineSubtitles(query) {
   const q = String(query || "").trim();
   if (!q) return [];
   try {
-    const htmlText = await NovaLocal.fetchText(`https://assrt.net/sub/?searchword=${encodeURIComponent(q)}`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
-        "Referer": "https://assrt.net/",
-      },
-      timeoutMs: 8000,
-    });
+    const searchUrl = `https://assrt.net/sub/?searchword=${encodeURIComponent(q)}`;
+    const opts = window.NovaNative
+      ? {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Referer": "https://assrt.net/",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+          },
+          timeoutMs: 9000,
+        }
+      : { timeoutMs: 9000 };
+    const htmlText = await NovaLocal.fetchText(searchUrl, opts);
     const items = [];
-    const re = /<a[^>]+class="[^"]*introtitle[^"]*"[^>]+href="([^"]+)"[^>]*title="([^"]*)"/gi;
+    const seen = new Set();
+    const re = /href="(\/xml\/sub\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     let m;
     while ((m = re.exec(htmlText)) !== null) {
       const href = m[1];
-      const title = m[2].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
-      if (!href || !title) continue;
-      const fullUrl = href.startsWith("http") ? href : ("https://assrt.net" + (href.startsWith("/") ? "" : "/") + href);
-      items.push({ title, url: fullUrl, lang: "中字", ext: "SRT/ASS" });
-      if (items.length >= 12) break;
+      const title = m[2]
+        .replace(/<[^>]+>/g, "")
+        .replace(/&amp;/g, "&")
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;|&#39;/g, "'")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!href || !title || seen.has(href)) continue;
+      seen.add(href);
+      items.push({ title, url: `https://assrt.net${href}`, lang: "中字", ext: "SRT/ASS" });
+      if (items.length >= 15) break;
     }
     return items;
   } catch {
@@ -6158,7 +6173,12 @@ async function openCastModal() {
 (() => {
   const v = $("#video");
   if (!v) return;
-  v.addEventListener("play", () => { stopMusicForVideo(); syncVideoMediaSession(); showFsControls(true); });
+  v.addEventListener("play", () => {
+    stopMusicForVideo();
+    syncVideoMediaSession();
+    showGestureToast("");
+    showFsControls(true);
+  });
   v.addEventListener("playing", () => { hidePlayerLoading(); tip(""); });
   v.addEventListener("canplay", () => { if (!v.paused && v.readyState >= 3) hidePlayerLoading(); });
   v.addEventListener("waiting", () => {
@@ -6193,6 +6213,9 @@ async function openCastModal() {
     hidePlayerLoading();
     syncVideoMediaSession();
     showFsControls(false);
+    const cur = isFinite(v.currentTime) ? fmt(v.currentTime) : "00:00";
+    const total = isFinite(v.duration) && v.duration > 0 ? fmt(v.duration) : "";
+    showGestureToast(!P.isLive && total ? `已暂停 · ${cur} / ${total}` : "已暂停");
     if (P.vodKey && !P.isLive && v.currentTime >= 1) saveProgress(P.vodKey, P.idx, v.currentTime, true);
   });
   v.addEventListener("ended", hidePlayerLoading);
@@ -6287,20 +6310,14 @@ function fmt(s) {
     if (v.paused) {
       v.play().catch(() => {});
       showGestureToast("继续播放", 900);
+      showFsControls(true);
     } else {
       v.pause();
-      showGestureToast("已暂停", 900);
+      showFsControls(false);
     }
-    showFsControls(true);
   };
 
-  const doubleTap = e => {
-    const rect = box.getBoundingClientRect();
-    const rotated = $("#playerLayer")?.classList.contains("fs-rotate");
-    const x = rotated ? (e.clientY - rect.top) / rect.height : (e.clientX - rect.left) / rect.width;
-    if (!P.isLive && (x < 0.33 || x > 0.67)) seekByDelta(x < 0.33 ? -10 : 10);
-    else togglePlayPause();
-  };
+  const doubleTap = () => togglePlayPause();
   box.addEventListener("contextmenu", (e) => e.preventDefault());
   box.addEventListener("dblclick", (e) => {
     if (e.target.closest("button, #fsEpDrawer")) return;

@@ -223,6 +223,8 @@ public final class NativeHttpBridge {
                 conn.setReadTimeout(8000);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("Accept-Encoding", "gzip");
+                conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+                conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
                 conn.setRequestProperty("User-Agent",
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
                 if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
@@ -261,11 +263,12 @@ public final class NativeHttpBridge {
                 out.put("error", "无效或受限的字幕地址");
                 return out;
             }
-            byte[] raw = httpGetBytesSync(call, rawUrl, "https://assrt.net/", 4 * 1024 * 1024);
+            String subName = "subtitle.srt";
+            byte[] raw = httpGetBytesSync(call, rawUrl, "https://assrt.net/sub/", 4 * 1024 * 1024);
             String head = new String(raw, 0, Math.min(raw.length, 2048), StandardCharsets.UTF_8).toLowerCase(Locale.US);
             if (head.contains("<html") || head.contains("<!doctype")) {
                 String page = new String(raw, StandardCharsets.UTF_8);
-                Matcher m = Pattern.compile("href=\"([^\"]*(?:/download/|/sub/[^\"]*\\.(?:zip|srt|vtt|ass|ssa))[^\"]*)\"",
+                Matcher m = Pattern.compile("href=\"([^\"]*(?:/download/\\d+/[^\"]+|/sub/[^\"]*\\.(?:zip|srt|vtt|ass|ssa))[^\"]*)\"",
                         Pattern.CASE_INSENSITIVE).matcher(page);
                 if (!m.find()) {
                     out.put("ok", false);
@@ -274,10 +277,16 @@ public final class NativeHttpBridge {
                 }
                 String dlHref = m.group(1).replace("&amp;", "&");
                 String dlUrl = new URL(new URL(rawUrl), dlHref).toString();
+                int lastSlash = dlUrl.lastIndexOf('/');
+                if (lastSlash >= 0 && lastSlash + 1 < dlUrl.length()) {
+                    try {
+                        String decoded = java.net.URLDecoder.decode(dlUrl.substring(lastSlash + 1), "UTF-8");
+                        if (!decoded.isEmpty()) subName = decoded;
+                    } catch (Throwable ignored) {}
+                }
                 raw = httpGetBytesSync(call, dlUrl, rawUrl, 4 * 1024 * 1024);
             }
 
-            String subName = "subtitle.srt";
             byte[] subBytes = raw;
             if (raw.length >= 4 && raw[0] == 'P' && raw[1] == 'K' && raw[2] == 3 && raw[3] == 4) {
                 String pickedName = "";

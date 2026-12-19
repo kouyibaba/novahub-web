@@ -1751,7 +1751,7 @@ test("竖屏工具栏只保留一个全屏键，快退、快进30s/60s和字幕�
   assert.equal(element("#btnFwd60").classList.contains("hidden"), true);
 });
 
-test("字幕引擎支持 SRT/VTT/ASS 解析、时间轴渲染与偏移微调", () => {
+test("字幕引擎支持 SRT/VTT/ASS 解析、时间轴渲染与偏移微调，且支持在线字幕列表解析", async () => {
   const {ctx,run,element} = fixture();
   const makeClassList = () => {
     const s = new Set();
@@ -1772,6 +1772,12 @@ test("字幕引擎支持 SRT/VTT/ASS 解析、时间轴渲染与偏移微调", (
   assert.equal(element("#playerSubOverlay").textContent, "你好世界");
   ctx.clearVideoSubtitle();
   assert.equal(element("#playerSubOverlay").classList.contains("hidden"), true);
+
+  ctx.NovaLocal.fetchText = async () => '<a href="/xml/sub/713/713711.xml">沙丘2 <b>Dune</b> (2024)</a>';
+  const subs = await ctx.searchOnlineSubtitles("沙丘2");
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].title, "沙丘2 Dune (2024)");
+  assert.equal(subs[0].url, "https://assrt.net/xml/sub/713/713711.xml");
 });
 
 test("今晚看什么支持根据观影历史推断偏好类型与限制级分类", async () => {
