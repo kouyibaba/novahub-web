@@ -217,6 +217,8 @@ button, input, select {
             <button type="button" class="btn" id="btnFw60">+60秒</button>
             <button type="button" class="btn" id="btnNextEp">下一集</button>
             <button type="button" class="btn" id="btnModeToggle">切原生</button>
+            <button type="button" class="btn" id="btnWebPlay">网页播</button>
+            <a class="btn" id="btnExtOpen" href="#" target="_blank" style="text-decoration:none">外置播</a>
             <button type="button" class="btn" id="btnFs">全屏</button>
             <label class="btn" style="display:inline-block">导入字幕<input id="subFile" type="file" accept=".srt,.vtt,.txt" style="display:none"></label>
             <button type="button" class="btn" id="btnClearSub">关字幕</button>
@@ -676,6 +678,7 @@ button, input, select {
     var ep = eps[idx];
     var playUrl = String(ep.url || "");
     $("playTitle").textContent = (playState.vod.vod_name || "") + " · " + ep.name;
+    if ($("btnExtOpen")) $("btnExtOpen").href = playUrl;
     var v = $("video");
     var wf = $("webFrame");
     if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
@@ -686,7 +689,7 @@ button, input, select {
       v.className = "hidden";
       wf.className = "";
       wf.src = playUrl;
-      $("playTip").textContent = "当前为网页播放器线路（若黑屏请切换右侧带 m3u8 的直链线路）";
+      $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换右侧其他线路）";
       saveHistory(playState.vod, idx, 0);
       return;
     }
@@ -695,9 +698,21 @@ button, input, select {
     v.className = "";
     $("playTip").textContent = "正在加载视频地址…";
 
+    function trySwitchToWebRoute() {
+      for (var gi = 0; gi < playState.groups.length; gi++) {
+        if (!playState.groups[gi].isDirect && playState.groups[gi].eps[idx]) {
+          playState.groupIdx = gi;
+          renderRoutes();
+          playEpisode(idx, 0);
+          return true;
+        }
+      }
+      return false;
+    }
+
     function fallbackNative(reason) {
       if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
-      $("playTip").textContent = reason ? (reason + "，已切换原生播放…") : "正在使用系统原生播放器加载…";
+      $("playTip").textContent = reason ? (reason + "，尝试系统原生播放…") : "正在使用系统原生播放器加载…";
       v.src = playUrl;
       v.onloadedmetadata = function () {
         $("playTip").textContent = "原生播放就绪";
@@ -708,7 +723,11 @@ button, input, select {
       v.onplaying = function () { $("playTip").textContent = "正在播放（原生）"; };
       v.onerror = function () {
         var code = v.error ? v.error.code : 0;
-        $("playTip").textContent = "播放失败(码" + code + ")，请切换右侧其他「播放线路」或点「切原生/HLS」";
+        if (code === 4 && !playState.triedWebFallback) {
+          playState.triedWebFallback = true;
+          if (trySwitchToWebRoute()) return;
+        }
+        $("playTip").textContent = "车机原生不支持此流(码" + code + ")，请点「网页播」或「外置播」用系统播放器打开";
       };
       try { v.play(); } catch (e) {}
     }
@@ -728,11 +747,11 @@ button, input, select {
       });
       hlsInstance.on(window.Hls.Events.ERROR, function (_ev, data) {
         if (data && data.fatal) {
-          fallbackNative("HLS 加载失败");
+          fallbackNative("HLS(" + (data.details || data.type || "err") + ")");
         }
       });
     } else {
-      fallbackNative("");
+      fallbackNative(!window.Hls ? "HLS未就绪" : (!window.Hls.isSupported() ? "车机无MSE" : ""));
     }
     saveHistory(playState.vod, idx, seekSec || 0);
   }
@@ -1075,6 +1094,17 @@ button, input, select {
     playState.forceNative = !playState.forceNative;
     var cur = $("video").currentTime || 0;
     playEpisode(playState.epIdx, cur);
+  };
+  $("btnWebPlay").onclick = function () {
+    for (var gi = 0; gi < playState.groups.length; gi++) {
+      if (!playState.groups[gi].isDirect && playState.groups[gi].eps[playState.epIdx]) {
+        playState.groupIdx = gi;
+        renderRoutes();
+        playEpisode(playState.epIdx, 0);
+        return;
+      }
+    }
+    $("playTip").textContent = "当前片源暂无网页线路，请点「外置播」或换其他片源";
   };
   $("btnFs").onclick = function () {
     var el = $("video");
