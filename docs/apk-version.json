@@ -3,8 +3,8 @@
   "versionName": "3.2.3",
   "force": false,
   "notes": "星隅 3.2.2\n- 优化竖屏播放器控制栏，将快进 30 秒、60 秒前置为高频主控按键，工具栏改为自适应横向滚动。\n- 新增播放器内置字幕匹配与本地挂载（支持在线搜索解压 .zip/.srt/.vtt/.ass 及时间轴偏移微调）。\n- 修复局域网 DLNA 投屏扫描与元数据兼容性，支持投屏自动续播与实时进度同步。\n- 重设首页“继续观看”为竖版海报卡片；升级“今晚看什么”支持近年高分口碑、限制级分类与基于观影历史的“猜你喜欢”。",
-  "sha256": "e6e8a0cd9cfbed645cdceb4a2d721ac448d5c4dcbd5113c3ed7d3e1bbd8b79b0",
-  "size": 263501,
+  "sha256": "7540489d6cec314b41cd50cfa740ed665be472bce23c42adda432a5aafed99ca",
+  "size": 263929,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
   "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.3/NovaHub-v3.2.3.apk"
 }
