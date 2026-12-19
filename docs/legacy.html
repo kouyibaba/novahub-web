@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>NovaHub · 星隅 (安卓5.1/车机兼容版)</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0;
+  background: #0c0d10; color: #f2f2f4;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px; line-height: 1.45;
+}
+button, input, select {
+  font-family: inherit; font-size: 15px; color: #f2f2f4; outline: none;
+}
+.topbar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+  background: #14161c; border-bottom: 1px solid #262933;
+  padding: 10px 12px;
+}
+.topbar-inner { max-width: 1100px; margin: 0 auto; overflow: hidden; }
+.brand {
+  float: left; font-size: 18px; font-weight: bold; color: #e5b869;
+  line-height: 40px; margin-right: 12px; cursor: pointer;
+}
+.nav-btns { float: right; }
+.btn {
+  display: inline-block; height: 40px; line-height: 38px; padding: 0 14px;
+  border-radius: 8px; border: 1px solid #323644; background: #1e212b;
+  color: #f2f2f4; cursor: pointer; text-align: center; vertical-align: middle;
+  margin-left: 6px;
+}
+.btn:active { background: #2d3240; }
+.btn.primary { background: #e5b869; border-color: #e5b869; color: #111318; font-weight: bold; }
+.search-wrap { overflow: hidden; padding-top: 0; }
+.search-box {
+  display: table; width: 100%; background: #0c0d10;
+  border: 1px solid #323644; border-radius: 8px; height: 40px;
+}
+.search-box input {
+  display: table-cell; width: 100%; height: 38px; border: 0;
+  background: transparent; padding: 0 10px; vertical-align: middle;
+}
+.search-box button {
+  display: table-cell; width: 72px; height: 38px; border: 0;
+  background: #e5b869; color: #111318; font-weight: bold;
+  border-radius: 0 7px 7px 0; cursor: pointer; vertical-align: middle;
+}
+.main { max-width: 1100px; margin: 0 auto; padding: 72px 12px 32px; }
+.bar-row { margin-bottom: 12px; overflow: hidden; }
+.bar-title { font-size: 17px; font-weight: bold; color: #f7ead1; float: left; line-height: 36px; }
+.bar-right { float: right; }
+.sel {
+  height: 36px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid #323644; background: #1a1d26; color: #f2f2f4;
+}
+.status { color: #a4a9b8; font-size: 13px; margin: 8px 0 12px; }
+.grid { margin: 0 -6px; font-size: 0; }
+.card {
+  display: inline-block; vertical-align: top; width: 20%;
+  padding: 0 6px 14px; font-size: 14px; cursor: pointer;
+}
+@media (max-width: 900px) { .card { width: 25%; } }
+@media (max-width: 640px) { .card { width: 33.333%; } }
+@media (max-width: 420px) { .card { width: 50%; } }
+.card-box {
+  background: #161820; border: 1px solid #242733; border-radius: 8px; overflow: hidden;
+}
+.poster {
+  position: relative; width: 100%; height: 0; padding-bottom: 138%;
+  background: #20232e; overflow: hidden;
+}
+.poster img {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  border: 0;
+}
+.badge {
+  position: absolute; right: 5px; bottom: 5px; padding: 2px 6px;
+  border-radius: 4px; background: rgba(0, 0, 0, 0.78);
+  color: #e5b869; font-size: 11px;
+}
+.card-name {
+  padding: 7px 8px 2px; font-weight: bold; font-size: 13.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card-sub {
+  padding: 0 8px 8px; color: #8c91a2; font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.player-wrap {
+  background: #000; border: 1px solid #262933; border-radius: 10px;
+  overflow: hidden; margin-bottom: 12px; position: relative;
+}
+.video-stage { position: relative; width: 100%; background: #000; }
+#video { width: 100%; max-height: 62vh; min-height: 220px; display: block; background: #000; }
+.sub-overlay {
+  position: absolute; left: 8%; right: 8%; bottom: 48px; text-align: center;
+  color: #fff; font-size: 18px; line-height: 1.4; font-weight: bold;
+  text-shadow: 0 1px 3px #000, 0 0 6px #000; pointer-events: none;
+}
+.ctrl-bar {
+  background: #14161c; padding: 10px; border-top: 1px solid #262933;
+}
+.ctrl-bar .btn { height: 42px; line-height: 40px; margin: 4px 6px 4px 0; font-size: 14px; }
+.panel {
+  background: #161820; border: 1px solid #262933; border-radius: 10px;
+  padding: 12px; margin-bottom: 12px;
+}
+.ep-btn {
+  display: inline-block; min-width: 74px; height: 40px; line-height: 38px;
+  padding: 0 12px; margin: 4px 6px 4px 0; border-radius: 8px;
+  border: 1px solid #323644; background: #1e212b; color: #f2f2f4; cursor: pointer;
+}
+.ep-btn.active { background: #e5b869; border-color: #e5b869; color: #111318; font-weight: bold; }
+.route-btn {
+  display: inline-block; height: 34px; line-height: 32px; padding: 0 12px;
+  margin: 4px 6px 4px 0; border-radius: 18px; border: 1px solid #323644;
+  background: #1e212b; color: #d0d4e0; cursor: pointer; font-size: 13px;
+}
+.route-btn.active { border-color: #e5b869; color: #e5b869; background: #262218; }
+.hidden { display: none; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js"></script>
+</head>
+<body>
+<div class="topbar">
+  <div class="topbar-inner">
+    <div class="brand" id="btnHome">NovaHub 车机版</div>
+    <div class="nav-btns">
+      <button type="button" class="btn" id="btnHistory">历史</button>
+    </div>
+    <div class="search-wrap">
+      <form id="searchForm" class="search-box">
+        <input id="searchInput" type="text" placeholder="搜索电影 / 电视剧 / 动漫">
+        <button type="submit">搜索</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="main">
+  <div id="playerSection" class="hidden">
+    <div class="bar-row">
+      <div class="bar-title" id="playTitle">正在播放</div>
+      <div class="bar-right">
+        <button type="button" class="btn" id="btnClosePlayer">返回列表</button>
+      </div>
+    </div>
+    <div class="player-wrap">
+      <div class="video-stage">
+        <video id="video" controls playsinline webkit-playsinline></video>
+        <div id="subOverlay" class="sub-overlay hidden"></div>
+      </div>
+      <div class="ctrl-bar">
+        <button type="button" class="btn primary" id="btnPlayToggle">播放 / 暂停</button>
+        <button type="button" class="btn" id="btnRw15">-15秒</button>
+        <button type="button" class="btn" id="btnFw30">+30秒</button>
+        <button type="button" class="btn" id="btnFw60">+60秒</button>
+        <button type="button" class="btn" id="btnNextEp">下一集</button>
+        <button type="button" class="btn" id="btnFs">全屏</button>
+        <label class="btn" style="display:inline-block">导入字幕<input id="subFile" type="file" accept=".srt,.vtt,.txt" style="display:none"></label>
+        <button type="button" class="btn" id="btnClearSub">关字幕</button>
+      </div>
+    </div>
+    <div class="panel" id="routePanel">
+      <div style="margin-bottom:6px;font-weight:bold;color:#e5b869">播放线路</div>
+      <div id="routeList"></div>
+    </div>
+    <div class="panel">
+      <div style="margin-bottom:6px;font-weight:bold;color:#e5b869">选集</div>
+      <div id="epList"></div>
+    </div>
+    <div class="panel" id="descPanel"></div>
+  </div>
+
+  <div id="listSection">
+    <div class="bar-row">
+      <div class="bar-title" id="listTitle">热映片库</div>
+      <div class="bar-right">
+        <select id="sourceSelect" class="sel"></select>
+        <button type="button" class="btn" id="btnRefresh">刷新</button>
+      </div>
+    </div>
+    <div class="status" id="statusText">正在加载片源…</div>
+    <div class="grid" id="vodGrid"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var FALLBACK_SOURCES = [
+    { id: "jyzy", name: "金鹰资源", api: "https://jyzyapi.com/provide/vod/", enabled: true },
+    { id: "jszy", name: "极速资源", api: "https://jszyapi.com/api.php/provide/vod/", enabled: true },
+    { id: "tyysapi", name: "天涯影视", api: "https://tyyszyapi.com/api.php/provide/vod/", enabled: true },
+    { id: "360zy", name: "360资源", api: "https://360zy.com/api.php/provide/vod/", enabled: true },
+    { id: "hhzy", name: "豪华资源", api: "https://hhzyapi.com/api.php/provide/vod/", enabled: true },
+    { id: "yayazy", name: "丫丫资源", api: "https://cj.yayazy.net/api.php/provide/vod/", enabled: true },
+    { id: "gszy", name: "光速资源", api: "https://api.guangsuapi.com/api.php/provide/vod/", enabled: true }
+  ];
+
+  var RELAYS = [
+    function (u) { return "https://cors.tools/proxy?url=" + encodeURIComponent(u); },
+    function (u) { return "https://proxy.cors.dev/" + u; },
+    function (u) { return "https://api.allorigins.win/raw?url=" + encodeURIComponent(u); }
+  ];
+
+  var sources = FALLBACK_SOURCES.slice(0);
+  var currentItems = [];
+  var hlsInstance = null;
+  var playState = { vod: null, groups: [], groupIdx: 0, epIdx: 0, cues: [] };
+
+  function $(id) { return document.getElementById(id); }
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function xhrGet(url, timeoutMs, cb) {
+    var done = false;
+    var xhr = new XMLHttpRequest();
+    var timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      try { xhr.abort(); } catch (e) {}
+      cb(new Error("请求超时"), null);
+    }, timeoutMs || 8000);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || done) return;
+      done = true;
+      clearTimeout(timer);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        cb(null, xhr.responseText);
+      } else {
+        cb(new Error("HTTP " + xhr.status), null);
+      }
+    };
+    try {
+      xhr.open("GET", url, true);
+      xhr.send(null);
+    } catch (e) {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        cb(e, null);
+      }
+    }
+  }
+
+  function fetchJsonCompat(url, cb) {
+    var candidates = [url];
+    for (var i = 0; i < RELAYS.length; i++) {
+      candidates.push(RELAYS[i](url));
+    }
+    var idx = 0;
+    function next() {
+      if (idx >= candidates.length) {
+        cb(new Error("无法连接片源"), null);
+        return;
+      }
+      var target = candidates[idx++];
+      xhrGet(target, 7500, function (err, text) {
+        if (!err && text) {
+          try {
+            var json = JSON.parse(text);
+            if (json && typeof json === "object") {
+              cb(null, json);
+              return;
+            }
+          } catch (e) {}
+        }
+        next();
+      });
+    }
+    next();
+  }
+
+  function buildVodUrl(api, params) {
+    var sep = api.indexOf("?") >= 0 ? "&" : "?";
+    var qs = [];
+    for (var k in params) {
+      if (params.hasOwnProperty(k) && params[k] !== undefined && params[k] !== "") {
+        qs.push(encodeURIComponent(k) + "=" + encodeURIComponent(params[k]));
+      }
+    }
+    return api + sep + qs.join("&");
+  }
+
+  function loadSources(done) {
+    xhrGet("sources.json", 3000, function (err, text) {
+      if (!err && text) {
+        try {
+          var arr = JSON.parse(text);
+          if (arr && arr.length) {
+            var usable = [];
+            for (var i = 0; i < arr.length; i++) {
+              if (arr[i] && arr[i].enabled !== false && !arr[i].adult && arr[i].api) {
+                usable.push(arr[i]);
+              }
+            }
+            if (usable.length) sources = usable;
+          }
+        } catch (e) {}
+      }
+      var sel = $("sourceSelect");
+      var html = "";
+      for (var j = 0; j < sources.length; j++) {
+        html += '<option value="' + esc(sources[j].id) + '">' + esc(sources[j].name) + "</option>";
+      }
+      sel.innerHTML = html;
+      done();
+    });
+  }
+
+  function getSelectedSource() {
+    var id = $("sourceSelect").value;
+    for (var i = 0; i < sources.length; i++) {
+      if (sources[i].id === id) return sources[i];
+    }
+    return sources[0];
+  }
+
+  function renderGrid(items, title) {
+    currentItems = items || [];
+    $("listTitle").textContent = title || "影视列表";
+    if (!currentItems.length) {
+      $("vodGrid").innerHTML = '<div class="status">没有找到可播放的影片，请尝试切换片源或更换关键词。</div>';
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < currentItems.length; i++) {
+      var it = currentItems[i];
+      var pic = it.vod_pic ? String(it.vod_pic).replace(/^http:\/\//i, "https://") : "";
+      html += '<div class="card" data-idx="' + i + '">'
+        + '<div class="card-box">'
+        + '<div class="poster">'
+        + (pic ? '<img src="' + esc(pic) + '" alt="">' : "")
+        + (it.vod_remarks ? '<span class="badge">' + esc(it.vod_remarks) + "</span>" : "")
+        + "</div>"
+        + '<div class="card-name">' + esc(it.vod_name || "未命名") + "</div>"
+        + '<div class="card-sub">' + esc(it._srcName || it.type_name || it.vod_year || "影视") + "</div>"
+        + "</div></div>";
+    }
+    $("vodGrid").innerHTML = html;
+  }
+
+  function loadHome() {
+    var src = getSelectedSource();
+    if (!src) return;
+    showListSection();
+    $("statusText").textContent = "正在从 " + src.name + " 获取热映片单…";
+    $("vodGrid").innerHTML = "";
+    var url = buildVodUrl(src.api, { ac: "detail", pg: 1 });
+    fetchJsonCompat(url, function (err, data) {
+      if (err || !data || !data.list) {
+        $("statusText").textContent = "加载失败（" + (err ? err.message : "无数据") + "），请切换其他片源重试。";
+        renderGrid([], "热映片库");
+        return;
+      }
+      var list = data.list || [];
+      for (var i = 0; i < list.length; i++) {
+        list[i]._srcId = src.id;
+        list[i]._srcName = src.name;
+        list[i]._api = src.api;
+      }
+      $("statusText").textContent = src.name + " · 共 " + list.length + " 部";
+      renderGrid(list, "热映片库");
+    });
+  }
+
+  function doSearch(kw) {
+    kw = String(kw || "").replace(/^\s+|\s+$/g, "");
+    if (!kw) return loadHome();
+    showListSection();
+    $("statusText").textContent = "正在全网并发搜索《" + kw + "》…";
+    $("vodGrid").innerHTML = "";
+    var pool = sources.slice(0, 6);
+    var pending = pool.length;
+    var results = [];
+    for (var i = 0; i < pool.length; i++) {
+      (function (src) {
+        var url = buildVodUrl(src.api, { ac: "detail", wd: kw });
+        fetchJsonCompat(url, function (err, data) {
+          if (!err && data && data.list && data.list.length) {
+            for (var j = 0; j < data.list.length; j++) {
+              var item = data.list[j];
+              item._srcId = src.id;
+              item._srcName = src.name;
+              item._api = src.api;
+              results.push(item);
+            }
+          }
+          pending--;
+          $("statusText").textContent = "已找到 " + results.length + " 条结果" + (pending > 0 ? "（仍在查询剩余片源…）" : "");
+          renderGrid(results, "搜索：" + kw);
+        });
+      })(pool[i]);
+    }
+  }
+
+  function parsePlayGroups(vod) {
+    var froms = String(vod.vod_play_from || "默认线路").split("$$$");
+    var urls = String(vod.vod_play_url || "").split("$$$");
+    var groups = [];
+    for (var i = 0; i < urls.length; i++) {
+      var raw = String(urls[i] || "").replace(/^\s+|\s+$/g, "");
+      if (!raw) continue;
+      var eps = [];
+      var parts = raw.split("#");
+      for (var j = 0; j < parts.length; j++) {
+        var seg = parts[j];
+        if (!seg) continue;
+        var pos = seg.indexOf("$");
+        var name = pos >= 0 ? seg.slice(0, pos) : "第" + (j + 1) + "集";
+        var u = pos >= 0 ? seg.slice(pos + 1) : seg;
+        u = u.replace(/^\s+|\s+$/g, "");
+        if (/^https?:\/\//i.test(u)) {
+          eps.push({ name: name || ("第" + (j + 1) + "集"), url: u });
+        }
+      }
+      if (eps.length) {
+        groups.push({ name: froms[i] || ("线路" + (i + 1)), eps: eps });
+      }
+    }
+    return groups;
+  }
+
+  function saveHistory(vod, epIdx, timeSec) {
+    try {
+      var key = "nh_legacy_hist";
+      var raw = localStorage.getItem(key);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (!(arr instanceof Array)) arr = [];
+      var idKey = String(vod._srcId || "") + ":" + String(vod.vod_id || "");
+      var next = [{
+        vod_id: vod.vod_id,
+        vod_name: vod.vod_name,
+        vod_pic: vod.vod_pic,
+        vod_remarks: vod.vod_remarks,
+        vod_play_from: vod.vod_play_from,
+        vod_play_url: vod.vod_play_url,
+        vod_content: vod.vod_content,
+        _srcId: vod._srcId,
+        _srcName: vod._srcName,
+        _api: vod._api,
+        _epIdx: epIdx,
+        _time: Math.floor(timeSec || 0),
+        _at: (new Date()).getTime()
+      }];
+      for (var i = 0; i < arr.length && next.length < 30; i++) {
+        var oldKey = String(arr[i]._srcId || "") + ":" + String(arr[i].vod_id || "");
+        if (oldKey !== idKey) next.push(arr[i]);
+      }
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch (e) {}
+  }
+
+  function openVodDetail(item) {
+    var groups = parsePlayGroups(item);
+    if (!groups.length && item._api && item.vod_id) {
+      $("statusText").textContent = "正在读取《" + (item.vod_name || "") + "》详情…";
+      fetchJsonCompat(buildVodUrl(item._api, { ac: "detail", ids: item.vod_id }), function (err, data) {
+        if (!err && data && data.list && data.list[0]) {
+          var full = data.list[0];
+          full._srcId = item._srcId;
+          full._srcName = item._srcName;
+          full._api = item._api;
+          startPlayer(full, item._epIdx || 0, item._time || 0);
+        } else {
+          alert("无法获取该片源播放地址");
+        }
+      });
+      return;
+    }
+    startPlayer(item, item._epIdx || 0, item._time || 0);
+  }
+
+  function showListSection() {
+    var v = $("video");
+    try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {}
+    if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
+    $("playerSection").className = "hidden";
+    $("listSection").className = "";
+  }
+
+  function startPlayer(vod, epIdx, seekSec) {
+    var groups = parsePlayGroups(vod);
+    if (!groups.length) {
+      alert("当前片源暂无可播放地址");
+      return;
+    }
+    playState.vod = vod;
+    playState.groups = groups;
+    playState.groupIdx = 0;
+    playState.epIdx = Math.max(0, Math.min(groups[0].eps.length - 1, epIdx || 0));
+    playState.cues = [];
+    $("subOverlay").className = "sub-overlay hidden";
+
+    $("listSection").className = "hidden";
+    $("playerSection").className = "";
+    $("descPanel").innerHTML = "<strong>" + esc(vod.vod_name) + "</strong><p style='color:#a4a9b8;margin:6px 0 0'>" + esc(String(vod.vod_content || "").replace(/<[^>]+>/g, "")) + "</p>";
+    renderRoutes();
+    renderEpisodes();
+    playEpisode(playState.epIdx, seekSec || 0);
+    window.scrollTo(0, 0);
+  }
+
+  function renderRoutes() {
+    var html = "";
+    for (var i = 0; i < playState.groups.length; i++) {
+      html += '<button type="button" class="route-btn' + (i === playState.groupIdx ? " active" : "") + '" data-route="' + i + '">' + esc(playState.groups[i].name) + "</button>";
+    }
+    $("routeList").innerHTML = html;
+  }
+
+  function renderEpisodes() {
+    var eps = playState.groups[playState.groupIdx].eps;
+    var html = "";
+    for (var i = 0; i < eps.length; i++) {
+      html += '<button type="button" class="ep-btn' + (i === playState.epIdx ? " active" : "") + '" data-ep="' + i + '">' + esc(eps[i].name) + "</button>";
+    }
+    $("epList").innerHTML = html;
+  }
+
+  function playEpisode(idx, seekSec) {
+    var eps = playState.groups[playState.groupIdx].eps;
+    if (!eps[idx]) return;
+    playState.epIdx = idx;
+    renderEpisodes();
+    var ep = eps[idx];
+    $("playTitle").textContent = (playState.vod.vod_name || "") + " · " + ep.name;
+    var v = $("video");
+    if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
+
+    var isM3u8 = /\.m3u8(\?|$)/i.test(ep.url);
+    var canNativeHls = !!(v.canPlayType && v.canPlayType("application/vnd.apple.mpegurl"));
+    if (isM3u8 && !canNativeHls && window.Hls && window.Hls.isSupported()) {
+      hlsInstance = new window.Hls();
+      hlsInstance.loadSource(ep.url);
+      hlsInstance.attachMedia(v);
+      hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
+        if (seekSec > 2) { try { v.currentTime = seekSec; } catch (e) {} }
+        try { v.play(); } catch (e) {}
+      });
+      hlsInstance.on(window.Hls.Events.ERROR, function (_ev, data) {
+        if (data && data.fatal) {
+          try { hlsInstance.destroy(); } catch (e) {}
+          hlsInstance = null;
+          v.src = ep.url;
+          try { v.play(); } catch (e) {}
+        }
+      });
+    } else {
+      v.src = ep.url;
+      v.onloadedmetadata = function () {
+        if (seekSec > 2 && isFinite(v.duration) && seekSec < v.duration) {
+          try { v.currentTime = seekSec; } catch (e) {}
+        }
+      };
+      try { v.play(); } catch (e) {}
+    }
+    saveHistory(playState.vod, idx, seekSec || 0);
+  }
+
+  function seekDelta(sec) {
+    var v = $("video");
+    if (!v || !isFinite(v.duration) || v.duration <= 0) return;
+    var next = Math.max(0, Math.min(v.duration - 0.5, (v.currentTime || 0) + sec));
+    v.currentTime = next;
+  }
+
+  function parseTimeSec(raw) {
+    var p = String(raw || "").replace(",", ".").split(":");
+    if (p.length === 3) return (+p[0] || 0) * 3600 + (+p[1] || 0) * 60 + (+p[2] || 0);
+    if (p.length === 2) return (+p[0] || 0) * 60 + (+p[1] || 0);
+    return NaN;
+  }
+
+  function parseSrtVtt(text) {
+    var clean = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n+/i, "");
+    var blocks = clean.split(/\n{2,}/);
+    var cues = [];
+    for (var i = 0; i < blocks.length; i++) {
+      var lines = blocks[i].split("\n");
+      var tIdx = -1;
+      for (var j = 0; j < lines.length; j++) {
+        if (lines[j].indexOf("-->") >= 0) { tIdx = j; break; }
+      }
+      if (tIdx < 0) continue;
+      var pair = lines[tIdx].split("-->");
+      var s = parseTimeSec(pair[0].replace(/^\s+|\s+$/g, "").split(/\s+/)[0]);
+      var e = parseTimeSec(pair[1].replace(/^\s+|\s+$/g, "").split(/\s+/)[0]);
+      var body = lines.slice(tIdx + 1).join("\n").replace(/<[^>]+>/g, "").replace(/^\s+|\s+$/g, "");
+      if (isFinite(s) && isFinite(e) && e > s && body) cues.push({ start: s, end: e, text: body });
+    }
+    return cues;
+  }
+
+  $("vodGrid").onclick = function (e) {
+    var target = e.target;
+    while (target && target !== $("vodGrid") && (!target.getAttribute || target.getAttribute("data-idx") === null)) {
+      target = target.parentNode;
+    }
+    if (!target || target === $("vodGrid")) return;
+    var item = currentItems[+target.getAttribute("data-idx")];
+    if (item) openVodDetail(item);
+  };
+
+  $("routeList").onclick = function (e) {
+    var g = e.target && e.target.getAttribute && e.target.getAttribute("data-route");
+    if (g === null) return;
+    playState.groupIdx = +g;
+    renderRoutes();
+    renderEpisodes();
+    playEpisode(0, 0);
+  };
+
+  $("epList").onclick = function (e) {
+    var idx = e.target && e.target.getAttribute && e.target.getAttribute("data-ep");
+    if (idx === null) return;
+    playEpisode(+idx, 0);
+  };
+
+  $("searchForm").onsubmit = function (e) {
+    e.preventDefault();
+    doSearch($("searchInput").value);
+  };
+  $("btnHome").onclick = loadHome;
+  $("btnRefresh").onclick = loadHome;
+  $("sourceSelect").onchange = loadHome;
+  $("btnClosePlayer").onclick = showListSection;
+  $("btnPlayToggle").onclick = function () {
+    var v = $("video");
+    if (v.paused) { try { v.play(); } catch (e) {} } else { v.pause(); }
+  };
+  $("btnRw15").onclick = function () { seekDelta(-15); };
+  $("btnFw30").onclick = function () { seekDelta(30); };
+  $("btnFw60").onclick = function () { seekDelta(60); };
+  $("btnNextEp").onclick = function () {
+    var eps = playState.groups[playState.groupIdx].eps;
+    if (playState.epIdx + 1 < eps.length) playEpisode(playState.epIdx + 1, 0);
+  };
+  $("btnFs").onclick = function () {
+    var el = $("video");
+    if (el.requestFullscreen) el.requestFullscreen();
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    else if (el.webkitEnterFullscreen) el.webkitEnterFullscreen();
+  };
+  $("btnHistory").onclick = function () {
+    showListSection();
+    try {
+      var raw = localStorage.getItem("nh_legacy_hist");
+      var arr = raw ? JSON.parse(raw) : [];
+      $("statusText").textContent = "本地观看历史（" + arr.length + " 条）";
+      renderGrid(arr, "观看历史");
+    } catch (e) {
+      renderGrid([], "观看历史");
+    }
+  };
+  $("subFile").onchange = function (e) {
+    var file = e.target.files && e.target.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      playState.cues = parseSrtVtt(reader.result);
+      $("subOverlay").className = playState.cues.length ? "sub-overlay" : "sub-overlay hidden";
+    };
+    reader.readAsText(file);
+  };
+  $("btnClearSub").onclick = function () {
+    playState.cues = [];
+    $("subOverlay").className = "sub-overlay hidden";
+  };
+
+  var lastSavedAt = 0;
+  $("video").ontimeupdate = function () {
+    var v = $("video");
+    var now = (new Date()).getTime();
+    if (playState.vod && now - lastSavedAt > 5000 && v.currentTime > 2) {
+      lastSavedAt = now;
+      saveHistory(playState.vod, playState.epIdx, v.currentTime);
+    }
+    if (!playState.cues.length) return;
+    var t = v.currentTime || 0;
+    var hit = "";
+    for (var i = 0; i < playState.cues.length; i++) {
+      var c = playState.cues[i];
+      if (t >= c.start && t <= c.end) { hit = c.text; break; }
+    }
+    $("subOverlay").textContent = hit;
+    $("subOverlay").className = hit ? "sub-overlay" : "sub-overlay hidden";
+  };
+
+  loadSources(loadHome);
+})();
+</script>
+</body>
+</html>

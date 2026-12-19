@@ -10,6 +10,14 @@
 <title>NovaHub · 星隅</title>
 <script>
 (function(){
+  try {
+    new Function("const a = (x = 1) => x?.b ?? 2; return `ok${a()}`;");
+    if (typeof window.fetch !== "function" || typeof window.Promise !== "function") throw 1;
+  } catch (e) {
+    if (!/[?&]modern=1/.test(location.search) && !/legacy\.html$/i.test(location.pathname)) {
+      location.replace("legacy.html" + location.search);
+    }
+  }
   setTimeout(function() {
     var s = document.getElementById('nhSplash');
     if (s) s.remove();
@@ -17,7 +25,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=2026121903">
+<link rel="stylesheet" href="style.css?v=2026121904">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -187,10 +195,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=2026121903"></script>
-<script src="seed_data.js?v=2026121903"></script>
-<script src="source_importer.js?v=2026121903"></script>
-<script src="local_engine.js?v=2026121903"></script>
-<script src="app.js?v=2026121903"></script>
+<script src="history_state.js?v=2026121904"></script>
+<script src="seed_data.js?v=2026121904"></script>
+<script src="source_importer.js?v=2026121904"></script>
+<script src="local_engine.js?v=2026121904"></script>
+<script src="app.js?v=2026121904"></script>
 </body>
 </html>

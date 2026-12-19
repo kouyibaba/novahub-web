@@ -88,3 +88,17 @@ test('admin.html inline script parses cleanly and exposes online presence UI', (
   assert.ok(adminSource.includes('id="accessGateEnabled"'));
   assert.ok(adminSource.includes('id="btnSaveGate"'));
 });
+
+test('legacy.html strictly uses ES5 JS and Android 5.1 compatible CSS', () => {
+  const legacy = fs.readFileSync('legacy.html', 'utf8');
+  const styleMatch = legacy.match(/<style>([\s\S]*?)<\/style>/);
+  assert.ok(styleMatch);
+  const css = styleMatch[1];
+  assert.doesNotMatch(css, /\bvar\(--|display\s*:\s*grid\b|aspect-ratio\s*:|\bgap\s*:|100dvh/);
+  const scriptMatches = [...legacy.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scriptMatches.length, 1);
+  const js = scriptMatches[0][1];
+  new vm.Script(js);
+  const codeWithoutStrings = js.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+  assert.doesNotMatch(codeWithoutStrings, /\b(?:const|let|class|async|await)\b|=>|`|\?\?|\?\./);
+});
