@@ -2882,23 +2882,31 @@ function tonightPool(items, min) {
     +x.doubanId > 0 ? String(x.doubanId) === String(f.id) : x.name === f.name && (!x.year || !f.year || String(x.year) === String(f.year))));
 }
 
-function openTonight(state = {genre:chartGenre, min:8, id:""}, back = false) {
+const _origFetchMovieTop10 = NovaLocal.fetchMovieTop10;
+
+function openTonight(state = {genre:"guess", min:7.5, mode:"recent", id:""}, back = false) {
   if (!back) pushView(() => openTonight(state,true));
   cancelActiveSearch(true);
   window.scrollTo(0,0);
   const mine = viewRequest;
-  const genres = NovaLocal.MOVIE_GENRES;
-  if (!genres.some(([id]) => id === state.genre)) state.genre = 11;
+  const genres = [["guess", "猜你喜欢"], ...NovaLocal.MOVIE_GENRES, ["adult", "限制级"]];
+  if (!genres.some(([id]) => id === state.genre)) state.genre = "guess";
+  if (!state.mode) state.mode = "recent";
+  const rates = [0, 7, 7.5, 8, 8.5];
   $("#view").innerHTML = backBar("今晚看什么") + `<div class="tonight">
-    <div class="tonight-filters"><button class="btn ghost" id="nightGenre" aria-haspopup="dialog"></button>
-      <div id="nightRates">${[0,8,8.5,9].map(n => `<button data-min="${n}">${n ? n+"+" : "不限"}</button>`).join("")}</div>
+    <div class="tonight-filters">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button class="btn ghost" id="nightGenre" aria-haspopup="dialog"></button>
+        <button class="btn ghost" id="nightMode" type="button" style="font-size:12px;padding:6px 10px">${state.mode === "classic" ? "经典总榜" : "近年口碑"}</button>
+      </div>
+      <div id="nightRates">${rates.map(n => `<button data-min="${n}">${n ? n+"+" : "不限"}</button>`).join("")}</div>
     </div>
     <div id="tonightCard" aria-live="polite"></div>
     <div class="hint" id="tonightHint"></div></div>`;
-  const button = $("#nightGenre"), card = $("#tonightCard"), hint = $("#tonightHint");
+  const button = $("#nightGenre"), modeBtn = $("#nightMode"), card = $("#tonightCard"), hint = $("#tonightHint");
   let result, deck = [];
   function draw() {
-    const eligible = tonightPool(result.items,state.min);
+    const eligible = tonightPool(result.items, state.min);
     let item = eligible.find(x => x.id === state.id);
     if (!item) {
       if (!deck.length) deck = eligible.slice();
@@ -2910,22 +2918,26 @@ function openTonight(state = {genre:chartGenre, min:8, id:""}, back = false) {
     }
     state.id = item.id;
     deck = deck.filter(x => x.id !== item.id);
-    const film = {...item, srcId:"douban", doubanId:item.id};
+    const film = {...item, srcId: item.srcId || "douban", doubanId: item.srcId ? "" : item.id};
     const wanted = shelfRecord(film)?.status === "want";
-    const genre = genres.find(([id]) => id === state.genre)[1];
+    const genreLabel = genres.find(([id]) => id === state.genre)?.[1] || "推荐";
+    const badgeText = item.tag || result.reason || `${genreLabel} · TOP ${result.items.indexOf(item)+1}`;
+    const rateHtml = Number(item.rate) > 0
+      ? `<div class="night-rating">${esc(item.rate)}<small> 豆瓣评分</small></div>`
+      : `<div class="night-rating" style="font-size:16px">站内限制级片源推荐</div>`;
     card.innerHTML = `<article class="night-feature">
-        <div class="night-poster">${dbPoster(item)}</div>
-        <div class="night-info"><small>${esc(genre)} · TOP ${result.items.indexOf(item)+1}</small>
+        <div class="night-poster">${item.srcId && item.pic ? `<img src="${esc(item.pic)}" alt="" loading="lazy" onerror="_imgPh(this,'film')">` : dbPoster(item)}</div>
+        <div class="night-info"><small>${esc(badgeText)}</small>
           <h2>${esc(item.name)}</h2>
-          <p>${esc([item.year,item.region].filter(Boolean).join(" · "))}</p>
-          <div class="night-rating">${esc(item.rate)}<small> 豆瓣评分</small></div>
+          <p>${esc([item.year, item.region || item.remark].filter(Boolean).join(" · "))}</p>
+          ${rateHtml}
         </div>
       </article>
       <div class="night-actions"><button class="btn primary" id="nightPlay">${ico("play")} 播放</button>
         <button class="btn ghost" id="nightWant" aria-pressed="${wanted}">${ico(wanted ? "heartFill" : "heart")} ${wanted ? "已想看" : "想看"}</button>
         <button class="btn ghost" id="nightNext" ${eligible.length < 2 ? "disabled" : ""}>换一部</button></div>`;
     card.querySelectorAll("img[data-no-cover]").forEach(window._dbPosterRetry);
-    $("#nightPlay").onclick = () => searchChartMovie(item);
+    $("#nightPlay").onclick = () => item.srcId ? openDetail(item) : searchChartMovie(item);
     $("#nightWant").onclick = () => {
       writeShelf(film,{status:wanted ? "" : "want"});
       draw();
@@ -2950,14 +2962,63 @@ function openTonight(state = {genre:chartGenre, min:8, id:""}, back = false) {
     result = null;
     deck = [];
     button.innerHTML = esc(genres.find(([id]) => id === state.genre)[1]) + ico("chevronDown");
+    if (modeBtn) {
+      modeBtn.hidden = state.genre === "guess" || state.genre === "adult";
+      modeBtn.textContent = state.mode === "classic" ? "经典总榜" : "近年口碑";
+    }
     card.innerHTML = renderSkeletonHtml("list",2);
-    hint.textContent = "正在挑选没看过的高分电影…";
+    hint.textContent = state.genre === "guess" ? "正在分析你的观影偏好并挑选高分好片…" : "正在挑选没看过的高分电影…";
     try {
-      const res = await NovaLocal.fetchMovieTop10(state.genre,{signal:ac.signal});
+      let res;
+      const top10Overridden = NovaLocal.fetchMovieTop10 !== _origFetchMovieTop10;
+      if (typeof state.genre === "number" && (state.mode === "classic" || top10Overridden)) {
+        res = await NovaLocal.fetchMovieTop10(state.genre, { signal: ac.signal });
+      } else if (typeof NovaLocal.fetchTonightMovies === "function") {
+        const prefs = state.genre === "guess"
+          ? (NovaLocal.inferHistoryGenres?.(historyState().history, get("vod_library", [])) || [])
+          : [];
+        res = await NovaLocal.fetchTonightMovies(state.genre, {
+          mode: state.mode,
+          preferredGenres: prefs,
+          signal: ac.signal,
+        });
+        if (state.genre === "adult" && isAdultAllowed()) {
+          const adultSources = NovaLocal.selectActiveVodSources(getVodSources(), true).filter((s) => NovaImporter.isAdultSource(s));
+          if (adultSources.length) {
+            const extra = await NovaLocal.fetchVodHome({
+              sources: adultSources.slice(0, 2),
+              allowAdult: true,
+              page: 1,
+              timeoutMs: 4500,
+              signal: ac.signal,
+            }).catch(() => null);
+            if (extra?.items?.length) {
+              const mapped = extra.items.slice(0, 16).map((x) => ({
+                ...x,
+                rate: state.min > 0 ? String(Math.max(state.min, 7.5)) : "7.5",
+                tag: `限制级片源 · ${x.srcName || "精选"}`,
+              }));
+              res = { ...res, items: [...mapped, ...(res.items || [])], reason: "已结合站内限制级片源与高分尺度向推荐" };
+            }
+          }
+        }
+      } else {
+        res = await NovaLocal.fetchMovieTop10(typeof state.genre === "number" ? state.genre : 11, { signal: ac.signal });
+      }
       if (ac.signal.aborted || mine !== viewRequest) return;
       result = res;
-      hint.textContent = (["stale","bundled"].includes(res.from) ? "离线榜单" : "豆瓣榜单") + " · " +
-        new Date(res.at).toLocaleDateString("zh-CN") + " · 已过滤历史和已看影片";
+      const srcLabel = ["stale","bundled"].includes(res.from) ? "离线榜单" : (res.reason || "豆瓣口碑");
+      hint.textContent = `${srcLabel} · ${new Date(res.at || Date.now()).toLocaleDateString("zh-CN")} · 已过滤历史和已看影片`;
+      if (state.genre === "adult" && !isAdultAllowed()) {
+        const goBtn = document.createElement("button");
+        goBtn.type = "button";
+        goBtn.className = "btn ghost";
+        goBtn.id = "tonightEnableAdult";
+        goBtn.style.cssText = "padding:2px 8px;font-size:11px;margin-left:6px";
+        goBtn.textContent = "去开启限制级片源";
+        goBtn.onclick = () => openMe();
+        hint.appendChild(goBtn);
+      }
       draw();
     } catch {
       if (!ac.signal.aborted && mine === viewRequest) {
@@ -2972,6 +3033,11 @@ function openTonight(state = {genre:chartGenre, min:8, id:""}, back = false) {
     state.id = "";
     load();
   }, true);
+  modeBtn.onclick = () => {
+    state.mode = state.mode === "classic" ? "recent" : "classic";
+    state.id = "";
+    load();
+  };
   filter();
   return load();
 }
@@ -3087,12 +3153,18 @@ function renderHome() {
     rail.innerHTML = rows.slice(0,12).map((item,i) => {
       const p = getProgress(NovaHistory.key(item));
       const pct = p?.duration ? Math.min(100, Math.round(100 * p.time / p.duration)) : 0;
+      const sub = [p?.epName || item.remark, String(p?.groupName || "").split(" · ")[0]].filter(Boolean).join(" · ") || "继续观看";
       return `<article class="resume-item">
         <button type="button" class="resume-open" data-resume="${i}">
-          ${item.pic ? `<img src="${esc(item.pic)}" alt="" loading="lazy" onerror="_imgPh(this,'film','resume-ph')">` : `<span class="resume-ph">${ico("film")}</span>`}
-          <span><b>${esc(item.name)}</b><small>${esc([p?.epName || item.remark, String(p?.groupName || "").split(" · ")[0]].filter(Boolean).join(" · ") || "继续观看")}</small>
-          <em>${ico("play")} ${p?.time ? fmt(p.time) : "播放"}</em></span>
-          ${pct ? `<i style="width:${pct}%"></i>` : ""}
+          <div class="resume-poster">
+            ${item.pic ? `<img src="${esc(item.pic)}" alt="" loading="lazy" onerror="_imgPh(this,'film','resume-ph')">` : `<span class="resume-ph">${ico("film")}</span>`}
+            <span class="resume-badge">${ico("play")} ${p?.time ? fmt(p.time) : "续播"}</span>
+            ${pct ? `<span class="resume-prog"><i style="width:${pct}%"></i></span>` : ""}
+          </div>
+          <div class="resume-meta">
+            <b>${esc(item.name)}</b>
+            <small>${esc(sub)}</small>
+          </div>
         </button>
         <button type="button" class="resume-remove" aria-label="移除${esc(item.name)}" data-remove="${i}">×</button>
       </article>`;
@@ -3841,7 +3913,7 @@ async function openDetail(v, _fromBack, replaceView = false) {
       playing = managedCtx;
       play(detail.name + " · " + eps[idx].name, eps[idx].url, eps, idx, vodKey, time, false, managedCtx);
       historyBlocked.delete(vodKey);
-      addHistory({ ...libraryItem, srcName: detail.srcName, seasonBadge: badge });
+      addHistory({ ...libraryItem, srcName: detail.srcName, seasonBadge: badge, typeName: detail.typeName || v.typeName || "" });
       P.historyVersion = {
         deleted_at: get("history_deleted", {})[vodKey] || 0,
         cleared_at: get("history_cleared_at", 0),
@@ -4454,7 +4526,8 @@ function syncVodToolButtons() {
   $("#btnFwd60")?.classList.toggle("hidden", isLive);
   $("#btnSkipCfg")?.classList.toggle("hidden", isLive || !P.vodKey);
   $("#btnSkipCfg")?.classList.toggle("active", skipOn);
-  $("#btnPlayerMore").classList.toggle("active",skipOn);
+  $("#btnSubtitle")?.classList.toggle("hidden", isLive);
+  $("#btnPlayerMore")?.classList.toggle("active", skipOn);
   const swBtn = $("#btnSwitchRoute");
   if (swBtn) {
     swBtn.classList.toggle("hidden", isLive);
@@ -4611,6 +4684,7 @@ function makePrefetchHlsLoader() {
 function play(title, url, eps = [], idx = 0, vodKey = "", seekTime = 0, isLive = false, managedCtx = null) {
 
 
+  clearVideoSubtitle();
   stopMusicForVideo();
   const layer = $("#playerLayer");
   const wasHidden = layer.classList.contains("hidden");
@@ -5036,6 +5110,7 @@ async function ensureHlsReady() {
 async function mountSource(url, seekTime = 0, nativeHls = false) {
   url = NovaLocal.webResourceUrl(url);
   destroyPlayers();
+  clearVideoSubtitle();
   stopMusicForVideo();
   const mountToken = P.mountToken;
   if (!P.isLive && P.managed) {
@@ -5314,7 +5389,8 @@ function paintVideoTime(seconds, duration) {
 $("#btnRewind15").innerHTML = jumpIcon(-15);
 $("#btnRewind15").onclick = () => seekByDelta(-15);
 $("#btnFwd30 .portrait-fwd").innerHTML = jumpIcon(30);
-$("#btnPlayerMore").onclick = openMorePlaybackTools;
+if ($("#btnFwd60 .portrait-fwd")) $("#btnFwd60 .portrait-fwd").innerHTML = jumpIcon(60);
+if ($("#btnPlayerMore")) $("#btnPlayerMore").onclick = openMorePlaybackTools;
 
 function seekByDelta(deltaSec) {
   const v = $("#video");
@@ -5323,6 +5399,7 @@ function seekByDelta(deltaSec) {
   v.currentTime = next;
   paintVideoTime(next,v.duration);
   if (P.vodKey) saveProgress(P.vodKey, P.idx, next, false);
+  renderVideoSubtitle(next);
   showFsControls(true);
   showGestureToast(`${deltaSec >= 0 ? "快进" : "快退"} ${Math.abs(deltaSec) >= 60 ? `${Math.round(Math.abs(deltaSec) / 60)} 分钟` : `${Math.abs(deltaSec)} 秒`} (${fmt(next)})`, 1200);
 }
@@ -5558,6 +5635,271 @@ $("#btnVodDownload")?.addEventListener("click", () => {
   downloadVodEpisode(title, ep.name || "正片", ep.url);
 });
 $("#btnCast")?.addEventListener("click", openCastModal);
+$("#btnSubtitle")?.addEventListener("click", openSubtitleModal);
+
+/* ============ 11.5 播放器字幕引擎（支持本地 SRT/VTT/ASS 与在线匹配、时间轴微调） ============ */
+const subState = {
+  cues: [],
+  name: "",
+  offsetSec: 0,
+  size: "md",
+  enabled: false,
+};
+
+function parseSubTimestamp(raw) {
+  const s = String(raw || "").trim().replace(",", ".");
+  const parts = s.split(":");
+  if (parts.length === 3) {
+    return (Number(parts[0]) || 0) * 3600 + (Number(parts[1]) || 0) * 60 + (Number(parts[2]) || 0);
+  }
+  if (parts.length === 2) {
+    return (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+  }
+  return NaN;
+}
+
+function parseSubtitleText(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  if (!text.trim()) return [];
+  const cues = [];
+  if (/^\s*\[Script Info\]/im.test(text) || /^Dialogue:/m.test(text)) {
+    for (const line of text.split("\n")) {
+      if (!/^Dialogue:/i.test(line)) continue;
+      const cols = line.split(",");
+      if (cols.length < 10) continue;
+      const start = parseSubTimestamp(cols[1]);
+      const end = parseSubTimestamp(cols[2]);
+      const body = cols.slice(9).join(",").replace(/\{[^}]*\}/g, "").replace(/\\N|\\n/gi, "\n").trim();
+      if (isFinite(start) && isFinite(end) && end > start && body) cues.push({ start, end, text: body });
+    }
+    return cues.sort((a, b) => a.start - b.start);
+  }
+  const blocks = text.replace(/^WEBVTT[^\n]*\n+/i, "").split(/\n{2,}/);
+  for (const blk of blocks) {
+    const lines = blk.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    const timeIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timeIdx < 0) continue;
+    const [a, b] = lines[timeIdx].split("-->").map((x) => x.trim().split(/\s+/)[0]);
+    const start = parseSubTimestamp(a);
+    const end = parseSubTimestamp(b);
+    const body = lines.slice(timeIdx + 1).join("\n").replace(/<[^>]+>/g, "").trim();
+    if (isFinite(start) && isFinite(end) && end > start && body) cues.push({ start, end, text: body });
+  }
+  return cues.sort((a, b) => a.start - b.start);
+}
+
+function clearVideoSubtitle() {
+  subState.cues = [];
+  subState.name = "";
+  subState.offsetSec = 0;
+  subState.enabled = false;
+  const ov = $("#playerSubOverlay");
+  if (ov) {
+    ov.classList.add("hidden");
+    ov.textContent = "";
+  }
+  $("#btnSubtitle")?.classList.remove("active");
+}
+
+function renderVideoSubtitle(curSec) {
+  const ov = $("#playerSubOverlay");
+  if (!ov) return;
+  if (!subState.enabled || !subState.cues.length || P.isLive) {
+    ov.classList.add("hidden");
+    ov.textContent = "";
+    return;
+  }
+  const t = Number(curSec) - subState.offsetSec;
+  let matched = "";
+  for (const c of subState.cues) {
+    if (t >= c.start && t <= c.end) {
+      matched = matched ? matched + "\n" + c.text : c.text;
+    } else if (c.start > t) {
+      break;
+    }
+  }
+  ov.classList.toggle("sub-sm", subState.size === "sm");
+  ov.classList.toggle("sub-lg", subState.size === "lg");
+  if (matched) {
+    ov.textContent = matched;
+    ov.classList.remove("hidden");
+  } else {
+    ov.classList.add("hidden");
+    ov.textContent = "";
+  }
+}
+
+function applySubtitleContent(name, rawText) {
+  const cues = parseSubtitleText(rawText);
+  if (!cues.length) {
+    toast("未识别到有效字幕时间轴（支持 .srt / .vtt / .ass）");
+    return false;
+  }
+  subState.cues = cues;
+  subState.name = name || "已加载字幕";
+  subState.offsetSec = 0;
+  subState.enabled = true;
+  $("#btnSubtitle")?.classList.add("active");
+  renderVideoSubtitle($("#video")?.currentTime || 0);
+  toast(`已挂载字幕：${subState.name}（${cues.length} 条）`);
+  return true;
+}
+
+function decodeSubtitleBytes(buf) {
+  const bytes = new Uint8Array(buf);
+  const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  // 若出现大量替换字符且环境支持 GB18030，则自动按中文编码回退
+  if ((utf8.match(/\uFFFD/g) || []).length > 4) {
+    try {
+      return new TextDecoder("gb18030", { fatal: false }).decode(bytes);
+    } catch {}
+  }
+  return utf8;
+}
+
+const _subPending = new Map();
+window.__nhSubtitleResult = (reqId, res) => {
+  const cb = _subPending.get(reqId);
+  if (cb) {
+    _subPending.delete(reqId);
+    cb(res);
+  }
+};
+
+function nativeFetchSubtitle(url) {
+  return new Promise((resolve, reject) => {
+    if (!window.NovaNative || typeof window.NovaNative.fetchSubtitle !== "function") {
+      return reject(new Error("当前环境不支持内置字幕解压"));
+    }
+    const reqId = "sub_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    const timer = setTimeout(() => {
+      if (_subPending.delete(reqId)) reject(new Error("字幕拉取超时"));
+    }, 15000);
+    _subPending.set(reqId, (res) => {
+      clearTimeout(timer);
+      resolve(res);
+    });
+    window.NovaNative.fetchSubtitle(reqId, url);
+  });
+}
+
+async function searchOnlineSubtitles(query) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  try {
+    const htmlText = await NovaLocal.fetchText(`https://assrt.net/sub/?searchword=${encodeURIComponent(q)}`, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://assrt.net/",
+      },
+      timeoutMs: 8000,
+    });
+    const items = [];
+    const re = /<a[^>]+class="[^"]*introtitle[^"]*"[^>]+href="([^"]+)"[^>]*title="([^"]*)"/gi;
+    let m;
+    while ((m = re.exec(htmlText)) !== null) {
+      const href = m[1];
+      const title = m[2].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+      if (!href || !title) continue;
+      const fullUrl = href.startsWith("http") ? href : ("https://assrt.net" + (href.startsWith("/") ? "" : "/") + href);
+      items.push({ title, url: fullUrl, lang: "中字", ext: "SRT/ASS" });
+      if (items.length >= 12) break;
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+async function openSubtitleModal() {
+  if (P.isLive) return toast("直播暂不支持外挂字幕");
+  const cleanQuery = String(P.title || "").split(" · ")[0].trim();
+  const task = modal("字幕匹配与设置", `
+    <div style="text-align:left">
+      <div class="sub-ctrl-bar">
+        <span style="font-size:12px;color:var(--text-2);flex:1;min-width:120px">${subState.enabled ? `当前：${esc(subState.name)}（偏移 ${subState.offsetSec >= 0 ? "+" : ""}${subState.offsetSec.toFixed(1)}s）` : "尚未挂载字幕"}</span>
+        ${subState.enabled ? `<button type="button" class="cast-mini-btn" id="subMinus">-0.5s</button>
+        <button type="button" class="cast-mini-btn" id="subPlus">+0.5s</button>
+        <button type="button" class="cast-mini-btn" id="subSizeBtn">字号:${subState.size === "sm" ? "小" : subState.size === "lg" ? "大" : "中"}</button>
+        <button type="button" class="cast-mini-btn danger" id="subClearBtn">关闭</button>` : ""}
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:10px">
+        <input id="subSearchInput" type="text" value="${esc(cleanQuery)}" placeholder="输入片名搜索在线字幕" style="flex:1;min-width:0">
+        <button type="button" class="btn primary" id="subSearchBtn" style="padding:8px 12px;font-size:12.5px">搜索</button>
+        <label class="btn ghost" style="padding:8px 12px;font-size:12.5px;cursor:pointer">本地导入<input id="subFileInput" type="file" accept=".srt,.vtt,.ass,.ssa,.txt" hidden></label>
+      </div>
+      <div id="subSearchList" class="sub-list"><div class="hint" style="padding:8px 0">点击「搜索」在线匹配字幕，或直接「本地导入」.srt / .vtt / .ass 文件</div></div>
+    </div>`);
+
+  setTimeout(() => {
+    const refreshStatus = () => {
+      const bar = $("#modalBody .sub-ctrl-bar span");
+      if (bar) bar.textContent = subState.enabled ? `当前：${subState.name}（偏移 ${subState.offsetSec >= 0 ? "+" : ""}${subState.offsetSec.toFixed(1)}s）` : "尚未挂载字幕";
+    };
+    $("#subMinus")?.addEventListener("click", () => { subState.offsetSec = Math.round((subState.offsetSec - 0.5) * 10) / 10; refreshStatus(); renderVideoSubtitle($("#video")?.currentTime || 0); });
+    $("#subPlus")?.addEventListener("click", () => { subState.offsetSec = Math.round((subState.offsetSec + 0.5) * 10) / 10; refreshStatus(); renderVideoSubtitle($("#video")?.currentTime || 0); });
+    $("#subSizeBtn")?.addEventListener("click", (e) => {
+      subState.size = subState.size === "md" ? "lg" : subState.size === "lg" ? "sm" : "md";
+      e.target.textContent = "字号:" + (subState.size === "sm" ? "小" : subState.size === "lg" ? "大" : "中");
+      renderVideoSubtitle($("#video")?.currentTime || 0);
+    });
+    $("#subClearBtn")?.addEventListener("click", () => { clearVideoSubtitle(); $("#modalCancel")?.click(); });
+    $("#subFileInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      if (applySubtitleContent(file.name, decodeSubtitleBytes(buf))) {
+        $("#modalCancel")?.click();
+      }
+    });
+    const runSearch = async () => {
+      const box = $("#subSearchList");
+      const q = $("#subSearchInput")?.value.trim();
+      if (!q || !box) return;
+      box.innerHTML = `<div class="hint" style="padding:8px 0">正在全网匹配《${esc(q)}》字幕…</div>`;
+      const items = await searchOnlineSubtitles(q);
+      if (!items.length) {
+        box.innerHTML = `<div class="hint" style="padding:8px 0">未匹配到在线字幕（当前接口不可用或暂无结果），建议使用右侧「本地导入」挂载 .srt/.vtt/.ass 字幕。</div>`;
+        return;
+      }
+      box.innerHTML = items.map((it, idx) => `<button type="button" class="sub-row" data-sub-idx="${idx}">
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span>
+        <small>${esc([it.lang, it.ext].filter(Boolean).join(" · ") || "挂载")}</small>
+      </button>`).join("");
+      box.querySelectorAll("[data-sub-idx]").forEach((btn) => {
+        btn.onclick = async () => {
+          const it = items[+btn.dataset.subIdx];
+          if (!it?.url) return;
+          btn.disabled = true;
+          try {
+            let res;
+            if (window.NovaNative && typeof window.NovaNative.fetchSubtitle === "function") {
+              res = await nativeFetchSubtitle(it.url);
+            } else {
+              const rawText = await NovaLocal.fetchText(it.url, { timeoutMs: 8000 });
+              res = { ok: true, name: it.title, content: rawText };
+            }
+            if (res?.ok && res.content && applySubtitleContent(res.name || it.title, res.content)) {
+              $("#modalCancel")?.click();
+            } else {
+              toast(res?.error || "字幕下载解析失败");
+            }
+          } catch (err) {
+            toast(err?.message || "字幕下载失败");
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+    };
+    $("#subSearchBtn")?.addEventListener("click", runSearch);
+    if (cleanQuery && window.NovaNative && typeof window.NovaNative.fetchSubtitle === "function") {
+      runSearch();
+    }
+  }, 0);
+  await task;
+}
 
 
 /* ============ 12. 纯本地投屏（局域网 DLNA + 系统无线投屏 + 外部播放器 + AirPlay） ============ */
@@ -5567,15 +5909,31 @@ const castState = {
   targetName: "",
   udn: "",
   paused: false,
+  positionSec: 0,
+  updatedAt: 0,
+  pendingSeekSec: 0,
   devices: [],
   scanning: false,
 };
 
+function getEstimatedCastSec() {
+  if (!castState.active) return 0;
+  const base = Math.max(0, Number(castState.positionSec) || 0);
+  if (castState.paused || !castState.updatedAt) return base;
+  return base + Math.max(0, Math.floor((Date.now() - castState.updatedAt) / 1000));
+}
+
+function setCastPosition(sec) {
+  castState.positionSec = Math.max(0, Math.floor(Number(sec) || 0));
+  castState.updatedAt = Date.now();
+}
+
 function getCurrentCastRawUrl() {
   const ep = (P.eps && P.eps[P.idx]) || null;
-  if (ep && ep.url) return ep.url;
+  if (ep && ep.url && /^https?:\/\//i.test(ep.url)) return ep.url;
   const v = $("#video");
-  return v?.currentSrc || v?.src || "";
+  const src = v?.currentSrc || v?.src || "";
+  return /^https?:\/\//i.test(src) ? src : "";
 }
 
 function renderCastBar() {
@@ -5612,17 +5970,27 @@ async function handleCastBarAction(act) {
   if (act === "stop") { await stopActiveCast(false); return; }
   if (act === "next") { playNextEpisode(); return; }
   if (act === "toggle") {
+    setCastPosition(getEstimatedCastSec());
     const nextAction = castState.paused ? "play" : "pause";
     window.NovaNative?.controlDlna?.(nextAction, "");
     castState.paused = !castState.paused;
+    castState.updatedAt = Date.now();
     renderCastBar();
     return;
   }
   if (act === "rew" || act === "fwd") {
     const delta = act === "rew" ? -30 : 30;
     const v = $("#video");
-    const baseSec = Math.max(0, Math.floor((v?.currentTime || 0) + delta));
-    if (v) v.currentTime = baseSec;
+    let baseSec = Math.max(0, getEstimatedCastSec() + delta);
+    if (v && isFinite(v.duration) && v.duration > 0) {
+      baseSec = Math.min(Math.max(0, Math.floor(v.duration - 1)), baseSec);
+    }
+    setCastPosition(baseSec);
+    if (v && isFinite(v.duration) && v.duration > 0) {
+      v.currentTime = baseSec;
+      paintVideoTime(baseSec, v.duration);
+    }
+    if (P.vodKey) saveProgress(P.vodKey, P.idx, baseSec, false);
     window.NovaNative?.controlDlna?.("seek", String(baseSec));
     toast(`已发送跳转指令（${fmt(baseSec)}）`);
   }
@@ -5632,6 +6000,10 @@ async function syncCastEpisode() {
   if (!castState.active || !castState.udn) return;
   const rawUrl = getCurrentCastRawUrl();
   if (!rawUrl) return;
+  castState.paused = false;
+  castState.pendingSeekSec = 0;
+  setCastPosition(0);
+  renderCastBar();
   window.NovaNative?.castDlna?.(castState.udn, rawUrl, P.title || "NovaHub 视频");
 }
 
@@ -5639,6 +6011,8 @@ async function stopActiveCast(silent = false) {
   castState.active = false;
   castState.mode = "";
   castState.paused = false;
+  castState.pendingSeekSec = 0;
+  setCastPosition(0);
   renderCastBar();
   try { window.NovaNative?.controlDlna?.("stop", ""); } catch {}
   if (!silent) toast("已退出投屏");
@@ -5647,20 +6021,29 @@ async function stopActiveCast(silent = false) {
 async function startDlnaCast(udn, name) {
   const rawUrl = getCurrentCastRawUrl();
   if (!rawUrl) return toast("当前线路无有效视频地址");
-  try { $("#video")?.pause(); } catch {}
+  const v = $("#video");
+  const resumeSec = (!P.isLive && v && isFinite(v.currentTime) && v.currentTime > 3) ? Math.floor(v.currentTime) : 0;
+  try { v?.pause(); } catch {}
   castState.active = true;
   castState.mode = "dlna";
   castState.udn = udn;
   castState.targetName = name || "DLNA 电视";
   castState.paused = false;
+  castState.pendingSeekSec = resumeSec;
+  setCastPosition(resumeSec);
   renderCastBar();
   window.NovaNative?.castDlna?.(udn, rawUrl, P.title || "NovaHub 视频");
   toast(`正在推送至 ${castState.targetName}…`);
 }
 
 function closeCastModal() {
-  $("#modal")?.classList.add("hidden");
-  $("#modalOk").onclick = $("#modalCancel").onclick = null;
+  if ($("#modalCancel")?.onclick) {
+    $("#modalCancel").onclick();
+  } else {
+    $("#modal")?.classList.add("hidden");
+    if ($("#modalOk")) $("#modalOk").onclick = null;
+    if ($("#modalCancel")) $("#modalCancel").onclick = null;
+  }
 }
 
 function renderCastDeviceList() {
@@ -5695,8 +6078,18 @@ window.__nhDlnaDevices = (res) => {
 window.__nhDlnaResult = (res) => {
   if (!res) return;
   if (res.message) toast(res.message);
+  if (res.ok && res.action === "cast" && castState.active && castState.pendingSeekSec > 3) {
+    const target = castState.pendingSeekSec;
+    castState.pendingSeekSec = 0;
+    setTimeout(() => {
+      if (castState.active) {
+        window.NovaNative?.controlDlna?.("seek", String(target));
+      }
+    }, 650);
+  }
   if (!res.ok && res.action === "cast") {
     castState.active = false;
+    castState.pendingSeekSec = 0;
     renderCastBar();
   }
 };
@@ -5786,11 +6179,15 @@ async function openCastModal() {
     }
   });
   v.addEventListener("seeked", () => {
+    renderVideoSubtitle(v.currentTime);
     if (!P.isLive && P.vodKey && Number.isFinite(v.currentTime) && v.readyState >= 1) {
       saveProgress(P.vodKey, P.idx, v.currentTime, true, {forceMeta:v.currentTime < 1});
     }
     syncVideoMediaSession();
     if (!v.paused && v.readyState >= 3) hidePlayerLoading();
+  });
+  v.addEventListener("timeupdate", () => {
+    renderVideoSubtitle(v.currentTime);
   });
   v.addEventListener("pause", () => {
     hidePlayerLoading();

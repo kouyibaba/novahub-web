@@ -17,7 +17,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=2026121707">
+<link rel="stylesheet" href="style.css?v=2026121901">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -104,8 +104,9 @@
     <button id="playerFav" class="btn-back"></button>
   </div>
   <div id="castBar" class="cast-bar hidden" aria-live="polite"></div>
-  <div class="player-box">
+    <div class="player-box">
     <video id="video" playsinline webkit-playsinline x-webkit-airplay="allow" x5-video-player-type="h5"></video>
+    <div id="playerSubOverlay" class="player-sub-overlay hidden" aria-live="off"></div>
     <div id="playerDimmer" class="player-dimmer" aria-hidden="true"></div>
     <div id="playerLoading" class="player-loading hidden" role="status" aria-live="polite">
       <div class="pl-spinner" aria-hidden="true"></div>
@@ -145,16 +146,16 @@
         </select>
         <select id="qualitySel" aria-label="画质"><option>自动</option></select>
         <button id="btnSwitchRoute" class="player-tool-btn hidden" type="button" aria-label="切换片源线路">换源</button>
-        <button id="btnFwd30" class="player-tool-btn" type="button" aria-label="快进30秒"><span class="fs-fwd">+30s</span><span class="portrait-fwd"></span></button>
-        <button id="btnFwd60" class="player-tool-btn" type="button" aria-label="快进1分钟">+1m</button>
         <button id="btnNextEp" class="player-tool-btn hidden" type="button" aria-label="下一集">下一集</button>
         <button id="btnFsEp" class="player-tool-btn fs-ep-btn hidden" type="button" aria-label="全屏选集">选集</button>
+        <button id="btnSubtitle" class="player-tool-btn" type="button" aria-label="字幕设置">字幕</button>
         <button id="btnSkipCfg" class="player-tool-btn" type="button" aria-label="片头片尾设置">片头尾</button>
         <button id="btnVodDownload" class="player-tool-btn" type="button" aria-label="下载本集">下载</button>
         <button id="btnCast" class="player-tool-btn" type="button" aria-label="投屏">投屏</button>
-        <button id="btnPlayerMore" class="portrait-tool" type="button" aria-label="更多播放工具" aria-haspopup="dialog">更多</button>
         <button id="btnFit" class="player-fit-btn" type="button" aria-label="切换画面铺满">铺满</button>
       </div>
+      <button id="btnFwd30" class="player-tool-btn" type="button" aria-label="快进30秒"><span class="fs-fwd">+30s</span><span class="portrait-fwd"></span></button>
+      <button id="btnFwd60" class="player-tool-btn" type="button" aria-label="快进1分钟"><span class="fs-fwd">+1m</span><span class="portrait-fwd"></span></button>
       <button id="btnFs" class="player-fs-btn" type="button" aria-label="全屏"></button>
     </div>
   </div>
@@ -186,10 +187,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=2026121707"></script>
-<script src="seed_data.js?v=2026121707"></script>
-<script src="source_importer.js?v=2026121707"></script>
-<script src="local_engine.js?v=2026121707"></script>
-<script src="app.js?v=2026121707"></script>
+<script src="history_state.js?v=2026121901"></script>
+<script src="seed_data.js?v=2026121901"></script>
+<script src="source_importer.js?v=2026121901"></script>
+<script src="local_engine.js?v=2026121901"></script>
+<script src="app.js?v=2026121901"></script>
 </body>
 </html>

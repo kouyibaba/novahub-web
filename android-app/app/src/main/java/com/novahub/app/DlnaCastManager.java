@@ -8,14 +8,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringReader;
 import java.net.DatagramPacket;
-import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.MulticastSocket;
+import java.net.NetworkInterface;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -160,12 +163,13 @@ public class DlnaCastManager {
 
                 String safeTitle = (title == null || title.trim().isEmpty()) ? "NovaHub 视频" : title.trim();
                 String metadata = buildDidlMetadata(mediaUrl, safeTitle);
-                String setBody = "<u:SetAVTransportURI xmlns:u=\"" + AVT_SERVICE + "\">"
-                        + "<InstanceID>0</InstanceID>"
-                        + "<CurrentURI>" + xmlEscape(mediaUrl) + "</CurrentURI>"
-                        + "<CurrentURIMetaData>" + xmlEscape(metadata) + "</CurrentURIMetaData>"
-                        + "</u:SetAVTransportURI>";
-                sendSoap(dev.controlUrl, "SetAVTransportURI", setBody);
+                try {
+                    sendSetUriSoap(dev.controlUrl, mediaUrl, metadata);
+                } catch (Throwable firstErr) {
+                    // 部分电视/盒子对 DIDL-Lite 元数据或通配 MIME 校验严格，降级为空元数据重试
+                    Log.w(TAG, "SetAVTransportURI with metadata failed, retrying without metadata", firstErr);
+                    sendSetUriSoap(dev.controlUrl, mediaUrl, "");
+                }
 
                 String playBody = "<u:Play xmlns:u=\"" + AVT_SERVICE + "\">"
                         + "<InstanceID>0</InstanceID><Speed>1</Speed></u:Play>";
@@ -231,17 +235,36 @@ public class DlnaCastManager {
 
     private Set<String> discoverLocations() throws Exception {
         Set<String> locations = new LinkedHashSet<>();
-        DatagramSocket socket = null;
+        MulticastSocket socket = null;
         try {
-            socket = new DatagramSocket(null);
+            socket = new MulticastSocket(null);
             socket.setReuseAddress(true);
             socket.bind(new InetSocketAddress(0));
-            socket.setSoTimeout(500);
+            socket.setSoTimeout(450);
+            socket.setTimeToLive(4);
             InetAddress group = InetAddress.getByName(SSDP_HOST);
+
+            List<InetAddress> localIpv4s = new ArrayList<>();
+            try {
+                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    NetworkInterface ni = ifaces.nextElement();
+                    if (!ni.isUp() || ni.isLoopback() || ni.isPointToPoint()) continue;
+                    Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                    while (addrs.hasMoreElements()) {
+                        InetAddress addr = addrs.nextElement();
+                        if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
+                            localIpv4s.add(addr);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
 
             String[] searchTargets = new String[] {
                     AVT_SERVICE,
-                    "urn:schemas-upnp-org:device:MediaRenderer:1"
+                    "urn:schemas-upnp-org:device:MediaRenderer:1",
+                    "upnp:rootdevice",
+                    "ssdp:all"
             };
             for (int round = 0; round < 2; round++) {
                 for (String st : searchTargets) {
@@ -251,7 +274,16 @@ public class DlnaCastManager {
                             + "MX: 2\r\n"
                             + "ST: " + st + "\r\n\r\n";
                     byte[] data = msg.getBytes(StandardCharsets.UTF_8);
-                    socket.send(new DatagramPacket(data, data.length, group, SSDP_PORT));
+                    if (localIpv4s.isEmpty()) {
+                        socket.send(new DatagramPacket(data, data.length, group, SSDP_PORT));
+                    } else {
+                        for (InetAddress ifaceAddr : localIpv4s) {
+                            try {
+                                socket.setInterface(ifaceAddr);
+                                socket.send(new DatagramPacket(data, data.length, group, SSDP_PORT));
+                            } catch (Throwable ignored) {}
+                        }
+                    }
                 }
             }
 
@@ -327,7 +359,7 @@ public class DlnaCastManager {
                     }
                 } else if (ev == XmlPullParser.END_TAG) {
                     if ("service".equalsIgnoreCase(parser.getName())) {
-                        if (curServiceType.contains("AVTransport") && !curControlUrl.isEmpty() && avtControl.isEmpty()) {
+                        if (curServiceType.toLowerCase(Locale.US).contains("avtransport") && !curControlUrl.isEmpty() && avtControl.isEmpty()) {
                             avtControl = curControlUrl;
                         }
                         inService = false;
@@ -401,14 +433,27 @@ public class DlnaCastManager {
         }
     }
 
+    private static void sendSetUriSoap(String controlUrl, String mediaUrl, String metadata) throws Exception {
+        String setBody = "<u:SetAVTransportURI xmlns:u=\"" + AVT_SERVICE + "\">"
+                + "<InstanceID>0</InstanceID>"
+                + "<CurrentURI>" + xmlEscape(mediaUrl) + "</CurrentURI>"
+                + "<CurrentURIMetaData>" + xmlEscape(metadata) + "</CurrentURIMetaData>"
+                + "</u:SetAVTransportURI>";
+        sendSoap(controlUrl, "SetAVTransportURI", setBody);
+    }
+
     private static String buildDidlMetadata(String mediaUrl, String title) {
+        String lower = mediaUrl == null ? "" : mediaUrl.toLowerCase(Locale.US);
+        String proto = "http-get:*:video/*:*";
+        if (lower.contains(".m3u8")) proto = "http-get:*:application/x-mpegURL:*";
+        else if (lower.contains(".mp4")) proto = "http-get:*:video/mp4:*";
         return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
                 + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
                 + "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
                 + "<item id=\"0\" parentID=\"-1\" restricted=\"1\">"
                 + "<dc:title>" + xmlEscape(title) + "</dc:title>"
                 + "<upnp:class>object.item.videoItem</upnp:class>"
-                + "<res protocolInfo=\"http-get:*:video/*:*\">" + xmlEscape(mediaUrl) + "</res>"
+                + "<res protocolInfo=\"" + proto + "\">" + xmlEscape(mediaUrl) + "</res>"
                 + "</item></DIDL-Lite>";
     }
 

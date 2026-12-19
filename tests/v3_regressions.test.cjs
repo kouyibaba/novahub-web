@@ -1719,12 +1719,15 @@ test("仅有曲目信息且找不到音频时不打断正在播放的歌",async(
   assert.equal(read("music_hist"),null);
 });
 
-test("竖屏工具栏只保留一个全屏键，快退、快进和更多工具可用", async () => {
+test("竖屏工具栏只保留一个全屏键，快退、快进30s/60s和字幕按钮可用", async () => {
   const {ctx,run,element,emit} = fixture();
   const markup = source("index.html").split('id="playerLayer"')[1].split('id="modal"')[0];
   assert.equal((markup.match(/id="btnFs"/g) || []).length,1);
   assert.doesNotMatch(markup,/btnBoxFs|player-box-fs/);
   assert.ok(markup.indexOf('id="btnFs"') > markup.indexOf('class="player-ctrl"'));
+  assert.match(markup, /id="btnFwd30"/);
+  assert.match(markup, /id="btnFwd60"/);
+  assert.match(markup, /id="btnSubtitle"/);
   ctx.syncFsButtons(true);
   assert.match(element("#btnFs").innerHTML,/退出/);
   ctx.syncFsButtons(false);
@@ -1735,17 +1738,57 @@ test("竖屏工具栏只保留一个全屏键，快退、快进和更多工具�
   await emit("#btnFwd30","click");
   assert.equal(element("#timeNow").textContent,"00:30");
   assert.equal(element("#timeEnd").textContent,"05:00");
-  let labels;
-  ctx.pickOptions = (btn,title,options) => { labels=Array.from(options); };
-  run("P.vodKey='a:1';P.eps=[{},{}]");
-  element("#btnPlayerMore").click();
-  assert.deepEqual(labels,["快进 1 分钟","片头片尾设置","下载本集"]);
-  run("P.isLive=true");
-  labels=null;
-  element("#btnPlayerMore").click();
-  await emit("#btnFwd30","click");
-  assert.equal(element("#video").currentTime,30);
-  assert.equal(labels,null);
+  await emit("#btnFwd60","click");
+  assert.equal(element("#timeNow").textContent,"01:30");
+  const makeClassList = () => {
+    const s = new Set();
+    return { add: (...a) => a.forEach((x) => s.add(x)), remove: (...a) => a.forEach((x) => s.delete(x)), toggle: (x, f) => (f === undefined ? (s.has(x) ? s.delete(x) : s.add(x)) : (f ? s.add(x) : s.delete(x))), contains: (x) => s.has(x) };
+  };
+  element("#btnSubtitle").classList = makeClassList();
+  element("#btnFwd60").classList = makeClassList();
+  run("P.isLive=true; syncVodToolButtons()");
+  assert.equal(element("#btnSubtitle").classList.contains("hidden"), true);
+  assert.equal(element("#btnFwd60").classList.contains("hidden"), true);
+});
+
+test("字幕引擎支持 SRT/VTT/ASS 解析、时间轴渲染与偏移微调", () => {
+  const {ctx,run,element} = fixture();
+  const makeClassList = () => {
+    const s = new Set();
+    return { add: (...a) => a.forEach((x) => s.add(x)), remove: (...a) => a.forEach((x) => s.delete(x)), toggle: (x, f) => (f === undefined ? (s.has(x) ? s.delete(x) : s.add(x)) : (f ? s.add(x) : s.delete(x))), contains: (x) => s.has(x) };
+  };
+  element("#playerSubOverlay").classList = makeClassList();
+  const srt = "1\n00:00:01,000 --> 00:00:04,000\n你好世界\n\n2\n00:00:05,000 --> 00:00:08,000\n第二行";
+  const ok = ctx.applySubtitleContent("demo.srt", srt);
+  assert.equal(ok, true);
+  ctx.renderVideoSubtitle(2.5);
+  assert.equal(element("#playerSubOverlay").textContent, "你好世界");
+  assert.equal(element("#playerSubOverlay").classList.contains("hidden"), false);
+  run("subState.offsetSec = 2.0");
+  ctx.renderVideoSubtitle(2.5);
+  assert.equal(element("#playerSubOverlay").classList.contains("hidden"), true);
+  assert.equal(element("#playerSubOverlay").textContent, "");
+  ctx.renderVideoSubtitle(4.5);
+  assert.equal(element("#playerSubOverlay").textContent, "你好世界");
+  ctx.clearVideoSubtitle();
+  assert.equal(element("#playerSubOverlay").classList.contains("hidden"), true);
+});
+
+test("今晚看什么支持根据观影历史推断偏好类型与限制级分类", async () => {
+  const {ctx,element} = fixture();
+  const prefs = ctx.NovaLocal.inferHistoryGenres(
+    [{ name: "流浪地球2", typeName: "科幻片" }, { name: "星际穿越", typeName: "科幻" }, { name: "悬疑剧", typeName: "悬疑" }],
+    []
+  );
+  assert.equal(prefs[0].name, "科幻");
+  let requestedMode = null;
+  ctx.NovaLocal.fetchTonightMovies = async (genre, opts) => {
+    requestedMode = genre;
+    return { items: [{ id: "99", name: "新片推荐", rate: "8.4", year: "2025", type: "movie" }], at: Date.now(), from: "online", reason: "根据你常看的「科幻」推荐" };
+  };
+  await ctx.openTonight({ genre: "guess", min: 7.5, mode: "recent", id: "" });
+  assert.equal(requestedMode, "guess");
+  assert.match(element("#tonightCard").innerHTML, /新片推荐/);
 });
 
 test("竖屏长剧分组定位当前集、简介转义、单片和直播各自显示对应内容", () => {

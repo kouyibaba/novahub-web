@@ -1,10 +1,12 @@
 package com.novahub.app;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
@@ -13,7 +15,11 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
 
 /**
@@ -188,22 +194,170 @@ public final class NativeHttpBridge {
         return out;
     }
 
+    public static void fetchSubtitleAsync(final String id, final String url, final Callback callback) {
+        Call call = new Call();
+        if (RUNNING.putIfAbsent(id, call) != null) return;
+        POOL.execute(() -> {
+            try {
+                if (call.cancelled) return;
+                JSONObject res = fetchSubtitleSync(call, url);
+                if (!call.cancelled && callback != null) callback.onComplete(res);
+            } finally {
+                RUNNING.remove(id, call);
+            }
+        });
+    }
+
+    private static byte[] httpGetBytesSync(Call call, String rawUrl, String referer, int maxBytes) throws Exception {
+        String currentUrl = rawUrl.trim();
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            if (!NativeHttpPolicy.isAllowedTargetUrl(currentUrl)) {
+                throw new IllegalStateException("Blocked or invalid URL");
+            }
+            HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+            try {
+                call.connection = conn;
+                if (call.cancelled) throw new InterruptedException();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Accept-Encoding", "gzip");
+                conn.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+                int code = conn.getResponseCode();
+                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && hop < MAX_REDIRECTS) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc != null && !loc.trim().isEmpty()) {
+                        URL resolved = new URL(new URL(currentUrl), loc.trim());
+                        if (!NativeHttpPolicy.allowRedirect(currentUrl, resolved.toString(), false)) {
+                            throw new IllegalStateException("Blocked redirect");
+                        }
+                        currentUrl = resolved.toString();
+                        continue;
+                    }
+                }
+                if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code);
+                InputStream rawStream = conn.getInputStream();
+                if (rawStream == null) return new byte[0];
+                String encoding = conn.getContentEncoding();
+                InputStream in = (encoding != null && encoding.toLowerCase(Locale.US).contains("gzip"))
+                        ? new GZIPInputStream(rawStream) : rawStream;
+                return readBytesBounded(in, maxBytes);
+            } finally {
+                call.connection = null;
+                conn.disconnect();
+            }
+        }
+        throw new IllegalStateException("Too many redirects");
+    }
+
+    private static JSONObject fetchSubtitleSync(Call call, String rawUrl) {
+        JSONObject out = new JSONObject();
+        try {
+            if (!NativeHttpPolicy.isAllowedTargetUrl(rawUrl)) {
+                out.put("ok", false);
+                out.put("error", "无效或受限的字幕地址");
+                return out;
+            }
+            byte[] raw = httpGetBytesSync(call, rawUrl, "https://assrt.net/", 4 * 1024 * 1024);
+            String head = new String(raw, 0, Math.min(raw.length, 2048), StandardCharsets.UTF_8).toLowerCase(Locale.US);
+            if (head.contains("<html") || head.contains("<!doctype")) {
+                String page = new String(raw, StandardCharsets.UTF_8);
+                Matcher m = Pattern.compile("href=\"([^\"]*(?:/download/|/sub/[^\"]*\\.(?:zip|srt|vtt|ass|ssa))[^\"]*)\"",
+                        Pattern.CASE_INSENSITIVE).matcher(page);
+                if (!m.find()) {
+                    out.put("ok", false);
+                    out.put("error", "未在页面找到可用字幕文件");
+                    return out;
+                }
+                String dlHref = m.group(1).replace("&amp;", "&");
+                String dlUrl = new URL(new URL(rawUrl), dlHref).toString();
+                raw = httpGetBytesSync(call, dlUrl, rawUrl, 4 * 1024 * 1024);
+            }
+
+            String subName = "subtitle.srt";
+            byte[] subBytes = raw;
+            if (raw.length >= 4 && raw[0] == 'P' && raw[1] == 'K' && raw[2] == 3 && raw[3] == 4) {
+                String pickedName = "";
+                byte[] pickedBytes = null;
+                try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(raw))) {
+                    ZipEntry entry;
+                    while ((entry = zis.getNextEntry()) != null) {
+                        if (entry.isDirectory()) continue;
+                        String name = entry.getName();
+                        String low = name.toLowerCase(Locale.US);
+                        if (low.endsWith(".ass") || low.endsWith(".srt") || low.endsWith(".vtt") || low.endsWith(".ssa")) {
+                            byte[] bytes = readBytesBounded(zis, 2 * 1024 * 1024);
+                            boolean isZh = low.contains("chs") || low.contains("cn") || low.contains("zh") || name.contains("简体");
+                            if (pickedBytes == null || isZh) {
+                                int slash = name.lastIndexOf('/');
+                                pickedName = slash >= 0 ? name.substring(slash + 1) : name;
+                                pickedBytes = bytes;
+                                if (isZh) break;
+                            }
+                        }
+                    }
+                }
+                if (pickedBytes == null) {
+                    out.put("ok", false);
+                    out.put("error", "压缩包中未找到 .srt/.vtt/.ass 字幕");
+                    return out;
+                }
+                subName = pickedName;
+                subBytes = pickedBytes;
+            }
+
+            String content = decodeSubtitleText(subBytes);
+            out.put("ok", true);
+            out.put("name", subName);
+            out.put("content", content);
+            return out;
+        } catch (Throwable e) {
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage() != null ? e.getMessage() : "字幕拉取失败");
+            } catch (Throwable ignored) {}
+            return out;
+        }
+    }
+
+    private static String decodeSubtitleText(byte[] bytes) {
+        String utf8 = new String(bytes, StandardCharsets.UTF_8);
+        if (utf8.startsWith("\uFEFF")) utf8 = utf8.substring(1);
+        int bad = 0;
+        for (int i = 0; i < utf8.length(); i++) {
+            if (utf8.charAt(i) == '\uFFFD' && ++bad > 4) {
+                try {
+                    return new String(bytes, Charset.forName("GB18030"));
+                } catch (Throwable ignored) {}
+                break;
+            }
+        }
+        return utf8;
+    }
+
+    private static byte[] readBytesBounded(InputStream in, int maxBytes) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(8192);
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            if (total + n > maxBytes) {
+                int remain = maxBytes - total;
+                if (remain > 0) bos.write(buf, 0, remain);
+                break;
+            }
+            bos.write(buf, 0, n);
+            total += n;
+        }
+        return bos.toByteArray();
+    }
+
     private static String readUtf8Bounded(InputStream in, int maxBytes) throws Exception {
         try (InputStream autoClose = in) {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream(8192);
-            byte[] buf = new byte[8192];
-            int total = 0;
-            int n;
-            while ((n = autoClose.read(buf)) != -1) {
-                if (total + n > maxBytes) {
-                    int remain = maxBytes - total;
-                    if (remain > 0) bos.write(buf, 0, remain);
-                    break;
-                }
-                bos.write(buf, 0, n);
-                total += n;
-            }
-            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            return new String(readBytesBounded(autoClose, maxBytes), StandardCharsets.UTF_8);
         }
     }
 }

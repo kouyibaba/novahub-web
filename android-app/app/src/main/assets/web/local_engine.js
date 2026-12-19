@@ -2211,6 +2211,172 @@
     }
   }
 
+  /** 从观看历史与影视库中统计用户偏好的电影类型 */
+  function inferHistoryGenres(history = [], library = []) {
+    const counts = new Map();
+    const bump = (id, weight = 1) => counts.set(id, (counts.get(id) || 0) + weight);
+    const matchText = (txt, weight) => {
+      const s = String(txt || "");
+      if (!s) return;
+      for (const [id, name] of MOVIE_GENRES) {
+        if (s.includes(name) || (name === "纪录片" && s.includes("纪录")) || (name === "黑色电影" && s.includes("黑色"))) {
+          bump(id, weight);
+        }
+      }
+    };
+    for (const h of Array.isArray(history) ? history.slice(0, 60) : []) {
+      matchText([h?.typeName, h?.genre, h?.remark, h?.name].filter(Boolean).join(" "), 2);
+    }
+    for (const lib of Array.isArray(library) ? library.slice(0, 60) : []) {
+      const w = lib?.status === "watched" || lib?.status === "watching" ? 2 : 1;
+      matchText([lib?.typeName, lib?.genre, lib?.tag, lib?.name].filter(Boolean).join(" "), w);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([id, count]) => ({ id, name: MOVIE_GENRES.find(([gid]) => gid === id)?.[1] || "", count }))
+      .filter((x) => x.name);
+  }
+
+  function normalizeSearchMovies(rows, genreLabel = "") {
+    if (!Array.isArray(rows)) return [];
+    const curYear = new Date().getFullYear();
+    const out = [];
+    const seen = new Set();
+    for (const row of rows) {
+      const title = decodeHtmlEntities(String(row?.title || "")).trim();
+      const id = String(row?.id || title);
+      if (!title || !id || seen.has(id)) continue;
+      const rateNum = Number(row?.rate || row?.score || row?.rating?.[0] || 0);
+      if (!(rateNum > 0 && rateNum <= 10)) continue;
+      seen.add(id);
+      const yearStr = String(row?.year || row?.release_date || "").match(/\d{4}/)?.[0] || "";
+      const yNum = Number(yearStr) || 0;
+      const isRecent = yNum >= curYear - 6;
+      out.push({
+        id,
+        name: title,
+        rate: rateNum.toFixed(1),
+        votes: Math.max(0, Number(row?.vote_count) || 0),
+        region: Array.isArray(row?.regions) ? row.regions.slice(0, 2).join(" / ") : (row?.region || ""),
+        year: yearStr,
+        pic: doubanPoster(row?.cover_url || row?.cover),
+        type: "movie",
+        tag: genreLabel,
+        _recentScore: (isRecent ? 2.5 : yNum >= curYear - 12 ? 1.0 : 0) + rateNum,
+      });
+    }
+    return out.sort((a, b) => b._recentScore - a._recentScore || Number(b.year || 0) - Number(a.year || 0) || Number(b.rate) - Number(a.rate));
+  }
+
+  async function searchDoubanGenreMovies(tagName, { signal } = {}) {
+    const headers = { "User-Agent": UA_DESKTOP, "Referer": "https://movie.douban.com/" };
+    const urls = [
+      `https://movie.douban.com/j/new_search_subjects?sort=S&range=6.5,10&tags=${encodeURIComponent("电影," + tagName)}&start=0`,
+      `https://movie.douban.com/j/search_subjects?type=movie&tag=${encodeURIComponent(tagName)}&sort=recommend&page_limit=45&page_start=0`,
+    ];
+    for (const url of urls) {
+      try {
+        const res = await fetchJson(url, { douban: true, headers, timeoutMs: 6500, signal });
+        const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.subjects) ? res.subjects : [];
+        const items = normalizeSearchMovies(list, tagName);
+        if (items.length >= 4) return items;
+      } catch (err) {
+        if (signal?.aborted) throw err;
+      }
+    }
+    return [];
+  }
+
+  /**
+   * 今晚看什么增强推荐：
+   * - mode="recent": 优先在线搜索近年评价不错的高分电影，失败回退离线榜单；
+   * - mode="classic": 直接走经典高分分类榜；
+   * - genre="guess": 根据观影历史偏好类型自动推荐，无明显偏好时推荐豆瓣高分热门新片；
+   * - genre="adult": 限制级分类推荐（结合 R 级高分标签）。
+   */
+  async function fetchTonightMovies(genre, { mode = "recent", preferredGenres = [], forceRefresh = false, signal } = {}) {
+    if (genre === "guess") {
+      const topPrefs = (Array.isArray(preferredGenres) ? preferredGenres : []).slice(0, 2);
+      const tags = topPrefs.length ? topPrefs.map((g) => g.name) : ["热门", "豆瓣高分"];
+      const cacheKey = `tonight_guess_v1:${tags.join(",")}`;
+      if (!forceRefresh) {
+        const cached = await NovaCache.get(cacheKey);
+        if (cached?.items?.length && Date.now() - cached.at < 3 * 3600000) {
+          return { ...cached, from: "cache", reason: topPrefs.length ? `根据你常看的「${topPrefs.map((g) => g.name).join(" / ")}」推荐` : "全网近期高分口碑推荐" };
+        }
+      }
+      const merged = [];
+      const seen = new Set();
+      for (const t of tags) {
+        const rows = await searchDoubanGenreMovies(t, { signal });
+        for (const r of rows) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+      }
+      if (merged.length) {
+        const result = { items: merged.slice(0, 40), at: Date.now() };
+        await NovaCache.set(cacheKey, result, 6 * 3600000, "vod");
+        return { ...result, from: "online", reason: topPrefs.length ? `根据你常看的「${topPrefs.map((g) => g.name).join(" / ")}」推荐` : "全网近期高分口碑推荐" };
+      }
+      const fallbackCode = topPrefs[0]?.id || 11;
+      const fb = await fetchMovieTop10(fallbackCode, { signal });
+      return { ...fb, reason: topPrefs.length ? `离线兜底 · ${topPrefs[0].name}` : "离线口碑榜单" };
+    }
+
+    if (genre === "adult") {
+      const cacheKey = "tonight_adult_v1";
+      if (!forceRefresh) {
+        const cached = await NovaCache.get(cacheKey);
+        if (cached?.items?.length && Date.now() - cached.at < 6 * 3600000) {
+          return { ...cached, from: "cache", reason: "高分尺度向 / R 级电影推荐" };
+        }
+      }
+      const merged = [];
+      const seen = new Set();
+      for (const t of ["情色", "R级", "犯罪"]) {
+        const rows = await searchDoubanGenreMovies(t, { signal });
+        for (const r of rows) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+        if (merged.length >= 24) break;
+      }
+      if (merged.length) {
+        const result = { items: merged.slice(0, 36), at: Date.now() };
+        await NovaCache.set(cacheKey, result, 6 * 3600000, "vod");
+        return { ...result, from: "online", reason: "高分尺度向 / R 级电影推荐" };
+      }
+      const fb = await fetchMovieTop10(3, { signal });
+      return { ...fb, reason: "离线犯罪/尺度向高分榜" };
+    }
+
+    const code = Number(genre);
+    const genreEntry = MOVIE_GENRES.find(([id]) => id === code);
+    if (!genreEntry) throw new Error("未知电影类型");
+    if (mode === "classic") {
+      return await fetchMovieTop10(code, { forceRefresh, signal });
+    }
+    const cacheKey = `tonight_recent_v1:${code}`;
+    if (!forceRefresh) {
+      const cached = await NovaCache.get(cacheKey);
+      if (cached?.items?.length && Date.now() - cached.at < 6 * 3600000) {
+        return { ...cached, from: "cache", reason: `网上近期高分 · ${genreEntry[1]}` };
+      }
+    }
+    const items = await searchDoubanGenreMovies(genreEntry[1], { signal });
+    if (items.length) {
+      const result = { items: items.slice(0, 36), at: Date.now() };
+      await NovaCache.set(cacheKey, result, 6 * 3600000, "vod");
+      return { ...result, from: "online", reason: `网上近期高分 · ${genreEntry[1]}` };
+    }
+    return await fetchMovieTop10(code, { forceRefresh, signal });
+  }
+
   const DOUBAN_HOT_TABS = [
     { id: "movie_hot", name: "热门电影", type: "movie", tag: "热门" },
     { id: "tv_cn", name: "热门国产剧", type: "tv", tag: "国产剧" },
@@ -2441,6 +2607,8 @@
     DOUBAN_HOT_TABS,
     MOVIE_GENRES,
     fetchMovieTop10,
+    fetchTonightMovies,
+    inferHistoryGenres,
     doubanPoster,
     hasNativeHttp,
     configureWebRelay,

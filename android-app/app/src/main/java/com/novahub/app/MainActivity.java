@@ -393,6 +393,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void fetchSubtitle(final String reqId, final String url) {
+            if (!trustedMainPage || reqId == null || reqId.isEmpty() || url == null || url.isEmpty()) return;
+            NativeHttpBridge.fetchSubtitleAsync(reqId, url, result -> {
+                final String idJson = JSONObject.quote(reqId);
+                final String payloadJson = result != null ? result.toString() : "{\"ok\":false}";
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "window.__nhSubtitleResult && window.__nhSubtitleResult(" + idJson + "," + payloadJson + ")",
+                                null);
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
         public void syncWatchList(final String watchJson) {
             if (!trustedMainPage) return;
             UpdatePollService.saveWatchList(getApplicationContext(), watchJson);
