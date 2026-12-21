@@ -1,11 +1,29 @@
-*.js text eol=lf
-*.cjs text eol=lf
-*.html text eol=lf
-*.css text eol=lf
-*.json text eol=lf
-*.svg text eol=lf
-*.py text eol=lf
-*.sh text eol=lf
+index.html text eol=lf
+style.css text eol=lf
+app.js text eol=lf
+sources.json text eol=lf
+seed_data.js text eol=lf
+source_importer.js text eol=lf
+local_engine.js text eol=lf
+history_state.js text eol=lf
+icon.svg text eol=lf
+manifest.json text eol=lf
+web-version.json text eol=lf
+legacy.html text eol=lf
+docs/index.html text eol=lf
+docs/style.css text eol=lf
+docs/app.js text eol=lf
+docs/sources.json text eol=lf
+docs/seed_data.js text eol=lf
+docs/source_importer.js text eol=lf
+docs/local_engine.js text eol=lf
+docs/history_state.js text eol=lf
+docs/icon.svg text eol=lf
+docs/manifest.json text eol=lf
+docs/web-version.json text eol=lf
+docs/legacy.html text eol=lf
+android-app/app/src/main/assets/web/** text eol=lf
+android-car5/** text eol=lf
 *.apk binary
 *.png binary
 *.jpg binary

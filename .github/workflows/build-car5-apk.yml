@@ -105,6 +105,12 @@ jobs:
           print("Car5 APK ready:", car5_dst, os.path.getsize(car5_dst))
           EOF
 
+      - name: Upload Car5 APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaHub-Car5-APK
+          path: NovaHub-Car5-v${{ steps.meta.outputs.vname }}.apk
+
       - name: Commit Car5 APK to GitHub Pages (docs/apk/novahub-car5.apk only)
         if: github.ref == 'refs/heads/main'
         run: |
@@ -116,7 +122,7 @@ jobs:
             git commit -m "chore(car5-apk): release v${{ steps.meta.outputs.vname }} (${{ steps.meta.outputs.vcode }}) [skip ci]"
             published=false
             for i in 1 2 3; do
-              if git pull --rebase origin main && git push origin HEAD:main; then
+              if git pull --rebase --autostash origin main && git push origin HEAD:main; then
                 published=true
                 break
               fi
@@ -133,9 +139,3 @@ jobs:
           name: NovaHub Car5 v${{ steps.meta.outputs.vname }}
           files: NovaHub-Car5-v${{ steps.meta.outputs.vname }}.apk
           body_path: android-car5/RELEASE_NOTES.txt
-
-      - name: Upload Car5 APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NovaHub-Car5-APK
-          path: NovaHub-Car5-v${{ steps.meta.outputs.vname }}.apk
