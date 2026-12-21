@@ -1,5 +1,5 @@
-星隅 车机专版 1.0.0 (Android 5.1+ / 1920x720)
-- 基于 minSdk 21 构建，适配 Android 5.1 老车机与 Via 同源 WebView 内核。
-- 内置 Conscrypt + OkHttp 现代 TLS 网络栈，彻底绕过 Android 5.1 过期系统根证书问题。
-- 内嵌 Media3 (ExoPlayer) 独立播放器，支持 HLS (.m3u8) / MP4 直链硬软解、倍速、铺满/适应与进度记忆。
-- 内置针对 1920x720 超宽矮屏优化的 legacy.html 车机版界面与全屏沉浸播放。
+星隅 车机专版 1.1.0 (Android 5.1+ / 1920x720)
+- 修复 Android 5.1 车机 SurfaceView 图层遮挡黑屏：播放器改用 TextureView 并自动隐藏底层 WebView。
+- 新增 FFmpeg 全格式软解扩展（支持 H.265/HEVC、H.264、VP8/VP9 与特殊音频），支持硬解失败自动回退及一键切换软解。
+- 新增第三方「(网页)」线路直链嗅探与 Conscrypt 代理拦截，嗅探到 .m3u8/.mp4 后直接拉起原生播放器。
+- 新增车机音乐收藏功能与「我的收藏」歌单列表，本地持久化保存。

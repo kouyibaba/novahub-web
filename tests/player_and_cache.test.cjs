@@ -108,6 +108,8 @@ test('legacy.html strictly uses ES5 JS and Android 5.1 compatible CSS', () => {
   assert.ok(legacy.includes('.player-wrap.web-fs'));
   assert.ok(legacy.includes('playState.triedWebFallback = false'));
   assert.ok(legacy.includes('NovaCarBridge'));
+  assert.ok(legacy.includes('btnMFav'));
+  assert.ok(legacy.includes('sniffWebVideo'));
 });
 
 test('car5 standalone project configuration and assets match Android 5.1 requirements', () => {
@@ -116,9 +118,11 @@ test('car5 standalone project configuration and assets match Android 5.1 require
   assert.ok(gradle.includes('minSdk 21'));
   assert.ok(gradle.includes('conscrypt-android'));
   assert.ok(gradle.includes('media3-exoplayer'));
+  assert.ok(gradle.includes('nextlib-media3ext'));
   const props = fs.readFileSync('android-car5/gradle.properties', 'utf8');
   assert.ok(props.includes('android.useAndroidX=true'));
   assert.ok(fs.existsSync('android-car5/app/src/main/res/mipmap-hdpi/ic_launcher.png'));
+  assert.ok(fs.existsSync('android-car5/app/src/main/res/layout/car_player_view.xml'));
   assert.equal(
     fs.readFileSync('legacy.html', 'utf8'),
     fs.readFileSync('android-car5/app/src/main/assets/web/legacy.html', 'utf8')

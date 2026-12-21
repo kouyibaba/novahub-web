@@ -179,6 +179,11 @@ button, input, select {
 }
 .m-row:active, .m-row.active { background: #242118; }
 .m-row-num { float: left; width: 28px; color: #8c91a2; font-size: 13px; line-height: 36px; }
+.m-row-fav {
+  float: right; width: 38px; height: 36px; line-height: 36px;
+  text-align: center; font-size: 18px; color: #8c91a2; cursor: pointer;
+}
+.m-row-fav.liked { color: #e5b869; }
 .m-row-info { overflow: hidden; }
 .m-row-name { font-size: 14.5px; font-weight: bold; color: #f2f2f4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-row.active .m-row-name { color: #e5b869; }
@@ -270,6 +275,7 @@ button, input, select {
           <option value="3778678">热歌榜</option>
           <option value="3779629">新歌榜</option>
           <option value="19723756">飙升榜</option>
+          <option value="__fav__">我的收藏</option>
         </select>
         <button type="button" class="btn" id="btnMusicRefresh">刷新</button>
       </div>
@@ -293,6 +299,7 @@ button, input, select {
             <button type="button" class="btn" id="btnMPrev">上一首</button>
             <button type="button" class="btn primary" id="btnMToggle">播放 / 暂停</button>
             <button type="button" class="btn" id="btnMNext">下一首</button>
+            <button type="button" class="btn" id="btnMFav">收藏</button>
           </div>
         </div>
       </div>
@@ -337,8 +344,76 @@ button, input, select {
   var musicLastLrcIdx = -1;
   var carHttpSeq = 0;
   var carHttpCallbacks = {};
+  var carSniffSeq = 0;
+  var carSniffCallbacks = {};
+  var MUSIC_FAV_KEY = "nh_legacy_music_favs";
 
   function $(id) { return document.getElementById(id); }
+
+  function loadMusicFavs() {
+    try {
+      var raw = localStorage.getItem(MUSIC_FAV_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      return arr instanceof Array ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveMusicFavs(arr) {
+    try { localStorage.setItem(MUSIC_FAV_KEY, JSON.stringify(arr || [])); } catch (e) {}
+  }
+
+  function musicTrackKey(t) {
+    return t ? (String(t.kind || "netease") + ":" + String(t.id || "")) : "";
+  }
+
+  function isMusicFav(t) {
+    var k = musicTrackKey(t);
+    if (!k) return false;
+    var arr = loadMusicFavs();
+    for (var i = 0; i < arr.length; i++) {
+      if (musicTrackKey(arr[i]) === k) return true;
+    }
+    return false;
+  }
+
+  function toggleMusicFav(t) {
+    var k = musicTrackKey(t);
+    if (!k) return false;
+    var arr = loadMusicFavs();
+    var next = [];
+    var removed = false;
+    for (var i = 0; i < arr.length; i++) {
+      if (musicTrackKey(arr[i]) === k) {
+        removed = true;
+      } else {
+        next.push(arr[i]);
+      }
+    }
+    if (!removed) {
+      next.unshift({
+        id: String(t.id || ""),
+        name: String(t.name || "未知歌曲"),
+        artist: String(t.artist || "未知歌手"),
+        pic: String(t.pic || ""),
+        kind: String(t.kind || "netease"),
+        source: String(t.source || "网易云")
+      });
+      if (next.length > 200) next.length = 200;
+    }
+    saveMusicFavs(next);
+    return !removed;
+  }
+
+  function syncCurMusicFavBtn() {
+    var btn = $("btnMFav");
+    if (!btn) return;
+    var cur = (musicIdx >= 0 && musicIdx < musicTracks.length) ? musicTracks[musicIdx] : null;
+    var liked = cur ? isMusicFav(cur) : false;
+    btn.textContent = liked ? "★ 已收藏" : "☆ 收藏";
+    btn.className = liked ? "btn primary" : "btn";
+  }
 
   function hasCarBridge() {
     return typeof window.NovaCarBridge === "object" && window.NovaCarBridge !== null;
@@ -373,6 +448,13 @@ button, input, select {
     } else {
       cb(new Error("HTTP " + status), null);
     }
+  };
+
+  window.__nhCarSniffDone = function (reqId, mediaUrl) {
+    var cb = carSniffCallbacks[reqId];
+    if (!cb) return;
+    delete carSniffCallbacks[reqId];
+    cb(String(mediaUrl || ""));
   };
 
   window.__nhCarPlayerProgress = function (epIdx, sec) {
@@ -874,8 +956,60 @@ button, input, select {
     var wf = $("webFrame");
     if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
 
-    var isMedia = /\.(m3u8|mp4|webm|mkv)(\?|$)/i.test(playUrl);
+    var isMedia = /(\.(m3u8|mp4|webm|mkv|flv)(\?|$)|[?&]type=(m3u8|mp4))/i.test(playUrl);
     if (!isMedia) {
+      if (!playState.forceNative && hasCarBridge() && typeof window.NovaCarBridge.sniffWebVideo === "function") {
+        $("playTip").textContent = "正在嗅探网页线路直链，请稍候…";
+        var sniffId = "sniff_" + (++carSniffSeq);
+        var sniffDone = false;
+        var sniffTimer = setTimeout(function () {
+          if (sniffDone) return;
+          sniffDone = true;
+          delete carSniffCallbacks[sniffId];
+          try { v.pause(); v.removeAttribute("src"); } catch (e) {}
+          v.className = "hidden";
+          wf.className = "";
+          wf.src = playUrl;
+          $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换右侧直链线路）";
+        }, 5000);
+        carSniffCallbacks[sniffId] = function (foundUrl) {
+          if (sniffDone) return;
+          sniffDone = true;
+          clearTimeout(sniffTimer);
+          if (foundUrl && /^https?:\/\//i.test(foundUrl)) {
+            $("playTip").textContent = "已嗅探到直链，正在拉起原生播放器…";
+            var sniffEps = [];
+            for (var si = 0; si < eps.length; si++) {
+              sniffEps.push({ name: eps[si].name, url: si === idx ? foundUrl : eps[si].url });
+            }
+            if ($("btnExtOpen")) $("btnExtOpen").href = foundUrl;
+            try {
+              window.NovaCarBridge.playVideo(JSON.stringify({
+                title: playState.vod.vod_name || "",
+                epIdx: idx,
+                seekSec: Math.floor(seekSec || 0),
+                eps: sniffEps
+              }));
+              saveHistory(playState.vod, idx, seekSec || 0);
+              return;
+            } catch (e) {}
+          }
+          try { v.pause(); v.removeAttribute("src"); } catch (e2) {}
+          v.className = "hidden";
+          wf.className = "";
+          wf.src = playUrl;
+          $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换右侧直链线路）";
+        };
+        try {
+          window.NovaCarBridge.sniffWebVideo(sniffId, playUrl);
+          saveHistory(playState.vod, idx, 0);
+          return;
+        } catch (e) {
+          sniffDone = true;
+          clearTimeout(sniffTimer);
+          delete carSniffCallbacks[sniffId];
+        }
+      }
       try { v.pause(); v.removeAttribute("src"); } catch (e) {}
       v.className = "hidden";
       wf.className = "";
@@ -1068,23 +1202,42 @@ button, input, select {
     var box = $("musicList");
     if (!musicTracks.length) {
       box.innerHTML = '<div class="status" style="padding:14px">暂无歌曲</div>';
+      syncCurMusicFavBtn();
       return;
+    }
+    var favMap = {};
+    var favs = loadMusicFavs();
+    for (var fi = 0; fi < favs.length; fi++) {
+      favMap[musicTrackKey(favs[fi])] = true;
     }
     var html = "";
     for (var i = 0; i < musicTracks.length; i++) {
       var t = musicTracks[i];
+      var liked = !!favMap[musicTrackKey(t)];
       html += '<div class="m-row' + (i === musicIdx ? " active" : "") + '" data-midx="' + i + '">'
         + '<div class="m-row-num">' + (i + 1) + "</div>"
+        + '<span class="m-row-fav' + (liked ? " liked" : "") + '" data-favidx="' + i + '">' + (liked ? "★" : "☆") + "</span>"
         + '<div class="m-row-info">'
         + '<div class="m-row-name">' + esc(t.name) + "</div>"
         + '<div class="m-row-sub">' + esc(t.artist) + (t.source ? " · " + esc(t.source) : "") + "</div>"
         + "</div></div>";
     }
     box.innerHTML = html;
+    syncCurMusicFavBtn();
   }
 
   function loadMusicChart() {
     var chartId = $("musicChartSel").value || "3778678";
+    if (chartId === "__fav__") {
+      musicTracks = loadMusicFavs();
+      musicIdx = -1;
+      $("musicListTitle").textContent = "车机音乐 · 我的收藏";
+      $("musicStatus").textContent = musicTracks.length
+        ? ("已收藏 " + musicTracks.length + " 首，点击即可播放")
+        : "还没有收藏歌曲，听歌时点「收藏」或点右侧星标即可加入";
+      renderMusicList();
+      return;
+    }
     $("musicStatus").textContent = "正在加载榜单歌曲…";
     var url = "https://music.163.com/api/v6/playlist/detail?id=" + encodeURIComponent(chartId) + "&n=40";
     fetchJsonCompat(url, function (err, data) {
@@ -1258,12 +1411,42 @@ button, input, select {
   $("musicChartSel").onchange = loadMusicChart;
   $("btnMusicRefresh").onclick = loadMusicChart;
   $("musicList").onclick = function (e) {
-    var el = e.target;
+    var target = e.target;
+    if (target && target.getAttribute && target.getAttribute("data-favidx") !== null) {
+      var fidx = +target.getAttribute("data-favidx");
+      var ftrack = musicTracks[fidx];
+      if (ftrack) {
+        var added = toggleMusicFav(ftrack);
+        if ($("musicChartSel").value === "__fav__") {
+          musicTracks = loadMusicFavs();
+          if (fidx === musicIdx && !added) musicIdx = -1;
+          else if (fidx < musicIdx && !added) musicIdx--;
+        }
+        renderMusicList();
+        $("musicStatus").textContent = added ? ("已收藏《" + ftrack.name + "》") : ("已取消收藏《" + ftrack.name + "》");
+      }
+      return;
+    }
+    var el = target;
     while (el && el !== $("musicList") && (!el.getAttribute || el.getAttribute("data-midx") === null)) {
       el = el.parentNode;
     }
     if (!el || el === $("musicList")) return;
     playMusicAt(+el.getAttribute("data-midx"));
+  };
+  $("btnMFav").onclick = function () {
+    var cur = (musicIdx >= 0 && musicIdx < musicTracks.length) ? musicTracks[musicIdx] : null;
+    if (!cur) {
+      $("musicStatus").textContent = "请先选择一首歌曲";
+      return;
+    }
+    var added = toggleMusicFav(cur);
+    if ($("musicChartSel").value === "__fav__" && !added) {
+      musicTracks = loadMusicFavs();
+      musicIdx = -1;
+    }
+    renderMusicList();
+    $("musicStatus").textContent = added ? ("已收藏《" + cur.name + "》") : ("已取消收藏《" + cur.name + "》");
   };
   $("btnMToggle").onclick = function () {
     var a = $("audioEl");
