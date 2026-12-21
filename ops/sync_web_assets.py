@@ -33,6 +33,12 @@ def sync(check):
     files["index.html"] = re.sub(r'((?:src|href)="[^:/?"]+\.(?:js|css))\?v=[^"]+', r'\g<1>?v=' + build, html).encode()
     info["sha256"] = {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}
     files[MANIFEST] = (json.dumps(info, ensure_ascii=False, indent=2) + "\n").encode()
+    ANDROID = ROOT / "android-app/app/src/main/assets/web"
+    CAR5_ANDROID = ROOT / "android-car5/app/src/main/assets/web"
+    extra_targets = [
+        ("legacy.html", [ROOT / "docs/legacy.html", CAR5_ANDROID / "legacy.html"]),
+        ("sources.json", [CAR5_ANDROID / "sources.json"]),
+    ]
     missing = []
     for folder in (ROOT, ROOT / "docs", ANDROID):
         for name, data in files.items():
@@ -44,6 +50,16 @@ def sync(check):
             else:
                 dst.parent.mkdir(exist_ok=True, parents=True)
                 dst.write_bytes(data)
+    for src_name, targets in extra_targets:
+        src_data = (ROOT / src_name).read_bytes().replace(b"\r\n", b"\n")
+        for dst in (ROOT / src_name, *targets):
+            if dst.exists() and dst.read_bytes() == src_data:
+                continue
+            if check:
+                missing.append(str(dst.relative_to(ROOT)))
+            else:
+                dst.parent.mkdir(exist_ok=True, parents=True)
+                dst.write_bytes(src_data)
     if missing:
         raise SystemExit("Out of sync: " + ", ".join(missing))
     print(f"{version} build {build} / {len(names)} files / 3 locations")

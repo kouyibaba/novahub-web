@@ -101,4 +101,30 @@ test('legacy.html strictly uses ES5 JS and Android 5.1 compatible CSS', () => {
   new vm.Script(js);
   const codeWithoutStrings = js.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
   assert.doesNotMatch(codeWithoutStrings, /\b(?:const|let|class|async|await)\b|=>|`|\?\?|\?\./);
+
+  // 确保 legacy.html 首屏不阻塞于外链 CDN，且包含车机与原生桥修复
+  assert.doesNotMatch(legacy, /<script\s+src=/i);
+  assert.ok(legacy.includes('ensureHlsReady'));
+  assert.ok(legacy.includes('.player-wrap.web-fs'));
+  assert.ok(legacy.includes('playState.triedWebFallback = false'));
+  assert.ok(legacy.includes('NovaCarBridge'));
+});
+
+test('car5 standalone project configuration and assets match Android 5.1 requirements', () => {
+  const gradle = fs.readFileSync('android-car5/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes('applicationId "com.novahub.car5"'));
+  assert.ok(gradle.includes('minSdk 21'));
+  assert.ok(gradle.includes('conscrypt-android'));
+  assert.ok(gradle.includes('media3-exoplayer'));
+  const props = fs.readFileSync('android-car5/gradle.properties', 'utf8');
+  assert.ok(props.includes('android.useAndroidX=true'));
+  assert.ok(fs.existsSync('android-car5/app/src/main/res/mipmap-hdpi/ic_launcher.png'));
+  assert.equal(
+    fs.readFileSync('legacy.html', 'utf8'),
+    fs.readFileSync('android-car5/app/src/main/assets/web/legacy.html', 'utf8')
+  );
+  assert.equal(
+    fs.readFileSync('sources.json', 'utf8'),
+    fs.readFileSync('android-car5/app/src/main/assets/web/sources.json', 'utf8')
+  );
 });

@@ -444,7 +444,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         # One allowlist shared by inherited GET and HEAD; no directory listing.
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        allowed = {"/", "/index.html", "/tv.html", "/admin.html", "/app.js", "/api_routing.js", "/auth_session.js", "/history_state.js", "/vod_client.js", "/style.css",
+        allowed = {"/", "/index.html", "/legacy.html", "/tv.html", "/admin.html", "/app.js", "/api_routing.js", "/auth_session.js", "/history_state.js", "/vod_client.js", "/style.css",
                    "/manifest.json", "/icon.svg", "/seed_data.js", "/local_engine.js", "/source_importer.js",
                    "/web-version.json", "/sources.json", "/endpoint.json", "/apk-version.json",
                    "/apk/novahub-latest.apk"}

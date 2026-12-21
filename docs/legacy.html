@@ -16,7 +16,7 @@ button, input, select {
   font-family: inherit; font-size: 15px; color: #f2f2f4; outline: none;
 }
 .topbar {
-  position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+  position: relative; z-index: 20;
   background: #14161c; border-bottom: 1px solid #262933;
   padding: 8px 14px;
 }
@@ -48,7 +48,7 @@ button, input, select {
   background: #e5b869; color: #111318; font-weight: bold;
   border-radius: 0 7px 7px 0; cursor: pointer; line-height: 38px; padding: 0;
 }
-.main { max-width: 1680px; margin: 0 auto; padding: 68px 14px 20px; }
+.main { max-width: 1680px; margin: 0 auto; padding: 12px 14px 20px; }
 .bar-row { margin-bottom: 10px; overflow: hidden; }
 .bar-title { font-size: 17px; font-weight: bold; color: #f7ead1; float: left; line-height: 36px; }
 .bar-right { float: right; }
@@ -95,6 +95,11 @@ button, input, select {
   background: #000; border: 1px solid #262933; border-radius: 10px;
   overflow: hidden; margin-bottom: 12px; position: relative;
 }
+.player-wrap.web-fs {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 999;
+  margin: 0; border: 0; border-radius: 0; background: #000; overflow-y: auto;
+}
+.player-wrap.web-fs #video { max-height: 76vh; min-height: 240px; }
 .video-stage { position: relative; width: 100%; background: #000; }
 #video { width: 100%; max-height: 62vh; min-height: 220px; display: block; background: #000; }
 .sub-overlay {
@@ -160,7 +165,13 @@ button, input, select {
   background: #101218; border-radius: 8px; border: 1px solid #222633;
 }
 @media (max-height: 780px) { .m-lyric-box { height: 155px; } }
-.m-lrc-line { padding: 4px 6px; font-size: 14px; color: #8c91a2; line-height: 1.5; }
+@media (max-height: 560px) {
+  #video { max-height: 48vh; min-height: 150px; }
+  .player-wrap.web-fs #video { max-height: 66vh; min-height: 150px; }
+  .m-lyric-box { height: 96px; }
+  .m-cover { width: 48px; height: 48px; }
+}
+.m-lrc-line { padding: 5px 6px; font-size: 14px; color: #8c91a2; line-height: 1.5; cursor: pointer; }
 .m-lrc-line.active { color: #e5b869; font-size: 16px; font-weight: bold; }
 #audioEl { width: 100%; height: 40px; margin: 6px 0 8px; }
 .m-row {
@@ -292,7 +303,6 @@ button, input, select {
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js"></script>
 <script>
 (function () {
   "use strict";
@@ -316,14 +326,83 @@ button, input, select {
   var sources = FALLBACK_SOURCES.slice(0);
   var currentItems = [];
   var hlsInstance = null;
-  var playState = { vod: null, groups: [], groupIdx: 0, epIdx: 0, cues: [], forceNative: false };
+  var hlsLoading = false;
+  var hlsLoadFailed = false;
+  var hlsWaiters = [];
+  var playState = { vod: null, groups: [], groupIdx: 0, epIdx: 0, cues: [], forceNative: false, triedWebFallback: false };
   var appMode = "vod";
   var musicTracks = [];
   var musicIdx = -1;
   var musicLrc = [];
   var musicLastLrcIdx = -1;
+  var carHttpSeq = 0;
+  var carHttpCallbacks = {};
 
   function $(id) { return document.getElementById(id); }
+
+  function hasCarBridge() {
+    return typeof window.NovaCarBridge === "object" && window.NovaCarBridge !== null;
+  }
+
+  function hasSameOriginProxy() {
+    var host = String(location.hostname || "").toLowerCase();
+    var proto = String(location.protocol || "").toLowerCase();
+    if (proto !== "http:" && proto !== "https:") return false;
+    if (!host || host.indexOf("github.io") >= 0) return false;
+    return true;
+  }
+
+  function wrapCarMediaUrl(url) {
+    var u = String(url || "");
+    if (!u || !/^https?:\/\//i.test(u)) return u;
+    if (hasCarBridge() && typeof window.NovaCarBridge.proxyUrl === "function") {
+      try {
+        var proxied = window.NovaCarBridge.proxyUrl(u);
+        if (proxied) return proxied;
+      } catch (e) {}
+    }
+    return u;
+  }
+
+  window.__nhCarHttpDone = function (reqId, ok, status, body) {
+    var cb = carHttpCallbacks[reqId];
+    if (!cb) return;
+    delete carHttpCallbacks[reqId];
+    if (ok && body) {
+      cb(null, String(body));
+    } else {
+      cb(new Error("HTTP " + status), null);
+    }
+  };
+
+  window.__nhCarPlayerProgress = function (epIdx, sec) {
+    if (!playState.vod) return;
+    var idx = Number(epIdx);
+    if (isFinite(idx) && idx >= 0) {
+      playState.epIdx = idx;
+      renderEpisodes();
+    }
+    saveHistory(playState.vod, playState.epIdx, Number(sec) || 0);
+  };
+
+  window.__nhCarPlayerSwitchEp = function (epIdx) {
+    var idx = Number(epIdx);
+    if (!playState.groups.length || !isFinite(idx)) return;
+    var eps = playState.groups[playState.groupIdx].eps;
+    if (idx >= 0 && idx < eps.length) {
+      playState.epIdx = idx;
+      renderEpisodes();
+      $("playTitle").textContent = (playState.vod ? playState.vod.vod_name : "") + " · " + eps[idx].name;
+      if ($("btnExtOpen")) $("btnExtOpen").href = eps[idx].url;
+      saveHistory(playState.vod, idx, 0);
+    }
+  };
+
+  window.onerror = function (msg) {
+    try {
+      if ($("statusText")) $("statusText").textContent = "兼容提示：" + String(msg || "脚本异常");
+    } catch (e) {}
+  };
 
   function esc(str) {
     return String(str == null ? "" : str)
@@ -364,8 +443,84 @@ button, input, select {
     }
   }
 
+  function fetchTextCompat(url, cb) {
+    if (hasCarBridge() && typeof window.NovaCarBridge.httpGet === "function" && /^https?:\/\//i.test(url)) {
+      var id = "car_" + (++carHttpSeq);
+      var bridgeDone = false;
+      var bridgeTimer = setTimeout(function () {
+        if (bridgeDone) return;
+        bridgeDone = true;
+        delete carHttpCallbacks[id];
+        cb(new Error("原生请求超时"), null);
+      }, 9500);
+      carHttpCallbacks[id] = function (err, text) {
+        if (bridgeDone) return;
+        bridgeDone = true;
+        clearTimeout(bridgeTimer);
+        if (!err && text) {
+          cb(null, text);
+        } else {
+          cb(err || new Error("原生请求失败"), null);
+        }
+      };
+      try {
+        window.NovaCarBridge.httpGet(id, url);
+        return;
+      } catch (e) {
+        bridgeDone = true;
+        clearTimeout(bridgeTimer);
+        delete carHttpCallbacks[id];
+      }
+    }
+
+    var candidates = [];
+    if (hasSameOriginProxy() && /^https?:\/\//i.test(url)) {
+      candidates.push("/proxy?url=" + encodeURIComponent(url));
+    }
+    candidates.push(url);
+    for (var i = 0; i < RELAYS.length; i++) {
+      candidates.push(RELAYS[i](url));
+    }
+    var idx = 0;
+    function next() {
+      if (idx >= candidates.length) {
+        cb(new Error("无法连接服务"), null);
+        return;
+      }
+      var target = candidates[idx++];
+      xhrGet(target, 7000, function (err, text) {
+        if (!err && text) {
+          cb(null, text);
+          return;
+        }
+        next();
+      });
+    }
+    next();
+  }
+
   function fetchJsonCompat(url, cb) {
-    var candidates = [url];
+    if (hasCarBridge() && typeof window.NovaCarBridge.httpGet === "function" && /^https?:\/\//i.test(url)) {
+      fetchTextCompat(url, function (err, text) {
+        if (!err && text) {
+          try {
+            var json = JSON.parse(text);
+            if (json && typeof json === "object") {
+              cb(null, json);
+              return;
+            }
+          } catch (e) {}
+        }
+        cb(err || new Error("无法连接片源"), null);
+      });
+      return;
+    }
+
+    var candidates = [];
+    if (hasSameOriginProxy() && /^https?:\/\//i.test(url)) {
+      candidates.push("/proxy?url=" + encodeURIComponent(url));
+    }
+    candidates.push(url);
     for (var i = 0; i < RELAYS.length; i++) {
       candidates.push(RELAYS[i](url));
     }
@@ -376,7 +531,7 @@ button, input, select {
         return;
       }
       var target = candidates[idx++];
-      xhrGet(target, 7500, function (err, text) {
+      xhrGet(target, 7000, function (err, text) {
         if (!err && text) {
           try {
             var json = JSON.parse(text);
@@ -390,6 +545,41 @@ button, input, select {
       });
     }
     next();
+  }
+
+  function ensureHlsReady(cb) {
+    if (window.Hls) { cb(true); return; }
+    if (hlsLoadFailed || (!window.MediaSource && !window.WebKitMediaSource)) {
+      cb(false);
+      return;
+    }
+    hlsWaiters.push(cb);
+    if (hlsLoading) return;
+    hlsLoading = true;
+    var done = false;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      hlsLoading = false;
+      if (!ok) hlsLoadFailed = true;
+      var q = hlsWaiters.slice(0);
+      hlsWaiters = [];
+      for (var i = 0; i < q.length; i++) {
+        try { q[i](ok && !!window.Hls); } catch (e) {}
+      }
+    }
+    var timer = setTimeout(function () { finish(false); }, 3500);
+    var sc = document.createElement("script");
+    sc.async = true;
+    sc.src = "https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js";
+    sc.onload = function () { clearTimeout(timer); finish(true); };
+    sc.onerror = function () { clearTimeout(timer); finish(false); };
+    try {
+      (document.head || document.body || document.documentElement).appendChild(sc);
+    } catch (e) {
+      clearTimeout(timer);
+      finish(false);
+    }
   }
 
   function buildVodUrl(api, params) {
@@ -447,7 +637,7 @@ button, input, select {
     var html = "";
     for (var i = 0; i < currentItems.length; i++) {
       var it = currentItems[i];
-      var pic = it.vod_pic ? String(it.vod_pic).replace(/^http:\/\//i, "https://") : "";
+      var pic = it.vod_pic ? wrapCarMediaUrl(String(it.vod_pic).replace(/^http:\/\//i, "https://")) : "";
       html += '<div class="card" data-idx="' + i + '">'
         + '<div class="card-box">'
         + '<div class="poster">'
@@ -641,6 +831,7 @@ button, input, select {
     playState.groupIdx = 0;
     playState.epIdx = Math.max(0, Math.min(groups[0].eps.length - 1, epIdx || 0));
     playState.cues = [];
+    playState.triedWebFallback = false;
     $("subOverlay").className = "sub-overlay hidden";
 
     $("listSection").className = "hidden";
@@ -696,6 +887,24 @@ button, input, select {
     wf.src = "about:blank";
     wf.className = "hidden";
     v.className = "";
+
+    if (!playState.forceNative && hasCarBridge() && typeof window.NovaCarBridge.playVideo === "function") {
+      try {
+        try { v.pause(); v.removeAttribute("src"); } catch (e) {}
+        $("playTip").textContent = "已拉起独立原生播放器播放（若需网页播可点「切网页播」）";
+        var payload = JSON.stringify({
+          title: playState.vod.vod_name || "",
+          epIdx: idx,
+          seekSec: Math.floor(seekSec || 0),
+          eps: eps
+        });
+        window.NovaCarBridge.playVideo(payload);
+        saveHistory(playState.vod, idx, seekSec || 0);
+        return;
+      } catch (e) {}
+    }
+
+    var effectivePlayUrl = wrapCarMediaUrl(playUrl);
     $("playTip").textContent = "正在加载视频地址…";
 
     function trySwitchToWebRoute() {
@@ -713,10 +922,10 @@ button, input, select {
     function fallbackNative(reason) {
       if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
       $("playTip").textContent = reason ? (reason + "，尝试系统原生播放…") : "正在使用系统原生播放器加载…";
-      v.src = playUrl;
+      v.src = effectivePlayUrl;
       v.onloadedmetadata = function () {
         $("playTip").textContent = "原生播放就绪";
-        if (seekSec > 2 && isFinite(v.duration) && seekSec < v.duration) {
+        if (seekSec > 2 && (!isFinite(v.duration) || seekSec < v.duration)) {
           try { v.currentTime = seekSec; } catch (e) {}
         }
       };
@@ -734,33 +943,51 @@ button, input, select {
 
     var isM3u8 = /\.m3u8(\?|$)/i.test(playUrl);
     var canNativeHls = !!(v.canPlayType && v.canPlayType("application/vnd.apple.mpegurl"));
-    $("btnModeToggle").textContent = playState.forceNative ? "切HLS" : "切原生";
-    if (isM3u8 && !playState.forceNative && !canNativeHls && window.Hls && window.Hls.isSupported()) {
-      $("playTip").textContent = "正在使用 HLS 引擎缓冲…";
-      hlsInstance = new window.Hls({ enableWorker: false, maxBufferLength: 20 });
-      hlsInstance.loadSource(playUrl);
-      hlsInstance.attachMedia(v);
-      hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
-        $("playTip").textContent = "正在播放（HLS）";
-        if (seekSec > 2) { try { v.currentTime = seekSec; } catch (e) {} }
-        try { v.play(); } catch (e) {}
-      });
-      hlsInstance.on(window.Hls.Events.ERROR, function (_ev, data) {
-        if (data && data.fatal) {
-          fallbackNative("HLS(" + (data.details || data.type || "err") + ")");
+    $("btnModeToggle").textContent = hasCarBridge() ? (playState.forceNative ? "切原生播" : "切网页播") : (playState.forceNative ? "切HLS" : "切原生");
+    if (isM3u8 && !playState.forceNative && !canNativeHls && (window.MediaSource || window.WebKitMediaSource)) {
+      $("playTip").textContent = "正在加载 HLS 播放引擎…";
+      ensureHlsReady(function (ready) {
+        if (ready && window.Hls && window.Hls.isSupported()) {
+          $("playTip").textContent = "正在使用 HLS 引擎缓冲…";
+          hlsInstance = new window.Hls({ enableWorker: false, maxBufferLength: 20 });
+          hlsInstance.loadSource(effectivePlayUrl);
+          hlsInstance.attachMedia(v);
+          hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
+            $("playTip").textContent = "正在播放（HLS）";
+            if (seekSec > 2) { try { v.currentTime = seekSec; } catch (e) {} }
+            try { v.play(); } catch (e) {}
+          });
+          hlsInstance.on(window.Hls.Events.ERROR, function (_ev, data) {
+            if (data && data.fatal) {
+              fallbackNative("HLS(" + (data.details || data.type || "err") + ")");
+            }
+          });
+        } else {
+          fallbackNative("HLS未就绪");
         }
       });
     } else {
-      fallbackNative(!window.Hls ? "HLS未就绪" : (!window.Hls.isSupported() ? "车机无MSE" : ""));
+      fallbackNative(canNativeHls ? "" : "系统直连播放");
     }
     saveHistory(playState.vod, idx, seekSec || 0);
   }
 
   function seekDelta(sec) {
     var v = $("video");
-    if (!v || !isFinite(v.duration) || v.duration <= 0) return;
-    var next = Math.max(0, Math.min(v.duration - 0.5, (v.currentTime || 0) + sec));
-    v.currentTime = next;
+    if (!v) return;
+    var cur = v.currentTime || 0;
+    var next = cur + sec;
+    if (next < 0) next = 0;
+    if (isFinite(v.duration) && v.duration > 0) {
+      next = Math.min(v.duration - 0.5, next);
+      if (next < 0) next = 0;
+    }
+    try {
+      v.currentTime = next;
+      $("playTip").textContent = (sec > 0 ? "快进 +" : "快退 ") + sec + " 秒";
+    } catch (e) {
+      $("playTip").textContent = "当前视频暂不支持跳转进度";
+    }
   }
 
   function parseTimeSec(raw) {
@@ -803,40 +1030,23 @@ button, input, select {
   $("routeList").onclick = function (e) {
     var g = e.target && e.target.getAttribute && e.target.getAttribute("data-route");
     if (g === null) return;
+    var cur = 0;
+    try { cur = $("video").currentTime || 0; } catch (err) {}
     playState.groupIdx = +g;
+    playState.triedWebFallback = false;
+    var eps = playState.groups[playState.groupIdx] ? playState.groups[playState.groupIdx].eps : [];
+    var targetEp = eps.length ? Math.min(playState.epIdx, eps.length - 1) : 0;
     renderRoutes();
     renderEpisodes();
-    playEpisode(0, 0);
+    playEpisode(targetEp, cur);
   };
 
   $("epList").onclick = function (e) {
     var idx = e.target && e.target.getAttribute && e.target.getAttribute("data-ep");
     if (idx === null) return;
+    playState.triedWebFallback = false;
     playEpisode(+idx, 0);
   };
-
-  function fetchTextCompat(url, cb) {
-    var candidates = [url];
-    for (var i = 0; i < RELAYS.length; i++) {
-      candidates.push(RELAYS[i](url));
-    }
-    var idx = 0;
-    function next() {
-      if (idx >= candidates.length) {
-        cb(new Error("无法连接服务"), null);
-        return;
-      }
-      var target = candidates[idx++];
-      xhrGet(target, 7500, function (err, text) {
-        if (!err && text) {
-          cb(null, text);
-          return;
-        }
-        next();
-      });
-    }
-    next();
-  }
 
   function parseLrcText(raw) {
     var lines = String(raw || "").split(/\r?\n/);
@@ -982,17 +1192,32 @@ button, input, select {
     renderMusicList();
     $("mTitle").textContent = tr.name;
     $("mArtist").textContent = tr.artist + " · 加载音频中…";
-    $("mCover").src = tr.pic || "";
+    $("mCover").src = tr.pic ? wrapCarMediaUrl(tr.pic) : "";
     musicLrc = [];
     musicLastLrcIdx = -1;
     $("mLyricBox").innerHTML = '<div class="m-lrc-line">正在加载歌词…</div>';
 
     try { $("video").pause(); } catch (e) {}
     var audio = $("audioEl");
+    function syncMusicSession(item) {
+      try {
+        if (navigator && navigator.mediaSession && window.MediaMetadata) {
+          navigator.mediaSession.metadata = new window.MediaMetadata({
+            title: item.name || "",
+            artist: item.artist || ""
+          });
+          navigator.mediaSession.setActionHandler("play", function () { try { audio.play(); } catch (e) {} });
+          navigator.mediaSession.setActionHandler("pause", function () { audio.pause(); });
+          navigator.mediaSession.setActionHandler("previoustrack", function () { $("btnMPrev").click(); });
+          navigator.mediaSession.setActionHandler("nexttrack", function () { $("btnMNext").click(); });
+        }
+      } catch (e) {}
+    }
+    syncMusicSession(tr);
     if (tr.kind === "kuwo") {
       fetchJsonCompat("https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=" + encodeURIComponent(tr.id) + "&format=mp3", function (err, res) {
         if (!err && res && res.url) {
-          audio.src = String(res.url).replace(/^http:\/\//i, "https://");
+          audio.src = wrapCarMediaUrl(String(res.url).replace(/^http:\/\//i, "https://"));
           $("mArtist").textContent = tr.artist + " · 酷我音质";
           try { audio.play(); } catch (e) {}
         } else {
@@ -1001,7 +1226,7 @@ button, input, select {
       });
       $("mLyricBox").innerHTML = '<div class="m-lrc-line">酷我曲目暂不展示歌词</div>';
     } else {
-      audio.src = "https://music.163.com/song/media/outer/url?id=" + encodeURIComponent(tr.id) + ".mp3";
+      audio.src = wrapCarMediaUrl("https://music.163.com/song/media/outer/url?id=" + encodeURIComponent(tr.id) + ".mp3");
       $("mArtist").textContent = tr.artist + " · 网易云";
       try { audio.play(); } catch (e) {}
       fetchJsonCompat("https://music.163.com/api/song/lyric?id=" + encodeURIComponent(tr.id) + "&lv=1", function (err, data) {
@@ -1010,7 +1235,7 @@ button, input, select {
           if (musicLrc.length) {
             var html = "";
             for (var i = 0; i < musicLrc.length; i++) {
-              html += '<div class="m-lrc-line" id="mlrc_' + i + '">' + esc(musicLrc[i].text) + "</div>";
+              html += '<div class="m-lrc-line" id="mlrc_' + i + '" data-lidx="' + i + '">' + esc(musicLrc[i].text) + "</div>";
             }
             $("mLyricBox").innerHTML = html;
             return;
@@ -1043,6 +1268,19 @@ button, input, select {
   $("btnMToggle").onclick = function () {
     var a = $("audioEl");
     if (a.paused) { try { a.play(); } catch (e) {} } else { a.pause(); }
+  };
+  $("audioEl").onplay = function () { $("btnMToggle").textContent = "暂停"; };
+  $("audioEl").onpause = function () { $("btnMToggle").textContent = "播放"; };
+  $("mLyricBox").onclick = function (e) {
+    var el = e.target;
+    while (el && el !== $("mLyricBox") && (!el.getAttribute || el.getAttribute("data-lidx") === null)) {
+      el = el.parentNode;
+    }
+    if (!el || el === $("mLyricBox")) return;
+    var item = musicLrc[+el.getAttribute("data-lidx")];
+    if (item && isFinite(item.time)) {
+      try { $("audioEl").currentTime = item.time; } catch (err) {}
+    }
   };
   $("btnMPrev").onclick = function () {
     if (!musicTracks.length) return;
@@ -1078,7 +1316,13 @@ button, input, select {
   };
   $("btnRefresh").onclick = loadHome;
   $("sourceSelect").onchange = loadHome;
-  $("btnClosePlayer").onclick = showListSection;
+  $("btnClosePlayer").onclick = function () {
+    var v = $("video");
+    var pWrap = v && v.parentNode ? v.parentNode.parentNode : null;
+    if (pWrap && pWrap.className.indexOf("player-wrap") >= 0) pWrap.className = "player-wrap";
+    $("btnFs").textContent = "全屏";
+    showListSection();
+  };
   $("btnPlayToggle").onclick = function () {
     var v = $("video");
     if (v.paused) { try { v.play(); } catch (e) {} } else { v.pause(); }
@@ -1087,8 +1331,14 @@ button, input, select {
   $("btnFw30").onclick = function () { seekDelta(30); };
   $("btnFw60").onclick = function () { seekDelta(60); };
   $("btnNextEp").onclick = function () {
-    var eps = playState.groups[playState.groupIdx].eps;
-    if (playState.epIdx + 1 < eps.length) playEpisode(playState.epIdx + 1, 0);
+    var grp = playState.groups[playState.groupIdx];
+    var eps = grp ? grp.eps : [];
+    if (playState.epIdx + 1 < eps.length) {
+      playState.triedWebFallback = false;
+      playEpisode(playState.epIdx + 1, 0);
+    } else {
+      $("playTip").textContent = "当前已是最后一集";
+    }
   };
   $("btnModeToggle").onclick = function () {
     playState.forceNative = !playState.forceNative;
@@ -1106,11 +1356,46 @@ button, input, select {
     }
     $("playTip").textContent = "当前片源暂无网页线路，请点「外置播」或换其他片源";
   };
+  $("btnExtOpen").onclick = function (e) {
+    var href = $("btnExtOpen").getAttribute("href") || "";
+    if (!href || href === "#") {
+      e.preventDefault();
+      $("playTip").textContent = "请先选择要播放的视频剧集";
+      return;
+    }
+    if (hasCarBridge() && typeof window.NovaCarBridge.openExternalPlayer === "function") {
+      e.preventDefault();
+      window.NovaCarBridge.openExternalPlayer(href, $("playTitle").textContent || "视频");
+    }
+  };
   $("btnFs").onclick = function () {
     var el = $("video");
-    if (el.requestFullscreen) el.requestFullscreen();
-    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-    else if (el.webkitEnterFullscreen) el.webkitEnterFullscreen();
+    var pWrap = el ? el.parentNode.parentNode : null;
+    var isWebFs = pWrap && pWrap.className.indexOf("web-fs") >= 0;
+    if (isWebFs) {
+      pWrap.className = "player-wrap";
+      $("btnFs").textContent = "全屏";
+      try {
+        if (document.exitFullscreen) document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch (e) {}
+      return;
+    }
+    var triedSys = false;
+    try {
+      if (el.requestFullscreen) { el.requestFullscreen(); triedSys = true; }
+      else if (el.webkitRequestFullscreen) { el.webkitRequestFullscreen(); triedSys = true; }
+      else if (el.webkitEnterFullscreen) { el.webkitEnterFullscreen(); triedSys = true; }
+    } catch (e) { triedSys = false; }
+    if (pWrap) {
+      setTimeout(function () {
+        var inSysFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        if (!inSysFs && (!triedSys || !el.webkitDisplayingFullscreen)) {
+          pWrap.className = "player-wrap web-fs";
+          $("btnFs").textContent = "退出全屏";
+        }
+      }, 150);
+    }
   };
   $("btnHistory").onclick = function () {
     showListSection();
@@ -1127,11 +1412,30 @@ button, input, select {
     var file = e.target.files && e.target.files[0];
     if (!file) return;
     var reader = new FileReader();
-    reader.onload = function () {
-      playState.cues = parseSrtVtt(reader.result);
-      $("subOverlay").className = playState.cues.length ? "sub-overlay" : "sub-overlay hidden";
-    };
-    reader.readAsText(file);
+    if (typeof window.TextDecoder === "function" && typeof reader.readAsArrayBuffer === "function") {
+      reader.onload = function () {
+        var text = "";
+        try {
+          text = (new window.TextDecoder("utf-8", { fatal: true })).decode(reader.result);
+        } catch (err) {
+          try {
+            text = (new window.TextDecoder("gb18030")).decode(reader.result);
+          } catch (err2) {
+            text = "";
+          }
+        }
+        playState.cues = parseSrtVtt(text);
+        $("subOverlay").className = playState.cues.length ? "sub-overlay" : "sub-overlay hidden";
+        $("playTip").textContent = playState.cues.length ? ("已加载 " + playState.cues.length + " 条字幕") : "未能解析该字幕文件";
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.onload = function () {
+        playState.cues = parseSrtVtt(reader.result);
+        $("subOverlay").className = playState.cues.length ? "sub-overlay" : "sub-overlay hidden";
+      };
+      reader.readAsText(file);
+    }
   };
   $("btnClearSub").onclick = function () {
     playState.cues = [];
