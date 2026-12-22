@@ -742,12 +742,9 @@ public final class CarCompatHelper {
         emitEpisodeSwitchToWeb(epIdx);
         showBanner("正在连接视频流…");
 
-        exoPlayer.setMediaItem(MediaItem.fromUri(ep.url));
+        exoPlayer.setMediaItem(MediaItem.fromUri(ep.url), seekSec > 2L ? (seekSec * 1000L) : 0L);
         exoPlayer.setPlaybackSpeed(currentSpeed);
         exoPlayer.prepare();
-        if (seekSec > 2L) {
-            exoPlayer.seekTo(seekSec * 1000L);
-        }
         exoPlayer.setPlayWhenReady(true);
 
         MAIN_HANDLER.removeCallbacks(PROGRESS_TICK);

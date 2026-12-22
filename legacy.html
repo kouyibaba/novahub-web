@@ -69,6 +69,13 @@ button, input, select {
 @media (max-width: 420px) { .card { width: 50%; } }
 .card-box {
   background: #161820; border: 1px solid #242733; border-radius: 8px; overflow: hidden;
+  position: relative;
+}
+.card-del {
+  position: absolute; top: 5px; right: 5px; z-index: 3;
+  width: 24px; height: 24px; line-height: 22px; text-align: center;
+  border-radius: 12px; background: rgba(12, 13, 16, 0.84);
+  border: 1px solid #444a5e; color: #f2f2f4; font-size: 14px; font-weight: bold;
 }
 .poster {
   position: relative; width: 100%; height: 0; padding-bottom: 138%;
@@ -259,6 +266,7 @@ button, input, select {
     <div class="bar-row">
       <div class="bar-title" id="listTitle">热映片库</div>
       <div class="bar-right">
+        <button type="button" class="btn hidden" id="btnClearHist">清空历史</button>
         <select id="sourceSelect" class="sel"></select>
         <button type="button" class="btn" id="btnRefresh">刷新</button>
       </div>
@@ -276,6 +284,7 @@ button, input, select {
           <option value="3779629">新歌榜</option>
           <option value="19723756">飙升榜</option>
           <option value="__fav__">我的收藏</option>
+          <option value="__recent__">最近播放</option>
         </select>
         <button type="button" class="btn" id="btnMusicRefresh">刷新</button>
       </div>
@@ -347,8 +356,91 @@ button, input, select {
   var carSniffSeq = 0;
   var carSniffCallbacks = {};
   var MUSIC_FAV_KEY = "nh_legacy_music_favs";
+  var MUSIC_RECENT_KEY = "nh_legacy_music_recent";
+  var VOD_HIST_KEY = "nh_legacy_hist";
+  var inHistoryView = false;
 
   function $(id) { return document.getElementById(id); }
+
+  function formatTimeSec(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0));
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var r = s % 60;
+    var mm = m < 10 ? ("0" + m) : String(m);
+    var ss = r < 10 ? ("0" + r) : String(r);
+    return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
+  }
+
+  function loadHistoryList() {
+    try {
+      var raw = localStorage.getItem(VOD_HIST_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      return arr instanceof Array ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function findHistoryForItem(item) {
+    if (!item) return null;
+    var arr = loadHistoryList();
+    var idKey = String(item._srcId || "") + ":" + String(item.vod_id || "");
+    for (var i = 0; i < arr.length; i++) {
+      var k = String(arr[i]._srcId || "") + ":" + String(arr[i].vod_id || "");
+      if (idKey !== ":" && k === idKey) return arr[i];
+    }
+    var name = String(item.vod_name || "").replace(/^\s+|\s+$/g, "");
+    if (name) {
+      for (var j = 0; j < arr.length; j++) {
+        if (String(arr[j].vod_name || "") === name) return arr[j];
+      }
+    }
+    return null;
+  }
+
+  function removeHistoryAt(idx) {
+    var arr = loadHistoryList();
+    if (idx < 0 || idx >= arr.length) return;
+    arr.splice(idx, 1);
+    try { localStorage.setItem(VOD_HIST_KEY, JSON.stringify(arr)); } catch (e) {}
+    $("statusText").textContent = "本地观看历史（" + arr.length + " 条）";
+    renderGrid(arr, "观看历史", true);
+  }
+
+  function clearAllHistory() {
+    try { localStorage.removeItem(VOD_HIST_KEY); } catch (e) {}
+    $("statusText").textContent = "已清空本地观看历史";
+    renderGrid([], "观看历史", true);
+  }
+
+  function loadMusicRecent() {
+    try {
+      var raw = localStorage.getItem(MUSIC_RECENT_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      return arr instanceof Array ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveMusicRecent(t) {
+    var k = musicTrackKey(t);
+    if (!k) return;
+    var arr = loadMusicRecent();
+    var next = [{
+      id: String(t.id || ""),
+      name: String(t.name || "未知歌曲"),
+      artist: String(t.artist || "未知歌手"),
+      pic: String(t.pic || ""),
+      kind: String(t.kind || "netease"),
+      source: String(t.source || "网易云")
+    }];
+    for (var i = 0; i < arr.length && next.length < 30; i++) {
+      if (musicTrackKey(arr[i]) !== k) next.push(arr[i]);
+    }
+    try { localStorage.setItem(MUSIC_RECENT_KEY, JSON.stringify(next)); } catch (e) {}
+  }
 
   function loadMusicFavs() {
     try {
@@ -709,25 +801,48 @@ button, input, select {
     return sources[0];
   }
 
-  function renderGrid(items, title) {
+  function renderGrid(items, title, isHist) {
     currentItems = items || [];
+    inHistoryView = !!isHist;
     $("listTitle").textContent = title || "影视列表";
+    if ($("btnClearHist")) {
+      $("btnClearHist").className = (inHistoryView && currentItems.length) ? "btn" : "btn hidden";
+    }
     if (!currentItems.length) {
-      $("vodGrid").innerHTML = '<div class="status">没有找到可播放的影片，请尝试切换片源或更换关键词。</div>';
+      $("vodGrid").innerHTML = inHistoryView
+        ? '<div class="status">暂无本地观看历史</div>'
+        : '<div class="status">没有找到可播放的影片，请尝试切换片源或更换关键词。</div>';
       return;
+    }
+    var histMap = {};
+    var histNameMap = {};
+    if (!inHistoryView) {
+      var hArr = loadHistoryList();
+      for (var hi = 0; hi < hArr.length; hi++) {
+        var hk = String(hArr[hi]._srcId || "") + ":" + String(hArr[hi].vod_id || "");
+        if (hk !== ":") histMap[hk] = hArr[hi];
+        if (hArr[hi].vod_name && !histNameMap[hArr[hi].vod_name]) histNameMap[hArr[hi].vod_name] = hArr[hi];
+      }
     }
     var html = "";
     for (var i = 0; i < currentItems.length; i++) {
       var it = currentItems[i];
       var pic = it.vod_pic ? wrapCarMediaUrl(String(it.vod_pic).replace(/^http:\/\//i, "https://")) : "";
+      var hRec = inHistoryView ? it : (histMap[String(it._srcId || "") + ":" + String(it.vod_id || "")] || histNameMap[it.vod_name || ""] || null);
+      var subText = it._srcName || it.type_name || it.vod_year || "影视";
+      if (hRec && (hRec._epIdx > 0 || hRec._time > 2 || hRec._epName)) {
+        var epTxt = hRec._epName ? hRec._epName : ("第" + ((hRec._epIdx || 0) + 1) + "集");
+        subText = "续播 " + epTxt + (hRec._time > 2 ? (" · " + formatTimeSec(hRec._time)) : "");
+      }
       html += '<div class="card" data-idx="' + i + '">'
         + '<div class="card-box">'
+        + (inHistoryView ? '<span class="card-del" data-delhist="' + i + '">×</span>' : "")
         + '<div class="poster">'
         + (pic ? '<img src="' + esc(pic) + '" alt="">' : "")
         + (it.vod_remarks ? '<span class="badge">' + esc(it.vod_remarks) + "</span>" : "")
         + "</div>"
         + '<div class="card-name">' + esc(it.vod_name || "未命名") + "</div>"
-        + '<div class="card-sub">' + esc(it._srcName || it.type_name || it.vod_year || "影视") + "</div>"
+        + '<div class="card-sub">' + esc(subText) + "</div>"
         + "</div></div>";
     }
     $("vodGrid").innerHTML = html;
@@ -824,13 +939,16 @@ button, input, select {
     return groups;
   }
 
-  function saveHistory(vod, epIdx, timeSec) {
+  function saveHistory(vod, epIdx, timeSec, groupIdx) {
     try {
-      var key = "nh_legacy_hist";
-      var raw = localStorage.getItem(key);
-      var arr = raw ? JSON.parse(raw) : [];
-      if (!(arr instanceof Array)) arr = [];
+      var key = VOD_HIST_KEY;
+      var arr = loadHistoryList();
       var idKey = String(vod._srcId || "") + ":" + String(vod.vod_id || "");
+      var gIdx = isFinite(groupIdx) ? Number(groupIdx) : (playState.groupIdx || 0);
+      var epName = "";
+      if (playState.groups && playState.groups[gIdx] && playState.groups[gIdx].eps && playState.groups[gIdx].eps[epIdx]) {
+        epName = String(playState.groups[gIdx].eps[epIdx].name || "");
+      }
       var next = [{
         vod_id: vod.vod_id,
         vod_name: vod.vod_name,
@@ -841,7 +959,9 @@ button, input, select {
         _srcId: vod._srcId,
         _srcName: vod._srcName,
         _api: vod._api,
+        _groupIdx: gIdx,
         _epIdx: epIdx,
+        _epName: epName,
         _time: Math.floor(timeSec || 0),
         _at: (new Date()).getTime()
       }];
@@ -849,11 +969,24 @@ button, input, select {
         var oldKey = String(arr[i]._srcId || "") + ":" + String(arr[i].vod_id || "");
         if (oldKey !== idKey) next.push(arr[i]);
       }
-      localStorage.setItem(key, JSON.stringify(next));
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch (quotaErr) {
+        if (next.length > 5) {
+          next.length = Math.ceil(next.length / 2);
+          localStorage.setItem(key, JSON.stringify(next));
+        }
+      }
     } catch (e) {}
   }
 
   function openVodDetail(item) {
+    var saved = findHistoryForItem(item);
+    var initEp = (item._epIdx != null) ? item._epIdx : (saved ? (saved._epIdx || 0) : 0);
+    var initTime = (item._time != null) ? item._time : (saved ? (saved._time || 0) : 0);
+    var sameSrc = saved && String(saved._srcId || "") === String(item._srcId || "") && String(saved.vod_id || "") === String(item.vod_id || "");
+    var initGroup = (item._groupIdx != null) ? item._groupIdx : (sameSrc && saved._groupIdx != null ? saved._groupIdx : 0);
+
     var groups = parsePlayGroups(item);
     if (!groups.length && item._api && item.vod_id) {
       $("statusText").textContent = "正在读取《" + (item.vod_name || "") + "》详情…";
@@ -863,14 +996,14 @@ button, input, select {
           full._srcId = item._srcId;
           full._srcName = item._srcName;
           full._api = item._api;
-          startPlayer(full, item._epIdx || 0, item._time || 0);
+          startPlayer(full, initEp, initTime, initGroup);
         } else {
           alert("无法获取该片源播放地址");
         }
       });
       return;
     }
-    startPlayer(item, item._epIdx || 0, item._time || 0);
+    startPlayer(item, initEp, initTime, initGroup);
   }
 
   function showListSection() {
@@ -901,16 +1034,17 @@ button, input, select {
     }
   }
 
-  function startPlayer(vod, epIdx, seekSec) {
+  function startPlayer(vod, epIdx, seekSec, groupIdx) {
     var groups = parsePlayGroups(vod);
     if (!groups.length) {
       alert("当前片源暂无可播放地址");
       return;
     }
+    var gIdx = Math.max(0, Math.min(groups.length - 1, groupIdx || 0));
     playState.vod = vod;
     playState.groups = groups;
-    playState.groupIdx = 0;
-    playState.epIdx = Math.max(0, Math.min(groups[0].eps.length - 1, epIdx || 0));
+    playState.groupIdx = gIdx;
+    playState.epIdx = Math.max(0, Math.min(groups[gIdx].eps.length - 1, epIdx || 0));
     playState.cues = [];
     playState.triedWebFallback = false;
     $("subOverlay").className = "sub-overlay hidden";
@@ -921,6 +1055,9 @@ button, input, select {
     renderRoutes();
     renderEpisodes();
     playEpisode(playState.epIdx, seekSec || 0);
+    if (seekSec > 2) {
+      $("playTip").textContent = "已从 " + groups[gIdx].eps[playState.epIdx].name + " · " + formatTimeSec(seekSec) + " 续播";
+    }
     window.scrollTo(0, 0);
   }
 
@@ -1152,6 +1289,10 @@ button, input, select {
 
   $("vodGrid").onclick = function (e) {
     var target = e.target;
+    if (target && target.getAttribute && target.getAttribute("data-delhist") !== null) {
+      removeHistoryAt(+target.getAttribute("data-delhist"));
+      return;
+    }
     while (target && target !== $("vodGrid") && (!target.getAttribute || target.getAttribute("data-idx") === null)) {
       target = target.parentNode;
     }
@@ -1227,6 +1368,16 @@ button, input, select {
 
   function loadMusicChart() {
     var chartId = $("musicChartSel").value || "3778678";
+    if (chartId === "__recent__") {
+      musicTracks = loadMusicRecent();
+      musicIdx = -1;
+      $("musicListTitle").textContent = "车机音乐 · 最近播放";
+      $("musicStatus").textContent = musicTracks.length
+        ? ("最近播放 " + musicTracks.length + " 首，点击即可继续听")
+        : "还没有最近播放记录，去榜单或搜索点播几首吧";
+      renderMusicList();
+      return;
+    }
     if (chartId === "__fav__") {
       musicTracks = loadMusicFavs();
       musicIdx = -1;
@@ -1341,6 +1492,7 @@ button, input, select {
     if (idx < 0 || idx >= musicTracks.length) return;
     musicIdx = idx;
     var tr = musicTracks[idx];
+    saveMusicRecent(tr);
     renderMusicList();
     $("mTitle").textContent = tr.name;
     $("mArtist").textContent = tr.artist + " · 加载音频中…";
@@ -1581,15 +1733,13 @@ button, input, select {
   };
   $("btnHistory").onclick = function () {
     showListSection();
-    try {
-      var raw = localStorage.getItem("nh_legacy_hist");
-      var arr = raw ? JSON.parse(raw) : [];
-      $("statusText").textContent = "本地观看历史（" + arr.length + " 条）";
-      renderGrid(arr, "观看历史");
-    } catch (e) {
-      renderGrid([], "观看历史");
-    }
+    var arr = loadHistoryList();
+    $("statusText").textContent = "本地观看历史（" + arr.length + " 条）";
+    renderGrid(arr, "观看历史", true);
   };
+  if ($("btnClearHist")) {
+    $("btnClearHist").onclick = clearAllHistory;
+  }
   $("subFile").onchange = function (e) {
     var file = e.target.files && e.target.files[0];
     if (!file) return;
