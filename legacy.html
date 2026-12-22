@@ -195,7 +195,8 @@ button, input, select {
 .m-row-name { font-size: 14.5px; font-weight: bold; color: #f2f2f4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-row.active .m-row-name { color: #e5b869; }
 .m-row-sub { font-size: 12px; color: #8c91a2; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hidden { display: none; }
+#webFrame { display: block; }
+.hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -229,7 +230,7 @@ button, input, select {
         <div class="player-wrap">
           <div class="video-stage">
             <video id="video" controls autoplay playsinline webkit-playsinline preload="auto"></video>
-            <iframe id="webFrame" class="hidden" style="width:100%;height:54vh;min-height:220px;border:0;display:block;background:#000" allowfullscreen></iframe>
+            <iframe id="webFrame" class="hidden" style="width:100%;height:54vh;min-height:220px;border:0;background:#000" allowfullscreen></iframe>
             <div id="subOverlay" class="sub-overlay hidden"></div>
           </div>
           <div id="playTip" class="status" style="padding:4px 10px;margin:0;background:#181b24;color:#e5b869">准备播放…</div>
@@ -349,11 +350,18 @@ button, input, select {
   var appMode = "vod";
   var musicTracks = [];
   var musicIdx = -1;
+  var curMusicTrack = null;
+  var musicListSeq = 0;
+  var showingFavs = false;
   var musicLrc = [];
   var musicLastLrcIdx = -1;
   var carHttpSeq = 0;
   var carHttpCallbacks = {};
-  var carSniffSeq = 0;
+  var vodPlaySeq = 0;
+  var lastNativeSession = 0;
+  var activeVideoSeq = 0;
+  var activeSniffId = "";
+  var activeSniffTimer = null;
   var carSniffCallbacks = {};
   var MUSIC_FAV_KEY = "nh_legacy_music_favs";
   var MUSIC_RECENT_KEY = "nh_legacy_music_recent";
@@ -372,9 +380,55 @@ button, input, select {
     return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
   }
 
+  // 只有这三项可跨本地端口保存。迁移成功后清理旧副本，防止删除后又被读回来。
+  function storageAllowed(key) {
+    return key === VOD_HIST_KEY || key === MUSIC_FAV_KEY || key === MUSIC_RECENT_KEY;
+  }
+
+  function storageSet(key, val) {
+    if (!storageAllowed(key)) return false;
+    try {
+      if (hasCarBridge() && typeof window.NovaCarBridge.setStorage === "function") {
+        if (!window.NovaCarBridge.setStorage(key, String(val))) return false;
+      } else {
+        localStorage.setItem(key, String(val));
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function storageGet(key) {
+    if (!storageAllowed(key)) return null;
+    var nativeStore = hasCarBridge() && typeof window.NovaCarBridge.getStorage === "function";
+    if (nativeStore) {
+      try {
+        var value = window.NovaCarBridge.getStorage(key);
+        if (value) return String(value);
+      } catch (e) {}
+    }
+    try {
+      var old = localStorage.getItem(key);
+      if (old && nativeStore && storageSet(key, old)) {
+        try { localStorage.removeItem(key); } catch (ignored) {}
+      }
+      return old;
+    } catch (err) { return null; }
+  }
+
+  function storageRemove(key) {
+    if (!storageAllowed(key)) return false;
+    try { localStorage.removeItem(key); } catch (e) {}
+    try {
+      if (hasCarBridge() && typeof window.NovaCarBridge.removeStorage === "function") {
+        return window.NovaCarBridge.removeStorage(key);
+      }
+      return true;
+    } catch (err) { return false; }
+  }
+
   function loadHistoryList() {
     try {
-      var raw = localStorage.getItem(VOD_HIST_KEY);
+      var raw = storageGet(VOD_HIST_KEY);
       var arr = raw ? JSON.parse(raw) : [];
       return arr instanceof Array ? arr : [];
     } catch (e) {
@@ -403,20 +457,20 @@ button, input, select {
     var arr = loadHistoryList();
     if (idx < 0 || idx >= arr.length) return;
     arr.splice(idx, 1);
-    try { localStorage.setItem(VOD_HIST_KEY, JSON.stringify(arr)); } catch (e) {}
+    storageSet(VOD_HIST_KEY, JSON.stringify(arr));
     $("statusText").textContent = "本地观看历史（" + arr.length + " 条）";
     renderGrid(arr, "观看历史", true);
   }
 
   function clearAllHistory() {
-    try { localStorage.removeItem(VOD_HIST_KEY); } catch (e) {}
+    storageRemove(VOD_HIST_KEY);
     $("statusText").textContent = "已清空本地观看历史";
     renderGrid([], "观看历史", true);
   }
 
   function loadMusicRecent() {
     try {
-      var raw = localStorage.getItem(MUSIC_RECENT_KEY);
+      var raw = storageGet(MUSIC_RECENT_KEY);
       var arr = raw ? JSON.parse(raw) : [];
       return arr instanceof Array ? arr : [];
     } catch (e) {
@@ -439,12 +493,12 @@ button, input, select {
     for (var i = 0; i < arr.length && next.length < 30; i++) {
       if (musicTrackKey(arr[i]) !== k) next.push(arr[i]);
     }
-    try { localStorage.setItem(MUSIC_RECENT_KEY, JSON.stringify(next)); } catch (e) {}
+    storageSet(MUSIC_RECENT_KEY, JSON.stringify(next));
   }
 
   function loadMusicFavs() {
     try {
-      var raw = localStorage.getItem(MUSIC_FAV_KEY);
+      var raw = storageGet(MUSIC_FAV_KEY);
       var arr = raw ? JSON.parse(raw) : [];
       return arr instanceof Array ? arr : [];
     } catch (e) {
@@ -453,7 +507,7 @@ button, input, select {
   }
 
   function saveMusicFavs(arr) {
-    try { localStorage.setItem(MUSIC_FAV_KEY, JSON.stringify(arr || [])); } catch (e) {}
+    return storageSet(MUSIC_FAV_KEY, JSON.stringify(arr || []));
   }
 
   function musicTrackKey(t) {
@@ -494,15 +548,14 @@ button, input, select {
       });
       if (next.length > 100) next.length = 100;
     }
-    saveMusicFavs(next);
+    if (!saveMusicFavs(next)) return null;
     return !removed;
   }
 
   function syncCurMusicFavBtn() {
     var btn = $("btnMFav");
     if (!btn) return;
-    var cur = (musicIdx >= 0 && musicIdx < musicTracks.length) ? musicTracks[musicIdx] : null;
-    var liked = cur ? isMusicFav(cur) : false;
+    var liked = isMusicFav(curMusicTrack);
     btn.textContent = liked ? "★ 已收藏" : "☆ 收藏";
     btn.className = liked ? "btn primary" : "btn";
   }
@@ -542,34 +595,72 @@ button, input, select {
     }
   };
 
-  window.__nhCarSniffDone = function (reqId, mediaUrl) {
+  function invalidateVodPlay() {
+    vodPlaySeq++;
+    lastNativeSession = 0;
+    activeVideoSeq = 0;
+    if (activeSniffId) {
+      delete carSniffCallbacks[activeSniffId];
+      clearTimeout(activeSniffTimer);
+      try {
+        if (hasCarBridge() && typeof window.NovaCarBridge.cancelSniff === "function") {
+          window.NovaCarBridge.cancelSniff(activeSniffId);
+        }
+      } catch (e) {}
+      activeSniffId = "";
+      activeSniffTimer = null;
+    }
+    return vodPlaySeq;
+  }
+
+  window.__nhCarSniffDone = function (reqId, mediaUrl, referer, probe) {
     var cb = carSniffCallbacks[reqId];
     if (!cb) return;
     delete carSniffCallbacks[reqId];
-    cb(String(mediaUrl || ""));
+    cb(String(mediaUrl || ""), String(referer || ""), probe || null);
   };
 
-  window.__nhCarPlayerProgress = function (epIdx, sec) {
-    if (!playState.vod) return;
+  window.__nhCarSniffCancelled = function (reqId) {
+    if (activeSniffId === reqId) showListSection();
+  };
+
+  window.__nhCarPlayerClosed = function (playSeq) {
+    if (playSeq === vodPlaySeq) invalidateVodPlay();
+  };
+
+  // 一次网页起播可能在原生端连播多集，两个编号都要核对。
+  function acceptPlayerEvent(playSeq, session) {
+    if (playSeq != null && playSeq !== vodPlaySeq) return false;
+    if (session != null) {
+      if (session < lastNativeSession) return false;
+      lastNativeSession = session;
+    }
+    return true;
+  }
+
+  window.__nhCarPlayerProgress = function (epIdx, sec, playSeq, session) {
+    if (!playState.vod || !acceptPlayerEvent(playSeq, session)) return;
     var idx = Number(epIdx);
-    if (isFinite(idx) && idx >= 0) {
+    var grp = playState.groups[playState.groupIdx];
+    if (!grp || !grp.eps[idx] || !(Number(sec) > 0)) return;
+    if (playState.epIdx !== idx) {
       playState.epIdx = idx;
       renderEpisodes();
     }
-    saveHistory(playState.vod, playState.epIdx, Number(sec) || 0);
+    saveHistory(playState.vod, idx, Number(sec));
   };
 
-  window.__nhCarPlayerSwitchEp = function (epIdx) {
+  window.__nhCarPlayerSwitchEp = function (epIdx, playSeq, mediaUrl, session) {
+    if (!acceptPlayerEvent(playSeq, session)) return;
     var idx = Number(epIdx);
-    if (!playState.groups.length || !isFinite(idx)) return;
-    var eps = playState.groups[playState.groupIdx].eps;
-    if (idx >= 0 && idx < eps.length) {
+    var grp = playState.groups[playState.groupIdx];
+    if (!grp || !grp.eps[idx]) return;
+    if (playState.epIdx !== idx) {
       playState.epIdx = idx;
       renderEpisodes();
-      $("playTitle").textContent = (playState.vod ? playState.vod.vod_name : "") + " · " + eps[idx].name;
-      if ($("btnExtOpen")) $("btnExtOpen").href = eps[idx].url;
-      saveHistory(playState.vod, idx, 0);
     }
+    $("playTitle").textContent = (playState.vod ? playState.vod.vod_name : "") + " · " + grp.eps[idx].name;
+    if ($("btnExtOpen")) $("btnExtOpen").href = mediaUrl || grp.eps[idx].url;
   };
 
   window.onerror = function (msg) {
@@ -744,7 +835,6 @@ button, input, select {
     }
     var timer = setTimeout(function () { finish(false); }, 3500);
     var sc = document.createElement("script");
-    sc.async = true;
     sc.src = "https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js";
     sc.onload = function () { clearTimeout(timer); finish(true); };
     sc.onerror = function () { clearTimeout(timer); finish(false); };
@@ -902,6 +992,14 @@ button, input, select {
     }
   }
 
+  function isHlsUrl(url) {
+    return /\.m3u8|[?&](?:type|format)=m3u8|hls/i.test(url);
+  }
+
+  function isDirectPlayUrl(url) {
+    return isHlsUrl(url) || /\.(mp4|webm|mkv|flv|m4v|mp3|m4a)(?:[?#]|$)|[?&](?:type|format)=mp4/i.test(url);
+  }
+
   function parsePlayGroups(vod) {
     var froms = String(vod.vod_play_from || "默认线路").split("$$$");
     var urls = String(vod.vod_play_url || "").split("$$$");
@@ -919,12 +1017,13 @@ button, input, select {
         var u = pos >= 0 ? seg.slice(pos + 1) : seg;
         u = u.replace(/^\s+|\s+$/g, "");
         if (/^https?:\/\//i.test(u)) {
-          eps.push({ name: name || ("第" + (j + 1) + "集"), url: u });
+          var web = !isDirectPlayUrl(u);
+          eps.push({ name: name || ("第" + (j + 1) + "集"), url: u,
+            pageUrl: web ? u : "", isWebRoute: web, referer: String(vod.referer || "") });
         }
       }
       if (eps.length) {
-        var firstUrl = eps[0].url;
-        var isDirect = /\.(m3u8|mp4|webm|mkv)(\?|$)/i.test(firstUrl);
+        var isDirect = isDirectPlayUrl(eps[0].url);
         var rawName = froms[i] || ("线路" + (i + 1));
         groups.push({
           name: isDirect ? rawName : (rawName + " (网页)"),
@@ -939,48 +1038,55 @@ button, input, select {
     return groups;
   }
 
-  function saveHistory(vod, epIdx, timeSec, groupIdx) {
-    try {
-      var key = VOD_HIST_KEY;
-      var arr = loadHistoryList();
-      var idKey = String(vod._srcId || "") + ":" + String(vod.vod_id || "");
-      var gIdx = isFinite(groupIdx) ? Number(groupIdx) : (playState.groupIdx || 0);
-      var epName = "";
-      if (playState.groups && playState.groups[gIdx] && playState.groups[gIdx].eps && playState.groups[gIdx].eps[epIdx]) {
-        epName = String(playState.groups[gIdx].eps[epIdx].name || "");
+  function episodePosition(saved, idx) {
+    if (!saved) return 0;
+    if (saved._epIdx === idx) return Math.max(0, Math.floor(saved._time || 0));
+    var positions = saved._positions || [];
+    for (var i = 0; i < positions.length; i++) {
+      if (positions[i][0] === idx) return positions[i][1];
+    }
+    return 0;
+  }
+
+  // 仅由已实际播放的进度事件写入。可重新拉取详情时无需反复序列化整季播放地址。
+  function saveHistory(vod, epIdx, timeSec) {
+    var sec = Math.floor(Number(timeSec));
+    if (!vod || !isFinite(sec) || sec <= 0) return;
+    var arr = loadHistoryList();
+    var idKey = String(vod._srcId || "") + ":" + String(vod.vod_id || "");
+    var group = playState.groups[playState.groupIdx];
+    var record = {
+      vod_id: vod.vod_id, vod_name: vod.vod_name, vod_pic: vod.vod_pic,
+      _srcId: vod._srcId, _srcName: vod._srcName, _api: vod._api,
+      _groupIdx: playState.groupIdx, _epIdx: epIdx, _epName: group.eps[epIdx].name,
+      _time: sec, _positions: []
+    };
+    if (!vod._api || !vod.vod_id) {
+      record.vod_play_from = vod.vod_play_from;
+      record.vod_play_url = vod.vod_play_url;
+      record.referer = vod.referer;
+    }
+    var next = [record];
+    for (var i = 0; i < arr.length; i++) {
+      var old = arr[i];
+      var oldKey = String(old._srcId || "") + ":" + String(old.vod_id || "");
+      if (oldKey !== idKey || (idKey === ":" && old.vod_name !== vod.vod_name)) {
+        if (next.length < 20) next.push(old);
+        continue;
       }
-      var next = [{
-        vod_id: vod.vod_id,
-        vod_name: vod.vod_name,
-        vod_pic: vod.vod_pic,
-        vod_remarks: vod.vod_remarks,
-        vod_play_from: vod.vod_play_from,
-        vod_play_url: vod.vod_play_url,
-        _srcId: vod._srcId,
-        _srcName: vod._srcName,
-        _api: vod._api,
-        _groupIdx: gIdx,
-        _epIdx: epIdx,
-        _epName: epName,
-        _time: Math.floor(timeSec || 0),
-        _at: (new Date()).getTime()
-      }];
-      for (var i = 0; i < arr.length && next.length < 15; i++) {
-        var oldKey = String(arr[i]._srcId || "") + ":" + String(arr[i].vod_id || "");
-        if (oldKey !== idKey) next.push(arr[i]);
+      if (old._epIdx !== epIdx && old._time > 0) record._positions.push([old._epIdx, old._time]);
+      var prior = old._positions || [];
+      for (var j = 0; j < prior.length && record._positions.length < 19; j++) {
+        if (prior[j][0] !== epIdx) record._positions.push(prior[j]);
       }
-      try {
-        localStorage.setItem(key, JSON.stringify(next));
-      } catch (quotaErr) {
-        if (next.length > 5) {
-          next.length = Math.ceil(next.length / 2);
-          localStorage.setItem(key, JSON.stringify(next));
-        }
-      }
-    } catch (e) {}
+    }
+    while (next.length && !storageSet(VOD_HIST_KEY, JSON.stringify(next))) {
+      next.length = Math.floor(next.length / 2);
+    }
   }
 
   function openVodDetail(item) {
+    var detailSeq = invalidateVodPlay();
     var saved = findHistoryForItem(item);
     var initEp = (item._epIdx != null) ? item._epIdx : (saved ? (saved._epIdx || 0) : 0);
     var initTime = (item._time != null) ? item._time : (saved ? (saved._time || 0) : 0);
@@ -991,6 +1097,7 @@ button, input, select {
     if (!groups.length && item._api && item.vod_id) {
       $("statusText").textContent = "正在读取《" + (item.vod_name || "") + "》详情…";
       fetchJsonCompat(buildVodUrl(item._api, { ac: "detail", ids: item.vod_id }), function (err, data) {
+        if (detailSeq !== vodPlaySeq) return;
         if (!err && data && data.list && data.list[0]) {
           var full = data.list[0];
           full._srcId = item._srcId;
@@ -1007,6 +1114,7 @@ button, input, select {
   }
 
   function showListSection() {
+    invalidateVodPlay();
     var v = $("video");
     try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {}
     try { $("webFrame").src = "about:blank"; $("webFrame").className = "hidden"; } catch (e) {}
@@ -1022,7 +1130,7 @@ button, input, select {
     $("btnModeMusic").className = appMode === "music" ? "btn primary" : "btn";
     $("searchInput").placeholder = appMode === "music" ? "搜索歌曲 / 歌手" : "搜索电影 / 电视剧 / 动漫";
     if (appMode === "music") {
-      try { $("video").pause(); } catch (e) {}
+      showListSection();
       $("playerSection").className = "hidden";
       $("listSection").className = "hidden";
       $("musicSection").className = "";
@@ -1053,10 +1161,9 @@ button, input, select {
     $("playerSection").className = "";
     $("descPanel").innerHTML = "<strong>" + esc(vod.vod_name) + "</strong><p style='color:#a4a9b8;margin:6px 0 0'>" + esc(String(vod.vod_content || "").replace(/<[^>]+>/g, "")) + "</p>";
     renderRoutes();
-    renderEpisodes();
     playEpisode(playState.epIdx, seekSec || 0);
     if (seekSec > 2) {
-      $("playTip").textContent = "已从 " + groups[gIdx].eps[playState.epIdx].name + " · " + formatTimeSec(seekSec) + " 续播";
+      $("playTip").textContent = "准备从 " + groups[gIdx].eps[playState.epIdx].name + " · " + formatTimeSec(seekSec) + " 续播";
     }
     window.scrollTo(0, 0);
   }
@@ -1080,127 +1187,134 @@ button, input, select {
 
   function playEpisode(idx, seekSec) {
     var grp = playState.groups[playState.groupIdx];
+    if (!grp || !grp.eps[idx]) return;
+    var reqPlaySeq = invalidateVodPlay();
     var eps = grp.eps;
-    if (!eps[idx]) return;
+    var ep = eps[idx];
+    var saved = findHistoryForItem(playState.vod);
+    seekSec = Math.max(0, Math.floor(seekSec || episodePosition(saved, idx)));
     playState.epIdx = idx;
     renderEpisodes();
-    var ep = eps[idx];
-    var playUrl = String(ep.url || "");
+    var playUrl = ep.url;
     $("playTitle").textContent = (playState.vod.vod_name || "") + " · " + ep.name;
     if ($("btnExtOpen")) $("btnExtOpen").href = playUrl;
     var v = $("video");
     var wf = $("webFrame");
+    v.onloadedmetadata = v.onplaying = v.onerror = null;
     if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
-
-    var isMedia = /(\.(m3u8|mp4|webm|mkv|flv)(\?|$)|[?&]type=(m3u8|mp4))/i.test(playUrl);
-    if (!isMedia) {
-      if (!playState.forceNative && hasCarBridge() && typeof window.NovaCarBridge.sniffWebVideo === "function") {
-        $("playTip").textContent = "正在嗅探网页线路直链，请稍候…";
-        var sniffId = "sniff_" + (++carSniffSeq);
-        var sniffDone = false;
-        var sniffTimer = setTimeout(function () {
-          if (sniffDone) return;
-          sniffDone = true;
-          delete carSniffCallbacks[sniffId];
-          try { v.pause(); v.removeAttribute("src"); } catch (e) {}
-          v.className = "hidden";
-          wf.className = "";
-          wf.src = playUrl;
-          $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换右侧直链线路）";
-        }, 5000);
-        carSniffCallbacks[sniffId] = function (foundUrl) {
-          if (sniffDone) return;
-          sniffDone = true;
-          clearTimeout(sniffTimer);
-          if (foundUrl && /^https?:\/\//i.test(foundUrl)) {
-            $("playTip").textContent = "已嗅探到直链，正在拉起原生播放器…";
-            var sniffEps = [];
-            for (var si = 0; si < eps.length; si++) {
-              sniffEps.push({ name: eps[si].name, url: si === idx ? foundUrl : eps[si].url });
-            }
-            if ($("btnExtOpen")) $("btnExtOpen").href = foundUrl;
-            try {
-              window.NovaCarBridge.playVideo(JSON.stringify({
-                title: playState.vod.vod_name || "",
-                epIdx: idx,
-                seekSec: Math.floor(seekSec || 0),
-                eps: sniffEps
-              }));
-              saveHistory(playState.vod, idx, seekSec || 0);
-              return;
-            } catch (e) {}
-          }
-          try { v.pause(); v.removeAttribute("src"); } catch (e2) {}
-          v.className = "hidden";
-          wf.className = "";
-          wf.src = playUrl;
-          $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换右侧直链线路）";
-        };
-        try {
-          window.NovaCarBridge.sniffWebVideo(sniffId, playUrl);
-          saveHistory(playState.vod, idx, 0);
-          return;
-        } catch (e) {
-          sniffDone = true;
-          clearTimeout(sniffTimer);
-          delete carSniffCallbacks[sniffId];
-        }
-      }
-      try { v.pause(); v.removeAttribute("src"); } catch (e) {}
-      v.className = "hidden";
-      wf.className = "";
-      wf.src = playUrl;
-      $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换右侧其他线路）";
-      saveHistory(playState.vod, idx, 0);
-      return;
-    }
+    try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {}
     wf.src = "about:blank";
     wf.className = "hidden";
     v.className = "";
+    $("btnModeToggle").textContent = hasCarBridge() ? (playState.forceNative ? "切原生播" : "切网页播") : (playState.forceNative ? "切HLS" : "切原生");
 
-    if (!playState.forceNative && hasCarBridge() && typeof window.NovaCarBridge.playVideo === "function") {
-      try {
-        try { v.pause(); v.removeAttribute("src"); } catch (e) {}
-        $("playTip").textContent = "已拉起独立原生播放器播放（若需网页播可点「切网页播」）";
-        var payload = JSON.stringify({
-          title: playState.vod.vod_name || "",
-          epIdx: idx,
-          seekSec: Math.floor(seekSec || 0),
-          eps: eps
-        });
-        window.NovaCarBridge.playVideo(payload);
-        saveHistory(playState.vod, idx, seekSec || 0);
-        return;
-      } catch (e) {}
+    function showWebPage() {
+      if (reqPlaySeq !== vodPlaySeq) return;
+      v.className = "hidden";
+      wf.className = "";
+      wf.src = playUrl;
+      $("playTip").textContent = "正在使用网页播放器线路（如黑屏可点「外置播」或换线路）";
     }
 
-    var effectivePlayUrl = wrapCarMediaUrl(playUrl);
-    $("playTip").textContent = "正在加载视频地址…";
+    function openCarPlayer(foundUrl, referer, sniffId) {
+      if (reqPlaySeq !== vodPlaySeq || playState.forceNative || !hasCarBridge() ||
+          typeof window.NovaCarBridge.playVideo !== "function") return false;
+      var items = [];
+      for (var i = 0; i < eps.length; i++) {
+        var item = eps[i];
+        items.push({
+          name: item.name, url: i === idx && foundUrl ? foundUrl : item.url,
+          pageUrl: item.pageUrl, isWebRoute: item.isWebRoute,
+          referer: i === idx && referer ? referer : item.referer,
+          seekSec: i === idx ? seekSec : episodePosition(saved, i)
+        });
+      }
+      try {
+        window.NovaCarBridge.playVideo(JSON.stringify({
+          title: playState.vod.vod_name || "", epIdx: idx, seekSec: seekSec,
+          playSeq: reqPlaySeq, sniffId: sniffId || "", eps: items
+        }));
+        if (foundUrl && $("btnExtOpen")) $("btnExtOpen").href = foundUrl;
+        $("playTip").textContent = "已打开原生播放器，返回后可点「切网页播」";
+        return true;
+      } catch (e) { return false; }
+    }
 
+    if (!isDirectPlayUrl(playUrl)) {
+      if (!playState.forceNative && hasCarBridge() && typeof window.NovaCarBridge.sniffWebVideo === "function") {
+        $("playTip").textContent = "正在解析网页线路，请稍候…";
+        var sniffId = "sniff_" + reqPlaySeq;
+        activeSniffId = sniffId;
+        activeSniffTimer = setTimeout(function () {
+          if (reqPlaySeq !== vodPlaySeq || activeSniffId !== sniffId) return;
+          delete carSniffCallbacks[sniffId];
+          activeSniffId = "";
+          try {
+            if (typeof window.NovaCarBridge.cancelSniff === "function") window.NovaCarBridge.cancelSniff(sniffId);
+          } catch (e) {}
+          showWebPage();
+        }, 12000);
+        carSniffCallbacks[sniffId] = function (foundUrl, referer, probeId) {
+          if (reqPlaySeq !== vodPlaySeq || activeSniffId !== sniffId) return;
+          clearTimeout(activeSniffTimer);
+          activeSniffId = "";
+          if ((probeId || /^https?:\/\//i.test(foundUrl)) &&
+              openCarPlayer(foundUrl, referer || playUrl, probeId)) return;
+          showWebPage();
+        };
+        try {
+          window.NovaCarBridge.sniffWebVideo(sniffId, playUrl, ep.referer);
+          return;
+        } catch (e) {
+          clearTimeout(activeSniffTimer);
+          delete carSniffCallbacks[sniffId];
+          activeSniffId = "";
+        }
+      }
+      showWebPage();
+      return;
+    }
+    if (openCarPlayer("", "", "")) return;
+
+    var effectivePlayUrl = wrapCarMediaUrl(playUrl);
     function trySwitchToWebRoute() {
       for (var gi = 0; gi < playState.groups.length; gi++) {
-        if (!playState.groups[gi].isDirect && playState.groups[gi].eps[idx]) {
+        var alt = playState.groups[gi].eps[idx];
+        if (alt && alt.isWebRoute) {
           playState.groupIdx = gi;
           renderRoutes();
-          playEpisode(idx, 0);
+          playEpisode(idx, seekSec);
           return true;
         }
       }
       return false;
     }
 
+    function markPlaying() {
+      if (reqPlaySeq !== vodPlaySeq) return;
+      activeVideoSeq = reqPlaySeq;
+      lastSavedAt = 0;
+      $("playTip").textContent = hlsInstance ? "正在播放（HLS）" : "正在播放（原生）";
+    }
+
     function fallbackNative(reason) {
-      if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
+      if (reqPlaySeq !== vodPlaySeq) return;
+      if (hlsInstance) {
+        var old = hlsInstance;
+        hlsInstance = null;
+        try { old.destroy(); } catch (e) {}
+      }
       $("playTip").textContent = reason ? (reason + "，尝试系统原生播放…") : "正在使用系统原生播放器加载…";
-      v.src = effectivePlayUrl;
       v.onloadedmetadata = function () {
+        if (reqPlaySeq !== vodPlaySeq) return;
         $("playTip").textContent = "原生播放就绪";
-        if (seekSec > 2 && (!isFinite(v.duration) || seekSec < v.duration)) {
+        if (seekSec > 0 && (!isFinite(v.duration) || seekSec < v.duration)) {
           try { v.currentTime = seekSec; } catch (e) {}
         }
       };
-      v.onplaying = function () { $("playTip").textContent = "正在播放（原生）"; };
+      v.onplaying = markPlaying;
       v.onerror = function () {
+        if (reqPlaySeq !== vodPlaySeq) return;
         var code = v.error ? v.error.code : 0;
         if (code === 4 && !playState.triedWebFallback) {
           playState.triedWebFallback = true;
@@ -1208,30 +1322,31 @@ button, input, select {
         }
         $("playTip").textContent = "车机原生不支持此流(码" + code + ")，请点「网页播」或「外置播」用系统播放器打开";
       };
+      v.src = effectivePlayUrl;
       try { v.play(); } catch (e) {}
     }
 
-    var isM3u8 = /\.m3u8(\?|$)/i.test(playUrl);
     var canNativeHls = !!(v.canPlayType && v.canPlayType("application/vnd.apple.mpegurl"));
-    $("btnModeToggle").textContent = hasCarBridge() ? (playState.forceNative ? "切原生播" : "切网页播") : (playState.forceNative ? "切HLS" : "切原生");
-    if (isM3u8 && !playState.forceNative && !canNativeHls && (window.MediaSource || window.WebKitMediaSource)) {
+    if (isHlsUrl(playUrl) && !playState.forceNative && !canNativeHls && (window.MediaSource || window.WebKitMediaSource)) {
       $("playTip").textContent = "正在加载 HLS 播放引擎…";
       ensureHlsReady(function (ready) {
+        if (reqPlaySeq !== vodPlaySeq) return;
         if (ready && window.Hls && window.Hls.isSupported()) {
           $("playTip").textContent = "正在使用 HLS 引擎缓冲…";
-          hlsInstance = new window.Hls({ enableWorker: false, maxBufferLength: 10, maxMaxBufferLength: 15, backBufferLength: 0 });
-          hlsInstance.loadSource(effectivePlayUrl);
-          hlsInstance.attachMedia(v);
-          hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
-            $("playTip").textContent = "正在播放（HLS）";
-            if (seekSec > 2) { try { v.currentTime = seekSec; } catch (e) {} }
+          var hls = new window.Hls({ enableWorker: false, maxBufferLength: 15, maxMaxBufferLength: 20, backBufferLength: 0 });
+          hlsInstance = hls;
+          v.onplaying = markPlaying;
+          hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
+            if (reqPlaySeq !== vodPlaySeq || hlsInstance !== hls) return;
+            if (seekSec > 0) { try { v.currentTime = seekSec; } catch (e) {} }
             try { v.play(); } catch (e) {}
           });
-          hlsInstance.on(window.Hls.Events.ERROR, function (_ev, data) {
-            if (data && data.fatal) {
-              fallbackNative("HLS(" + (data.details || data.type || "err") + ")");
-            }
+          hls.on(window.Hls.Events.ERROR, function (_ev, data) {
+            if (reqPlaySeq !== vodPlaySeq || hlsInstance !== hls) return;
+            if (data && data.fatal) fallbackNative("HLS(" + (data.details || data.type || "错误") + ")");
           });
+          hls.loadSource(effectivePlayUrl);
+          hls.attachMedia(v);
         } else {
           fallbackNative("HLS未就绪");
         }
@@ -1239,7 +1354,6 @@ button, input, select {
     } else {
       fallbackNative(canNativeHls ? "" : "系统直连播放");
     }
-    saveHistory(playState.vod, idx, seekSec || 0);
   }
 
   function seekDelta(sec) {
@@ -1311,7 +1425,6 @@ button, input, select {
     var eps = playState.groups[playState.groupIdx] ? playState.groups[playState.groupIdx].eps : [];
     var targetEp = eps.length ? Math.min(playState.epIdx, eps.length - 1) : 0;
     renderRoutes();
-    renderEpisodes();
     playEpisode(targetEp, cur);
   };
 
@@ -1339,6 +1452,15 @@ button, input, select {
   }
 
   function renderMusicList() {
+    // 榜单可以变，当前歌曲只由播放操作改变。
+    var playingKey = musicTrackKey(curMusicTrack);
+    musicIdx = -1;
+    for (var mi = 0; playingKey && mi < musicTracks.length; mi++) {
+      if (musicTrackKey(musicTracks[mi]) === playingKey) {
+        musicIdx = mi;
+        break;
+      }
+    }
     var box = $("musicList");
     if (!musicTracks.length) {
       box.innerHTML = '<div class="status" style="padding:14px">暂无歌曲</div>';
@@ -1367,10 +1489,11 @@ button, input, select {
   }
 
   function loadMusicChart() {
+    var listSeq = ++musicListSeq;
     var chartId = $("musicChartSel").value || "3778678";
+    showingFavs = chartId === "__fav__";
     if (chartId === "__recent__") {
       musicTracks = loadMusicRecent();
-      musicIdx = -1;
       $("musicListTitle").textContent = "车机音乐 · 最近播放";
       $("musicStatus").textContent = musicTracks.length
         ? ("最近播放 " + musicTracks.length + " 首，点击即可继续听")
@@ -1380,7 +1503,6 @@ button, input, select {
     }
     if (chartId === "__fav__") {
       musicTracks = loadMusicFavs();
-      musicIdx = -1;
       $("musicListTitle").textContent = "车机音乐 · 我的收藏";
       $("musicStatus").textContent = musicTracks.length
         ? ("已收藏 " + musicTracks.length + " 首，点击即可播放")
@@ -1391,6 +1513,7 @@ button, input, select {
     $("musicStatus").textContent = "正在加载榜单歌曲…";
     var url = "https://music.163.com/api/v6/playlist/detail?id=" + encodeURIComponent(chartId) + "&n=40";
     fetchJsonCompat(url, function (err, data) {
+      if (listSeq !== musicListSeq) return;
       if (err || !data || !data.playlist || !data.playlist.tracks) {
         $("musicStatus").textContent = "榜单加载失败，可直接搜索歌曲名试试";
         return;
@@ -1425,6 +1548,8 @@ button, input, select {
   function searchMusic(kw) {
     kw = String(kw || "").replace(/^\s+|\s+$/g, "");
     if (!kw) return loadMusicChart();
+    var listSeq = ++musicListSeq;
+    showingFavs = false;
     $("musicListTitle").textContent = "搜歌：" + kw;
     $("musicStatus").textContent = "正在搜索《" + kw + "》…";
     musicTracks = [];
@@ -1434,6 +1559,7 @@ button, input, select {
     var merged = [];
     var pending = 2;
     function finishOne() {
+      if (listSeq !== musicListSeq) return;
       pending--;
       musicTracks = merged.slice(0);
       $("musicStatus").textContent = "已找到 " + musicTracks.length + " 首歌曲" + (pending > 0 ? "（仍在查询…）" : "");
@@ -1490,8 +1616,8 @@ button, input, select {
 
   function playMusicAt(idx) {
     if (idx < 0 || idx >= musicTracks.length) return;
-    musicIdx = idx;
     var tr = musicTracks[idx];
+    curMusicTrack = tr;
     saveMusicRecent(tr);
     renderMusicList();
     $("mTitle").textContent = tr.name;
@@ -1520,6 +1646,7 @@ button, input, select {
     syncMusicSession(tr);
     if (tr.kind === "kuwo") {
       fetchJsonCompat("https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=" + encodeURIComponent(tr.id) + "&format=mp3", function (err, res) {
+        if (curMusicTrack !== tr) return;
         if (!err && res && res.url) {
           audio.src = wrapCarMediaUrl(String(res.url).replace(/^http:\/\//i, "https://"));
           $("mArtist").textContent = tr.artist + " · 酷我音质";
@@ -1534,6 +1661,7 @@ button, input, select {
       $("mArtist").textContent = tr.artist + " · 网易云";
       try { audio.play(); } catch (e) {}
       fetchJsonCompat("https://music.163.com/api/song/lyric?id=" + encodeURIComponent(tr.id) + "&lv=1", function (err, data) {
+        if (curMusicTrack !== tr) return;
         if (!err && data && data.lrc && data.lrc.lyric) {
           musicLrc = parseLrcText(data.lrc.lyric);
           if (musicLrc.length) {
@@ -1561,21 +1689,25 @@ button, input, select {
   $("btnModeMusic").onclick = function () { switchAppMode("music"); };
   $("musicChartSel").onchange = loadMusicChart;
   $("btnMusicRefresh").onclick = loadMusicChart;
+  function changeMusicFav(track) {
+    if (!track) {
+      $("musicStatus").textContent = "请先选择一首歌曲";
+      return;
+    }
+    var added = toggleMusicFav(track);
+    if (added === null) {
+      $("musicStatus").textContent = "收藏保存失败，请检查可用存储空间";
+      return;
+    }
+    if (showingFavs) musicTracks = loadMusicFavs();
+    renderMusicList();
+    $("musicStatus").textContent = (added ? "已收藏《" : "已取消收藏《") + track.name + "》";
+  }
+
   $("musicList").onclick = function (e) {
     var target = e.target;
     if (target && target.getAttribute && target.getAttribute("data-favidx") !== null) {
-      var fidx = +target.getAttribute("data-favidx");
-      var ftrack = musicTracks[fidx];
-      if (ftrack) {
-        var added = toggleMusicFav(ftrack);
-        if ($("musicChartSel").value === "__fav__") {
-          musicTracks = loadMusicFavs();
-          if (fidx === musicIdx && !added) musicIdx = -1;
-          else if (fidx < musicIdx && !added) musicIdx--;
-        }
-        renderMusicList();
-        $("musicStatus").textContent = added ? ("已收藏《" + ftrack.name + "》") : ("已取消收藏《" + ftrack.name + "》");
-      }
+      changeMusicFav(musicTracks[+target.getAttribute("data-favidx")]);
       return;
     }
     var el = target;
@@ -1586,18 +1718,7 @@ button, input, select {
     playMusicAt(+el.getAttribute("data-midx"));
   };
   $("btnMFav").onclick = function () {
-    var cur = (musicIdx >= 0 && musicIdx < musicTracks.length) ? musicTracks[musicIdx] : null;
-    if (!cur) {
-      $("musicStatus").textContent = "请先选择一首歌曲";
-      return;
-    }
-    var added = toggleMusicFav(cur);
-    if ($("musicChartSel").value === "__fav__" && !added) {
-      musicTracks = loadMusicFavs();
-      musicIdx = -1;
-    }
-    renderMusicList();
-    $("musicStatus").textContent = added ? ("已收藏《" + cur.name + "》") : ("已取消收藏《" + cur.name + "》");
+    changeMusicFav(curMusicTrack);
   };
   $("btnMToggle").onclick = function () {
     var a = $("audioEl");
@@ -1681,7 +1802,7 @@ button, input, select {
   };
   $("btnWebPlay").onclick = function () {
     for (var gi = 0; gi < playState.groups.length; gi++) {
-      if (!playState.groups[gi].isDirect && playState.groups[gi].eps[playState.epIdx]) {
+      if (playState.groups[gi].eps[playState.epIdx] && playState.groups[gi].eps[playState.epIdx].isWebRoute) {
         playState.groupIdx = gi;
         renderRoutes();
         playEpisode(playState.epIdx, 0);
@@ -1722,7 +1843,9 @@ button, input, select {
       else if (el.webkitEnterFullscreen) { el.webkitEnterFullscreen(); triedSys = true; }
     } catch (e) { triedSys = false; }
     if (pWrap) {
+      var fsPlaySeq = vodPlaySeq;
       setTimeout(function () {
+        if (fsPlaySeq !== vodPlaySeq) return;
         var inSysFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
         if (!inSysFs && (!triedSys || !el.webkitDisplayingFullscreen)) {
           pWrap.className = "player-wrap web-fs";
@@ -1778,7 +1901,8 @@ button, input, select {
   $("video").ontimeupdate = function () {
     var v = $("video");
     var now = (new Date()).getTime();
-    if (playState.vod && now - lastSavedAt > 5000 && v.currentTime > 2) {
+    if (playState.vod && activeVideoSeq === vodPlaySeq && activeVideoSeq > 0 &&
+        now - lastSavedAt > 5000 && v.currentTime > 2) {
       lastSavedAt = now;
       saveHistory(playState.vod, playState.epIdx, v.currentTime);
     }

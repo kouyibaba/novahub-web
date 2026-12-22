@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -25,6 +26,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_FILE = 202;
 
     private WebView webView;
+    private WebChromeClient webChromeClient;
     private View customView;
     private FrameLayout fullscreenContainer;
     private WebChromeClient.CustomViewCallback customViewCallback;
@@ -66,7 +68,7 @@ public class MainActivity extends Activity {
                 return super.shouldInterceptRequest(view, request);
             }
         });
-        webView.setWebChromeClient(new WebChromeClient() {
+        webChromeClient = new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView vw, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
@@ -114,8 +116,8 @@ public class MainActivity extends Activity {
                     customViewCallback = null;
                 }
             }
-        });
-
+        };
+        webView.setWebChromeClient(webChromeClient);
         webView.loadUrl(CarCompatHelper.resolveEntryUrl());
     }
 
@@ -133,6 +135,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        CarCompatHelper.onResume();
+    }
+
+    @Override
     protected void onPause() {
         CarCompatHelper.onPause();
         super.onPause();
@@ -142,8 +150,8 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (CarCompatHelper.handleBack()) return;
-        if (customView != null && webView != null && webView.getWebChromeClient() != null) {
-            webView.getWebChromeClient().onHideCustomView();
+        if (customView != null && webChromeClient != null) {
+            this.webChromeClient.onHideCustomView();
             return;
         }
         if (webView != null && webView.canGoBack()) {
@@ -170,9 +178,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         CarCompatHelper.onDestroy();
-        if (webView != null) {
-            try { webView.clearCache(true); } catch (Throwable ignored) {}
+        if (customView != null && webChromeClient != null) webChromeClient.onHideCustomView();
+        if (fileChooserCallback != null) {
+            fileChooserCallback.onReceiveValue(null);
+            fileChooserCallback = null;
         }
+        if (webView != null) {
+            if (webView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) webView.getParent()).removeView(webView);
+            }
+            webView.removeJavascriptInterface("NovaCarBridge");
+            webView.stopLoading();
+            webView.loadUrl("about:blank");
+            webView.clearHistory();
+            webView.clearCache(true);
+            webView.removeAllViews();
+            webView.destroy();
+            webView = null;
+        }
+        webChromeClient = null;
         super.onDestroy();
     }
 }

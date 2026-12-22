@@ -82,6 +82,7 @@ jobs:
 
           apk_src = "android-car5/app/build/outputs/apk/release/app-release.apk"
           assert os.path.exists(apk_src), f"Missing Car5 APK: {apk_src}"
+          assert os.path.getsize(apk_src) < 30_000_000, "车机安装包必须小于 30,000,000 字节"
 
           with open("android-car5/app/build.gradle", "r", encoding="utf-8") as f:
               g = f.read()
