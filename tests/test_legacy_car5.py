@@ -60,6 +60,8 @@ class LegacyRouteTests(unittest.TestCase):
 
     def test_car5_player_memory_rendering_and_diagnostics(self):
         helper = (JAVA / "CarCompatHelper.java").read_text(encoding="utf-8")
+        self.assertIn("Uri.parse(url)", helper)
+        self.assertIn('"/legacy.html".equals(uri.getPath())', helper)
         for token in ("setTargetBufferBytes(15 * 1024 * 1024)", "setBackBuffer(0, false)",
                       "setBufferDurationsMs(5000, 20000, 1500, 3000)",
                       "setPrioritizeTimeOverSizeThresholds(false)", "Build.VERSION.SDK_INT <= 23",
@@ -99,8 +101,8 @@ class LegacyRouteTests(unittest.TestCase):
 
     def test_car5_release_limits(self):
         gradle = (ROOT / "android-car5/app/build.gradle").read_text(encoding="utf-8")
-        self.assertIn("versionCode 5", gradle)
-        self.assertIn('versionName "1.1.3"', gradle)
+        self.assertIn("versionCode 6", gradle)
+        self.assertIn('versionName "1.1.4"', gradle)
         workflow = (ROOT / ".github/workflows/build-car5-apk.yml").read_text(encoding="utf-8")
         self.assertIn("assert os.path.getsize(apk_src) < 30_000_000", workflow)
         self.assertEqual((ROOT / "legacy.html").read_bytes(), (ROOT / "docs/legacy.html").read_bytes())

@@ -43,6 +43,8 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#0C0D10"));
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
         setContentView(webView);
 
         WebSettings s = webView.getSettings();
@@ -61,6 +63,15 @@ public class MainActivity extends Activity {
         CarCompatHelper.onCreate(this, webView);
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                if (url != null && url.startsWith(CarCompatHelper.resolveEntryUrl() + "?")) {
+                    return true;
+                }
+                return super.shouldOverrideUrlLoading(view, url);
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 WebResourceResponse intercepted = CarCompatHelper.interceptWebRequest(request);

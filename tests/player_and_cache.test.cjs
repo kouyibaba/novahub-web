@@ -357,3 +357,34 @@ test('car5 standalone project configuration and assets match Android 5.1 require
     fs.readFileSync('android-car5/app/src/main/assets/web/sources.json', 'utf8')
   );
 });
+
+test('car5 search triggers both vod and music searches via button click, form submit and Enter', () => {
+  const { el, ctx, requests } = carPage();
+  el('searchInput').value = '战狼';
+  el('btnSearch').onclick();
+  assert.equal(requests.length, 6);
+  assert.match(requests[0].url, /ac=detail&wd=%E6%88%98%E7%8B%BC/);
+  ctx.__nhCarHttpDone(requests[0].id, true, 200, JSON.stringify({
+    list: [{ vod_id: 1, vod_name: '战狼', vod_play_url: '正片$https://cdn.example/wl.m3u8' }],
+  }));
+  assert.match(el('vodGrid').innerHTML, /战狼/);
+
+  el('btnModeMusic').onclick();
+  const beforeMusicSearch = requests.length;
+  el('searchInput').value = '周杰伦';
+  let prevented = false;
+  assert.equal(el('searchForm').onsubmit({ preventDefault() { prevented = true; } }), false);
+  assert.equal(prevented, true);
+  const musicReqs = requests.slice(beforeMusicSearch);
+  assert.equal(musicReqs.length, 2);
+  assert.match(musicReqs[0].url, /search\.kuwo\.cn/);
+  assert.match(musicReqs[1].url, /music\.163\.com\/api\/cloudsearch/);
+  ctx.__nhCarHttpDone(musicReqs[0].id, true, 200, "{'abslist':[{'MUSICRID':'MUSIC_101','SONGNAME':'稻香','ARTIST':'周杰伦'}]}");
+  assert.match(el('musicList').innerHTML, /稻香/);
+
+  let keyPrevented = false;
+  el('searchInput').value = '晴天';
+  assert.equal(el('searchInput').onkeydown({ keyCode: 13, preventDefault() { keyPrevented = true; } }), false);
+  assert.equal(keyPrevented, true);
+  assert.equal(requests.length, beforeMusicSearch + 4);
+});

@@ -225,10 +225,16 @@ public final class CarCompatHelper {
     }
 
     public static boolean isTrustedLocalUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
         LocalProxyServer srv = proxyServer;
-        if (url == null) return false;
-        if (srv == null || srv.port <= 0) return "file:///android_asset/web/legacy.html".equals(url);
-        return ("http://127.0.0.1:" + srv.port + "/legacy.html").equals(url);
+        Uri uri = Uri.parse(url);
+        if (srv == null || srv.port <= 0) {
+            return "file".equals(uri.getScheme()) && "/android_asset/web/legacy.html".equals(uri.getPath());
+        }
+        return "http".equals(uri.getScheme())
+                && "127.0.0.1".equals(uri.getHost())
+                && uri.getPort() == srv.port
+                && ("/legacy.html".equals(uri.getPath()) || "/".equals(uri.getPath()));
     }
 
     /** 使用内置网络栈加载老版系统无法直接访问的第三方网页资源。 */
@@ -473,7 +479,7 @@ public final class CarCompatHelper {
                     dispatchHttpResult(reqId, true, resp.code(), text.startsWith("\uFEFF") ? text.substring(1) : text);
                 } catch (BodyTooLargeException e) {
                     dispatchHttpResult(reqId, false, 413, "");
-                } catch (IOException | IllegalArgumentException e) {
+                } catch (Throwable e) {
                     dispatchHttpResult(reqId, false, 0, "");
                 }
             });

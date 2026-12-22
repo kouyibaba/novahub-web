@@ -44,7 +44,7 @@ button, input, select {
   background: transparent; padding: 0 78px 0 10px; line-height: 38px;
 }
 .search-box button {
-  position: absolute; top: 0; right: 0; width: 72px; height: 38px; border: 0;
+  position: absolute; top: 0; right: 0; z-index: 2; width: 72px; height: 38px; border: 0;
   background: #e5b869; color: #111318; font-weight: bold;
   border-radius: 0 7px 7px 0; cursor: pointer; line-height: 38px; padding: 0;
 }
@@ -209,9 +209,9 @@ button, input, select {
       <button type="button" class="btn" id="btnHistory">历史</button>
     </div>
     <div class="search-wrap">
-      <form id="searchForm" class="search-box">
-        <input id="searchInput" type="text" placeholder="搜索电影 / 电视剧 / 动漫">
-        <button type="submit">搜索</button>
+      <form id="searchForm" class="search-box" action="javascript:void(0)" onsubmit="return false;">
+        <input id="searchInput" type="text" autocomplete="off" placeholder="搜索电影 / 电视剧 / 动漫">
+        <button type="button" id="btnSearch">搜索</button>
       </form>
     </div>
   </div>
@@ -352,6 +352,7 @@ button, input, select {
   var musicIdx = -1;
   var curMusicTrack = null;
   var musicListSeq = 0;
+  var vodListSeq = 0;
   var showingFavs = false;
   var musicLrc = [];
   var musicLastLrcIdx = -1;
@@ -941,11 +942,13 @@ button, input, select {
   function loadHome() {
     var src = getSelectedSource();
     if (!src) return;
+    var listSeq = ++vodListSeq;
     showListSection();
     $("statusText").textContent = "正在从 " + src.name + " 获取热映片单…";
     $("vodGrid").innerHTML = "";
     var url = buildVodUrl(src.api, { ac: "detail", pg: 1 });
     fetchJsonCompat(url, function (err, data) {
+      if (listSeq !== vodListSeq) return;
       if (err || !data || !data.list) {
         $("statusText").textContent = "加载失败（" + (err ? err.message : "无数据") + "），请切换其他片源重试。";
         renderGrid([], "热映片库");
@@ -965,16 +968,19 @@ button, input, select {
   function doSearch(kw) {
     kw = String(kw || "").replace(/^\s+|\s+$/g, "");
     if (!kw) return loadHome();
+    var listSeq = ++vodListSeq;
     showListSection();
     $("statusText").textContent = "正在全网并发搜索《" + kw + "》…";
     $("vodGrid").innerHTML = "";
     var pool = sources.slice(0, 6);
     var pending = pool.length;
     var results = [];
+    var errs = [];
     for (var i = 0; i < pool.length; i++) {
       (function (src) {
         var url = buildVodUrl(src.api, { ac: "detail", wd: kw });
         fetchJsonCompat(url, function (err, data) {
+          if (listSeq !== vodListSeq) return;
           if (!err && data && data.list && data.list.length) {
             for (var j = 0; j < data.list.length; j++) {
               var item = data.list[j];
@@ -983,9 +989,15 @@ button, input, select {
               item._api = src.api;
               results.push(item);
             }
+          } else if (err && err.message) {
+            errs.push(err.message);
           }
           pending--;
-          $("statusText").textContent = "已找到 " + results.length + " 条结果" + (pending > 0 ? "（仍在查询剩余片源…）" : "");
+          if (pending === 0 && !results.length && errs.length) {
+            $("statusText").textContent = "搜索失败（" + errs[0] + "），请检查网络或切换片源";
+          } else {
+            $("statusText").textContent = "已找到 " + results.length + " 条结果" + (pending > 0 ? "（仍在查询剩余片源…）" : "");
+          }
           renderGrid(results, "搜索：" + kw);
         });
       })(pool[i]);
@@ -1550,6 +1562,9 @@ button, input, select {
     if (!kw) return loadMusicChart();
     var listSeq = ++musicListSeq;
     showingFavs = false;
+    $("playerSection").className = "hidden";
+    $("listSection").className = "hidden";
+    $("musicSection").className = "";
     $("musicListTitle").textContent = "搜歌：" + kw;
     $("musicStatus").textContent = "正在搜索《" + kw + "》…";
     musicTracks = [];
@@ -1558,14 +1573,21 @@ button, input, select {
     var wyUrl = "https://music.163.com/api/cloudsearch/pc?s=" + encodeURIComponent(kw) + "&type=1&limit=20";
     var merged = [];
     var pending = 2;
-    function finishOne() {
+    var errs = [];
+    function finishOne(errMsg) {
       if (listSeq !== musicListSeq) return;
+      if (errMsg) errs.push(errMsg);
       pending--;
       musicTracks = merged.slice(0);
-      $("musicStatus").textContent = "已找到 " + musicTracks.length + " 首歌曲" + (pending > 0 ? "（仍在查询…）" : "");
+      if (pending === 0 && !musicTracks.length && errs.length) {
+        $("musicStatus").textContent = "搜歌失败（" + errs[0] + "），请检查网络后重试";
+      } else {
+        $("musicStatus").textContent = "已找到 " + musicTracks.length + " 首歌曲" + (pending > 0 ? "（仍在查询…）" : "");
+      }
       renderMusicList();
     }
     fetchTextCompat(kuwoUrl, function (err, text) {
+      var errMsg = err ? (err.message || "酷我失败") : "";
       if (!err && text) {
         try {
           var fixed = text.replace(new RegExp("'", "g"), '"');
@@ -1586,9 +1608,10 @@ button, input, select {
           }
         } catch (e) {}
       }
-      finishOne();
+      finishOne(errMsg);
     });
     fetchJsonCompat(wyUrl, function (err, data) {
+      var errMsg = err ? (err.message || "网易云失败") : "";
       if (!err && data && data.result && data.result.songs) {
         var list = data.result.songs;
         for (var i = 0; i < list.length; i++) {
@@ -1610,7 +1633,7 @@ button, input, select {
           });
         }
       }
-      finishOne();
+      finishOne(errMsg);
     });
   }
 
@@ -1678,11 +1701,26 @@ button, input, select {
     }
   }
 
-  $("searchForm").onsubmit = function (e) {
-    e.preventDefault();
-    var kw = $("searchInput").value;
+  function triggerSearch() {
+    var inp = $("searchInput");
+    var kw = inp ? inp.value : "";
+    try { if (inp && inp.blur) inp.blur(); } catch (e) {}
     if (appMode === "music") searchMusic(kw);
     else doSearch(kw);
+  }
+  $("searchForm").onsubmit = function (e) {
+    if (e && e.preventDefault) e.preventDefault();
+    triggerSearch();
+    return false;
+  };
+  if ($("btnSearch")) $("btnSearch").onclick = triggerSearch;
+  $("searchInput").onkeydown = function (e) {
+    e = e || window.event;
+    if (e && (e.keyCode === 13 || e.which === 13)) {
+      if (e.preventDefault) e.preventDefault();
+      triggerSearch();
+      return false;
+    }
   };
   $("btnHome").onclick = function () { switchAppMode("vod"); loadHome(); };
   $("btnModeVod").onclick = function () { switchAppMode("vod"); };
