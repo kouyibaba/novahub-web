@@ -72,7 +72,8 @@ class LegacyRouteTests(unittest.TestCase):
                       "TextureView", "SurfaceView", "switchTargetView", "playSessionId",
                       "__nhCarSniffCancelled", "__nhCarPlayerClosed", "onVideoInputFormatChanged",
                       "failure.decoderFailure", "autoSwRetried", "manualSoftwareDecoder",
-                      "resolverTimeout", "mediaHttpStatus"):
+                      "resolverTimeout", "mediaHttpStatus", "CarPlayerGestures", "playerGestures.bind",
+                      "toggleVolumePanel"):
             self.assertTrue(token in helper, token)
         layouts = "\n".join(p.read_text(encoding="utf-8") for p in (CAR_MAIN / "res/layout").glob("*.xml"))
         for mode in ("texture_view", "surface_view"):
@@ -93,7 +94,9 @@ class LegacyRouteTests(unittest.TestCase):
                       "CertPathValidatorException", "SocketTimeoutException", "ParserException",
                       "DecoderInitializationException", "ERROR_CODE_DECODING_FAILED",
                       "rewritePlaylist", "EXT-X-KEY", "EXT-X-MAP", "EXT-X-MEDIA",
-                      "EXT-X-I-FRAME-STREAM-INF", "Content-Length", "/proxy?url="):
+                      "EXT-X-I-FRAME-STREAM-INF", "Content-Length", "/proxy?url=",
+                      "AudioManager.STREAM_MUSIC", "isVolumeFixed()", "setStreamVolume",
+                      "setVolume(", "seekTo(", "screenBrightness", "restoreWindowBrightness"):
             self.assertTrue(token in src, token)
         for method in ("getStorage", "setStorage", "removeStorage"):
             self.assertTrue(re.search(r"@JavascriptInterface\s+public (String|boolean) " + method + r"\(", src))
@@ -101,8 +104,8 @@ class LegacyRouteTests(unittest.TestCase):
 
     def test_car5_release_limits(self):
         gradle = (ROOT / "android-car5/app/build.gradle").read_text(encoding="utf-8")
-        self.assertIn("versionCode 6", gradle)
-        self.assertIn('versionName "1.1.4"', gradle)
+        self.assertIn("versionCode 7", gradle)
+        self.assertIn('versionName "1.1.5"', gradle)
         workflow = (ROOT / ".github/workflows/build-car5-apk.yml").read_text(encoding="utf-8")
         self.assertIn("assert os.path.getsize(apk_src) < 30_000_000", workflow)
         self.assertEqual((ROOT / "legacy.html").read_bytes(), (ROOT / "docs/legacy.html").read_bytes())

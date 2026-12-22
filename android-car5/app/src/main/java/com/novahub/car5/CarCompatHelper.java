@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -24,7 +25,9 @@ import android.webkit.WebView;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.media3.common.C;
@@ -117,6 +120,12 @@ public final class CarCompatHelper {
     private static TextView nextBtn;
     private static TextView qualityBtn;
     private static TextView surfaceBtn;
+    private static TextView volumeBtn;
+    private static LinearLayout volumePanel;
+    private static SeekBar volumeSeekBar;
+    private static TextView volumePercentText;
+    private static LinearLayout gestureOsdBox;
+    private static CarPlayerGestures playerGestures;
     private static LinearLayout statusBanner;
     private static TextView statusTextView;
     private static ScrollView diagnosticPanel;
@@ -129,6 +138,7 @@ public final class CarCompatHelper {
     private static final String[] QUALITY_NAMES = {"720P 均衡", "480P 流畅", "原画"};
     private static int speedIdx;
     private static int qualityIdx;
+    private static float softwareVolume = 1.0f;
     private static boolean zoomMode;
     private static boolean useSurfaceView;
     private static boolean manualSoftwareDecoder;
@@ -307,8 +317,13 @@ public final class CarCompatHelper {
 
     public static boolean handleBack() {
         if (overlayVisible()) {
-            if (diagnosticPanel.getVisibility() == View.VISIBLE) diagnosticPanel.setVisibility(View.GONE);
-            else closePlayer();
+            if (diagnosticPanel != null && diagnosticPanel.getVisibility() == View.VISIBLE) {
+                diagnosticPanel.setVisibility(View.GONE);
+            } else if (volumePanel != null && volumePanel.getVisibility() == View.VISIBLE) {
+                volumePanel.setVisibility(View.GONE);
+            } else {
+                closePlayer();
+            }
             return true;
         }
         if (!pendingSniffId.isEmpty()) {
@@ -375,6 +390,8 @@ public final class CarCompatHelper {
 
     /** 清理所有持有活动上下文的对象，创建中途失败时也走同一条路径。 */
     private static void clearOverlay() {
+        if (playerGestures != null) playerGestures.hideOsdNow();
+        playerGestures = null;
         if (playerOverlay != null && playerOverlay.getParent() instanceof ViewGroup) {
             ((ViewGroup) playerOverlay.getParent()).removeView(playerOverlay);
         }
@@ -387,6 +404,11 @@ public final class CarCompatHelper {
         nextBtn = null;
         qualityBtn = null;
         surfaceBtn = null;
+        volumeBtn = null;
+        volumePanel = null;
+        volumeSeekBar = null;
+        volumePercentText = null;
+        gestureOsdBox = null;
         statusBanner = null;
         statusTextView = null;
         diagnosticPanel = null;
@@ -679,6 +701,7 @@ public final class CarCompatHelper {
         int layout = surface ? R.layout.car_player_surface : R.layout.car_player_view;
         PlayerView view = (PlayerView) LayoutInflater.from(act).inflate(layout, parent, false);
         view.setKeepScreenOn(true);
+        view.setControllerShowTimeoutMs(4000);
         view.setResizeMode(zoomMode ? AspectRatioFrameLayout.RESIZE_MODE_ZOOM : AspectRatioFrameLayout.RESIZE_MODE_FIT);
         return view;
     }
@@ -748,12 +771,114 @@ public final class CarCompatHelper {
                 if (exoPlayer != null) exoPlayer.setPlaybackSpeed(SPEED_STEPS[speedIdx]);
                 speedBtn.setText(formatSpeed(SPEED_STEPS[speedIdx]));
             });
+            TextView vol = addButton(controls, "音量", v -> toggleVolumePanel());
             addButton(controls, "诊断", v -> {
                 diagnosticPanel.setVisibility(diagnosticPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
                 refreshDiagnostics();
             });
             TextView next = addButton(controls, "下一集", v -> playNextEpisode());
             overlay.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+            LinearLayout osdBox = new LinearLayout(act);
+            osdBox.setOrientation(LinearLayout.VERTICAL);
+            osdBox.setGravity(Gravity.CENTER_HORIZONTAL);
+            GradientDrawable osdBg = new GradientDrawable();
+            osdBg.setColor(Color.argb(215, 18, 20, 28));
+            osdBg.setCornerRadius(dp(act, 10));
+            osdBg.setStroke(Math.max(1, dp(act, 1)), Color.parseColor("#E5B869"));
+            osdBox.setBackground(osdBg);
+            osdBox.setPadding(dp(act, 18), dp(act, 12), dp(act, 18), dp(act, 12));
+            osdBox.setMinimumWidth(dp(act, 210));
+            osdBox.setVisibility(View.GONE);
+            TextView osdTitle = new TextView(act);
+            osdTitle.setTextColor(Color.parseColor("#E5B869"));
+            osdTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            osdTitle.setGravity(Gravity.CENTER);
+            osdBox.addView(osdTitle);
+            TextView osdSub = new TextView(act);
+            osdSub.setTextColor(Color.parseColor("#F7EAD1"));
+            osdSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            osdSub.setGravity(Gravity.CENTER);
+            osdSub.setPadding(0, dp(act, 4), 0, dp(act, 6));
+            osdBox.addView(osdSub);
+            ProgressBar osdBar = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+            osdBar.setMax(100);
+            osdBar.setProgressTintList(ColorStateList.valueOf(Color.parseColor("#E5B869")));
+            osdBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#3A3F52")));
+            osdBox.addView(osdBar, new LinearLayout.LayoutParams(dp(act, 180), dp(act, 6)));
+            overlay.addView(osdBox, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+            LinearLayout volPanel = new LinearLayout(act);
+            volPanel.setOrientation(LinearLayout.VERTICAL);
+            volPanel.setGravity(Gravity.CENTER_HORIZONTAL);
+            volPanel.setClickable(true);
+            GradientDrawable volBg = new GradientDrawable();
+            volBg.setColor(Color.argb(232, 18, 20, 28));
+            volBg.setCornerRadius(dp(act, 12));
+            volBg.setStroke(Math.max(1, dp(act, 1)), Color.parseColor("#E5B869"));
+            volPanel.setBackground(volBg);
+            volPanel.setPadding(dp(act, 16), dp(act, 12), dp(act, 16), dp(act, 12));
+            volPanel.setVisibility(View.GONE);
+            TextView volLabel = new TextView(act);
+            volLabel.setTextColor(Color.parseColor("#F7EAD1"));
+            volLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            volLabel.setText("音量调节");
+            volPanel.addView(volLabel);
+            LinearLayout volRow = new LinearLayout(act);
+            volRow.setOrientation(LinearLayout.HORIZONTAL);
+            volRow.setGravity(Gravity.CENTER_VERTICAL);
+            volRow.setPadding(0, dp(act, 8), 0, dp(act, 4));
+            addButton(volRow, "静音", v -> setVolumeStep(0, true));
+            addButton(volRow, " - ", v -> setVolumeStep(-10, false));
+            SeekBar volSeek = new SeekBar(act);
+            volSeek.setMax(100);
+            volSeek.setThumbTintList(ColorStateList.valueOf(Color.parseColor("#E5B869")));
+            volSeek.setProgressTintList(ColorStateList.valueOf(Color.parseColor("#E5B869")));
+            LinearLayout.LayoutParams vsLp = new LinearLayout.LayoutParams(dp(act, 220), -2);
+            vsLp.leftMargin = dp(act, 8);
+            vsLp.rightMargin = dp(act, 8);
+            volRow.addView(volSeek, vsLp);
+            addButton(volRow, " + ", v -> setVolumeStep(10, false));
+            addButton(volRow, "关闭", v -> volPanel.setVisibility(View.GONE));
+            volPanel.addView(volRow);
+            overlay.addView(volPanel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+            CarPlayerGestures gestures = new CarPlayerGestures(new CarPlayerGestures.Host() {
+                @Override
+                public ExoPlayer getPlayer() { return exoPlayer; }
+                @Override
+                public PlayerView getPlayerView() { return playerView; }
+                @Override
+                public Activity getActivity() { return activity(); }
+                @Override
+                public float getSoftwareVolume() { return softwareVolume; }
+                @Override
+                public void setSoftwareVolume(float volume) {
+                    softwareVolume = Math.max(0f, Math.min(1f, volume));
+                    if (exoPlayer != null) exoPlayer.setVolume(softwareVolume);
+                }
+                @Override
+                public void onSeekCommitted(long targetMs) {
+                    positionMs = Math.max(0L, targetMs);
+                    emitProgressToWeb();
+                }
+                @Override
+                public void onVolumeAdjusted() {
+                    syncVolumePanelUi();
+                }
+            }, MAIN_HANDLER, osdBox, osdTitle, osdSub, osdBar);
+            gestures.bind(video);
+            volSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar barView, int progress, boolean fromUser) {
+                    if (!fromUser) return;
+                    applyVolumeFromUi(progress);
+                }
+                @Override
+                public void onStartTrackingTouch(SeekBar barView) {}
+                @Override
+                public void onStopTrackingTouch(SeekBar barView) {}
+            });
 
             LinearLayout banner = new LinearLayout(act);
             banner.setGravity(Gravity.CENTER_VERTICAL);
@@ -802,11 +927,18 @@ public final class CarCompatHelper {
             decoderBtn = decoder;
             resizeBtn = resize;
             speedBtn = speed;
+            volumeBtn = vol;
             nextBtn = next;
+            volumePanel = volPanel;
+            volumeSeekBar = volSeek;
+            volumePercentText = volLabel;
+            gestureOsdBox = osdBox;
+            playerGestures = gestures;
             statusBanner = banner;
             statusTextView = status;
             diagnosticPanel = panel;
             diagnosticText = details;
+            syncVolumePanelUi();
             mounted = true;
         } finally {
             if (!mounted) {
@@ -839,6 +971,8 @@ public final class CarCompatHelper {
                 PlayerView.switchTargetView(exoPlayer, old, replacement);
             }
             playerOverlay.removeView(old);
+            old.setOnTouchListener(null);
+            if (playerGestures != null) playerGestures.bind(replacement);
             playerView = replacement;
             useSurfaceView = !useSurfaceView;
             surfaceBtn.setText(surfaceName());
@@ -997,6 +1131,7 @@ public final class CarCompatHelper {
             MediaItem.Builder item = new MediaItem.Builder().setUri(result.url);
             if ("HLS".equals(result.streamType)) item.setMimeType(MimeTypes.APPLICATION_M3U8);
             player.setMediaItem(item.build(), positionMs);
+            player.setVolume(softwareVolume);
             player.setPlaybackSpeed(SPEED_STEPS[speedIdx]);
             player.setPlayWhenReady(playWhenReady);
             player.prepare();
@@ -1181,6 +1316,57 @@ public final class CarCompatHelper {
                 + "\n预检  " + checks + "\n媒体请求  " + mediaHttpStatus + "\n最近错误  " + lastError);
     }
 
+    private static void toggleVolumePanel() {
+        if (volumePanel == null) return;
+        if (volumePanel.getVisibility() == View.VISIBLE) {
+            volumePanel.setVisibility(View.GONE);
+            return;
+        }
+        syncVolumePanelUi();
+        volumePanel.setVisibility(View.VISIBLE);
+    }
+
+    private static void syncVolumePanelUi() {
+        if (volumeSeekBar == null || volumePercentText == null) return;
+        int pct = CarPlayerGestures.getCurrentVolumePercent(activity(), softwareVolume);
+        volumeSeekBar.setProgress(pct);
+        volumePercentText.setText("当前音量 " + pct + "%（也可在视频右侧上下滑动调节）");
+        if (volumeBtn != null) volumeBtn.setText("音量" + pct + "%");
+    }
+
+    private static void setVolumeStep(int delta, boolean exact) {
+        int cur = CarPlayerGestures.getCurrentVolumePercent(activity(), softwareVolume);
+        applyVolumeFromUi(exact ? delta : cur + delta);
+    }
+
+    private static void applyVolumeFromUi(int percent) {
+        Activity act = activity();
+        CarPlayerGestures.Host bridge = new CarPlayerGestures.Host() {
+            @Override
+            public ExoPlayer getPlayer() { return exoPlayer; }
+            @Override
+            public PlayerView getPlayerView() { return playerView; }
+            @Override
+            public Activity getActivity() { return act; }
+            @Override
+            public float getSoftwareVolume() { return softwareVolume; }
+            @Override
+            public void setSoftwareVolume(float volume) {
+                softwareVolume = Math.max(0f, Math.min(1f, volume));
+                if (exoPlayer != null) exoPlayer.setVolume(softwareVolume);
+            }
+            @Override
+            public void onSeekCommitted(long targetMs) {}
+            @Override
+            public void onVolumeAdjusted() {}
+        };
+        String label = CarPlayerGestures.applyVolumePercent(act, bridge, percent);
+        int actual = CarPlayerGestures.getCurrentVolumePercent(act, softwareVolume);
+        if (volumeSeekBar != null) volumeSeekBar.setProgress(actual);
+        if (volumePercentText != null) volumePercentText.setText(label + "（也可在视频右侧上下滑动调节）");
+        if (volumeBtn != null) volumeBtn.setText("音量" + actual + "%");
+    }
+
     private static void closePlayer() {
         emitProgressToWeb();
         WebView web = localWebView();
@@ -1189,6 +1375,7 @@ public final class CarCompatHelper {
         }
         invalidateSession();
         releasePlayer();
+        if (playerGestures != null) playerGestures.hideOsdNow();
         currentResult = null;
         currentEpisodes.clear();
         currentTitle = "";
@@ -1197,11 +1384,15 @@ public final class CarCompatHelper {
             playerOverlay.setVisibility(View.GONE);
             diagnosticPanel.setVisibility(View.GONE);
             diagnosticText.setText("");
+            if (volumePanel != null) volumePanel.setVisibility(View.GONE);
         }
         WebView view = webViewRef != null ? webViewRef.get() : null;
         if (view != null) view.setVisibility(View.VISIBLE);
         Activity act = activity();
-        if (act != null) setImmersive(act, false);
+        if (act != null) {
+            CarPlayerGestures.restoreWindowBrightness(act);
+            setImmersive(act, false);
+        }
     }
 
     @SuppressWarnings("deprecation")
