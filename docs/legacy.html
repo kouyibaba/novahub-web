@@ -400,7 +400,7 @@ button, input, select {
         kind: String(t.kind || "netease"),
         source: String(t.source || "网易云")
       });
-      if (next.length > 200) next.length = 200;
+      if (next.length > 100) next.length = 100;
     }
     saveMusicFavs(next);
     return !removed;
@@ -838,7 +838,6 @@ button, input, select {
         vod_remarks: vod.vod_remarks,
         vod_play_from: vod.vod_play_from,
         vod_play_url: vod.vod_play_url,
-        vod_content: vod.vod_content,
         _srcId: vod._srcId,
         _srcName: vod._srcName,
         _api: vod._api,
@@ -846,7 +845,7 @@ button, input, select {
         _time: Math.floor(timeSec || 0),
         _at: (new Date()).getTime()
       }];
-      for (var i = 0; i < arr.length && next.length < 30; i++) {
+      for (var i = 0; i < arr.length && next.length < 15; i++) {
         var oldKey = String(arr[i]._srcId || "") + ":" + String(arr[i].vod_id || "");
         if (oldKey !== idKey) next.push(arr[i]);
       }
@@ -1083,7 +1082,7 @@ button, input, select {
       ensureHlsReady(function (ready) {
         if (ready && window.Hls && window.Hls.isSupported()) {
           $("playTip").textContent = "正在使用 HLS 引擎缓冲…";
-          hlsInstance = new window.Hls({ enableWorker: false, maxBufferLength: 20 });
+          hlsInstance = new window.Hls({ enableWorker: false, maxBufferLength: 10, maxMaxBufferLength: 15, backBufferLength: 0 });
           hlsInstance.loadSource(effectivePlayUrl);
           hlsInstance.attachMedia(v);
           hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {

@@ -119,6 +119,10 @@ test('car5 standalone project configuration and assets match Android 5.1 require
   assert.ok(gradle.includes('conscrypt-android'));
   assert.ok(gradle.includes('media3-exoplayer'));
   assert.ok(gradle.includes('nextlib-media3ext'));
+  const mainAct = fs.readFileSync('android-car5/app/src/main/java/com/novahub/car5/MainActivity.java', 'utf8');
+  assert.ok(mainAct.includes('LOAD_NO_CACHE'));
+  const helper = fs.readFileSync('android-car5/app/src/main/java/com/novahub/car5/CarCompatHelper.java', 'utf8');
+  assert.ok(helper.includes('DefaultLoadControl'));
   const props = fs.readFileSync('android-car5/gradle.properties', 'utf8');
   assert.ok(props.includes('android.useAndroidX=true'));
   assert.ok(fs.existsSync('android-car5/app/src/main/res/mipmap-hdpi/ic_launcher.png'));

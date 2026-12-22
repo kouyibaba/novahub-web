@@ -46,14 +46,15 @@ public class MainActivity extends Activity {
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
+        s.setDatabaseEnabled(false);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        webView.clearCache(true);
 
         CarCompatHelper.onCreate(this, webView);
 
@@ -159,8 +160,19 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE && webView != null) {
+            webView.clearCache(false);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         CarCompatHelper.onDestroy();
+        if (webView != null) {
+            try { webView.clearCache(true); } catch (Throwable ignored) {}
+        }
         super.onDestroy();
     }
 }

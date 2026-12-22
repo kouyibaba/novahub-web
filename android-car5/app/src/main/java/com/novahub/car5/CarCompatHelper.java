@@ -27,6 +27,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -194,7 +195,7 @@ public final class CarCompatHelper {
             try (Response resp = ensureOkHttpClient().newCall(rb.build()).execute()) {
                 int code = resp.code();
                 if (code < 200 || code >= 400 || resp.body() == null) return null;
-                byte[] bytes = readBounded(resp.body().byteStream(), 4 * 1024 * 1024);
+                byte[] bytes = readBounded(resp.body().byteStream(), 1024 * 1024);
                 String rawCtype = resp.header("Content-Type");
                 String mime = "text/html";
                 String charset = "UTF-8";
@@ -213,6 +214,7 @@ public final class CarCompatHelper {
                 }
                 Map<String, String> headers = new HashMap<>();
                 headers.put("Access-Control-Allow-Origin", "*");
+                headers.put("Cache-Control", "no-store");
                 String reason = resp.message().isEmpty() ? "OK" : resp.message();
                 return new WebResourceResponse(mime, charset, code, reason, headers, new ByteArrayInputStream(bytes));
             }
@@ -648,12 +650,19 @@ public final class CarCompatHelper {
         renderersFactory.setExtensionRendererMode(preferSoftwareDecoder
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(4000, 12000, 1500, 2500)
+                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(0, false)
+                .build();
         OkHttpDataSource.Factory dsFactory = new OkHttpDataSource.Factory(ensureOkHttpClient())
                 .setUserAgent(UA_MOBILE);
         DefaultMediaSourceFactory msFactory = new DefaultMediaSourceFactory(act)
                 .setDataSourceFactory(dsFactory);
         exoPlayer = new ExoPlayer.Builder(act)
                 .setRenderersFactory(renderersFactory)
+                .setLoadControl(loadControl)
                 .setMediaSourceFactory(msFactory)
                 .build();
         exoPlayer.addListener(new Player.Listener() {
@@ -714,7 +723,11 @@ public final class CarCompatHelper {
     }
 
     private static void playEpisodeAt(Activity act, int epIdx, long seekSec) {
-        if (epIdx < 0 || epIdx >= currentEpisodes.size() || exoPlayer == null) return;
+        if (epIdx < 0 || epIdx >= currentEpisodes.size()) return;
+        if (exoPlayer == null) {
+            rebuildExoPlayer(act);
+        }
+        if (exoPlayer == null) return;
         currentEpIdx = epIdx;
         EpisodeItem ep = currentEpisodes.get(epIdx);
         if (titleView != null) {
@@ -744,9 +757,7 @@ public final class CarCompatHelper {
     private static void closePlayer() {
         MAIN_HANDLER.removeCallbacks(PROGRESS_TICK);
         emitProgressToWeb();
-        if (exoPlayer != null) {
-            exoPlayer.stop();
-        }
+        releasePlayer();
         hideBanner();
         if (playerOverlay != null) {
             playerOverlay.setVisibility(View.GONE);
@@ -955,6 +966,7 @@ public final class CarCompatHelper {
                 hdr.append("HTTP/1.1 ").append(code).append(" ").append(msg).append("\r\n");
                 hdr.append("Content-Type: ").append(ctype).append("\r\n");
                 hdr.append("Access-Control-Allow-Origin: *\r\n");
+                hdr.append("Cache-Control: no-store\r\n");
                 hdr.append("Accept-Ranges: ").append(acceptRanges).append("\r\n");
                 if (contentRange != null) hdr.append("Content-Range: ").append(contentRange).append("\r\n");
                 if (len >= 0L) hdr.append("Content-Length: ").append(len).append("\r\n");
