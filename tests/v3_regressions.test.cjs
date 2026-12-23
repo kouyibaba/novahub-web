@@ -1996,3 +1996,87 @@ test("竖屏视频放大保持竖屏，横屏视频放大保持横屏", async ()
   assert.equal(classes.has("is-fs"), true);
   assert.equal(classes.has("fs-portrait"), true);
 });
+
+test("搜歌不再污染曲库默认首屏，切模块与点击曲库Tab自动回到推荐或榜单", async () => {
+  const { ctx, run, read } = musicFixture({
+    music_queue: [{ id: "old_search", name: "上次搜索残留曲", artist: "某人", source: "kuwo" }],
+    music_favs: [{ id: "1001", name: "晴天", artist: "周杰伦", source: "netease", group: "我喜欢的音乐" }],
+  });
+  // 冷启动不把上次 music_queue 的搜索残留塞进 discoverList，有歌单时默认落在为你推荐
+  assert.equal(run("discoverList.length"), 0);
+  assert.equal(run("curChart"), "__recommend__");
+
+  ctx.NovaLocal.searchMusicTracks = async (_q, o) => {
+    const rows = [{ id: "s1", name: "搜到的歌", artist: "测试歌手", source: "kuwo", sourceId: "kuwo_direct" }];
+    o?.onProgress?.({ total: 1, done: 1, hits: 1, more: false, failed: 0 }, rows);
+    return rows;
+  };
+  ctx.renderMusicDiscover = noop;
+  run("appMode='music'; currentRoute='m_discover'");
+  await ctx.searchMusic("搜到的歌");
+  assert.equal(run("mIsSearch"), true);
+  assert.equal(run("discoverList.length"), 1);
+  // 搜歌不覆盖持久化播放队列 music_queue
+  assert.equal(read("music_queue")[0].id, "old_search");
+
+  // 切出音乐模块到影视再切回，自动清空搜索态并恢复推荐首页
+  ctx.renderHome = noop;
+  ctx.switchMode("vod", "home");
+  assert.equal(run("mIsSearch"), false);
+  assert.equal(run("discoverList.length"), 0);
+  assert.equal(run("curChart"), "__recommend__");
+});
+
+test("歌单推荐结合相似单曲与常听歌手，过滤已收藏与伴奏，支持缓存与分组切换", async () => {
+  const { ctx, run, read } = musicFixture({
+    music_favs: [
+      { id: "186016", name: "晴天", artist: "周杰伦", source: "netease", sourceId: "netease_direct", group: "华语精选" },
+      { id: "25657491", name: "江南", artist: "林俊杰", source: "netease", sourceId: "netease_direct", group: "深夜" },
+    ],
+    music_fav_groups: ["华语精选", "深夜"],
+  });
+  let simiCalls = 0;
+  let searchQueries = [];
+  ctx.NovaLocal.fetchJson = async (url) => {
+    if (url.includes("simiSong")) {
+      simiCalls++;
+      return {
+        songs: [
+          { id: "9001", name: "七里香", artists: [{ name: "周杰伦" }], album: { name: "七里香", picUrl: "http://p.invalid/1.jpg" } },
+          { id: "186016", name: "晴天", artists: [{ name: "周杰伦" }], album: { name: "叶惠美" } }, // 已收藏应被优先过滤
+          { id: "9002", name: "晴天 (伴奏)", artists: [{ name: "周杰伦" }], album: { name: "伴奏" } }, // 杂音应被过滤
+        ],
+      };
+    }
+    return {};
+  };
+  ctx.NovaLocal.searchMusicTracks = async (q) => {
+    searchQueries.push(q);
+    return [
+      { id: "k1", name: "修炼爱情", artist: "林俊杰", source: "kuwo", sourceId: "kuwo_direct" },
+      { id: "k2", name: "曹操", artist: "林俊杰", source: "kuwo", sourceId: "kuwo_direct" },
+    ];
+  };
+  ctx.renderMusicDiscover = noop;
+
+  await ctx.loadPlaylistRecommendations({ group: "华语精选" });
+  assert.ok(simiCalls >= 1);
+  assert.ok(searchQueries.includes("周杰伦"));
+  const list = run("discoverList");
+  assert.ok(list.some((x) => x.name === "七里香"));
+  assert.ok(list.some((x) => x.name === "修炼爱情"));
+  assert.ok(!list.some((x) => x.name === "晴天 (伴奏)"));
+  assert.match(run("mRecMeta.reason"), /华语精选/);
+  assert.ok(read("m_rec_cache_v1")?.tracks?.length >= 2);
+
+  // 命中缓存不再重复请求接口
+  const prevSimi = simiCalls;
+  const prevSearchCnt = searchQueries.length;
+  await ctx.loadPlaylistRecommendations({ group: "华语精选" });
+  assert.equal(simiCalls, prevSimi);
+  assert.equal(searchQueries.length, prevSearchCnt);
+
+  // 强制换一批应跳过缓存重新拉取
+  await ctx.loadPlaylistRecommendations({ group: "华语精选", force: true });
+  assert.ok(simiCalls > prevSimi);
+});

@@ -1,7 +1,7 @@
 {
   "version": "v3.2.1",
-  "build": 2026121906,
-  "notes": "网页优先直连。内置片源和豆瓣榜单连接失败后可自动切换三条公共中转，成功即停。可在网页设置中关闭，App 继续原生直连。",
+  "build": 2026122301,
+  "notes": "修复音乐搜索状态残留问题，新增基于个人歌单与听歌历史的「为你推荐」智能歌单推荐，支持按歌单分组推荐与换一批。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "247f09413dd3ef6a31d23e60b96e61d50d2206ae428b4794299d2da7eba50737",
-    "style.css": "fd1d7aa2ba11abdf2e7bfb6acacc42a6e38587b4037aba108a36f19470a75783",
-    "app.js": "02f75419c33fe9009481c0f05468e268ee677be97f23f717497f7767d1cb50c4",
+    "index.html": "0989aa72a60fd434d3dadaaf155d7b85239a178ee9f6681bd9f29f226d5807ea",
+    "style.css": "1bf5111d5e54d8555e85ceba732a221bac65337a63090c01062d749936ac99ff",
+    "app.js": "c900f124666fdb41080718638fd992e16ceb1a9a4a11013108b37c61808040d9",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",

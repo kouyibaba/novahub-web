@@ -488,6 +488,8 @@ function requestAppBack() {
     if (appMode === "music" && typeof mIsSearch !== "undefined" && mIsSearch) {
       mIsSearch = false;
       discoverList = [];
+      if (typeof mSearchQuery !== "undefined") mSearchQuery = "";
+      if (typeof resolveDefaultChartId === "function") curChart = resolveDefaultChartId();
       const inp = $("#searchInput");
       if (inp) { inp.value = ""; syncSearchClear(); }
       go("m_discover");
@@ -550,6 +552,13 @@ function renderTabbar() {
   tb.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", (e) => {
     e.preventDefault();
     const route = el.dataset.route;
+    // 主动点击底部「曲库」Tab 时，清除残留搜索状态并回到歌单推荐或榜单首屏
+    if (route === "m_discover" && typeof mIsSearch !== "undefined" && mIsSearch) {
+      clearMusicSearchState(true);
+      curChart = resolveDefaultChartId();
+      go("m_discover");
+      return;
+    }
     if (route === currentRoute && !viewStack.length) {
       window.scrollTo({top: 0, behavior: "smooth"});
       return;
@@ -577,7 +586,13 @@ function updateTopbar() {
 function switchMode(mode, targetRoute, afterRender) {
   if (!["vod", "music"].includes(mode)) mode = "vod";
   if (typeof cancelActiveSearch === "function") cancelActiveSearch(true);
+  const leavingMusic = appMode === "music" && mode !== "music";
   if (appMode !== mode && $("#searchInput")) { $("#searchInput").value = ""; syncSearchClear(); }
+  // 离开音乐模块后自动清除上次搜歌残留，下次切回音乐展示推荐/榜单首屏
+  if (leavingMusic && typeof clearMusicSearchState === "function") {
+    clearMusicSearchState(false);
+    if (typeof resolveDefaultChartId === "function") curChart = resolveDefaultChartId();
+  }
   appMode = mode;
   set(K.MODE, mode);
   updateTopbar();
@@ -900,9 +915,32 @@ const M_MODE_META = {
 };
 const renderModeBtnHtml = () => `${ico(M_MODE_META[mPlayMode].icon)}<span style="font-size:11.5px">${M_MODE_META[mPlayMode].label}</span>`;
 
-let curChart = "3778678";
-let discoverList = get("music_queue", []);
-let musicQueue = discoverList;
+const RECOMMEND_CHART_ID = "__recommend__";
+const M_REC_CACHE_KEY = "m_rec_cache_v1";
+const M_REC_TTL_MS = 6 * 3600 * 1000;
+
+const songKey = (s) => (s ? `${s.source === "netease" ? "gd:netease" : s.source || "netease"}:${s.id || s.name}` : "");
+const getMusicFavs = () => get("music_favs", []);
+const isMusicFav = (song) => !!song && getMusicFavs().some((x) => songKey(x) === songKey(song));
+
+function hasMusicPersonalSignals() {
+  return getMusicFavs().length > 0 || get("music_hist", []).length > 0;
+}
+function resolveDefaultChartId() {
+  return hasMusicPersonalSignals() ? RECOMMEND_CHART_ID : "3778678";
+}
+function invalidateMusicRecommendations() {
+  try {
+    localStorage.removeItem(M_REC_CACHE_KEY);
+    delete _mem[M_REC_CACHE_KEY];
+  } catch {}
+}
+
+let curChart = resolveDefaultChartId();
+let curRecGroup = get("m_rec_group", "全部") || "全部";
+let mRecMeta = { reason: "", group: "全部", empty: false, loading: false };
+let discoverList = [];
+let musicQueue = get("music_queue", []);
 let curSongIdx = -1;
 let curSong = null;
 let curLyrics = [];
@@ -918,14 +956,28 @@ let mPlayToken = 0;
 let mSwitching = false;
 const DEFAULT_HOT_ARTISTS = ["周杰伦", "林俊杰", "陈奕迅", "G.E.M.邓紫棋", "薛之谦", "毛不易", "陶喆", "王菲"];
 
+function clearMusicSearchState(clearInput = true) {
+  mIsSearch = false;
+  mSearchQuery = "";
+  mSearchNote = "";
+  mCanPage = false;
+  mPage = 1;
+  mSrcFilter = "all";
+  discoverList = [];
+  if (clearInput && appMode === "music") {
+    const inp = $("#searchInput");
+    if (inp && inp.value) {
+      inp.value = "";
+      if (typeof syncSearchClear === "function") syncSearchClear();
+    }
+  }
+}
+
 const audioEl = new Audio();
 audioEl.preload = "auto";
 audioEl.style.display = "none";
 if (document.body) document.body.appendChild(audioEl);
 // Keep the same favorites, lyric offsets and offline cache keys as older NetEase chart entries.
-const songKey = (s) => (s ? `${s.source === "netease" ? "gd:netease" : s.source || "netease"}:${s.id || s.name}` : "");
-const getMusicFavs = () => get("music_favs", []);
-const isMusicFav = (song) => !!song && getMusicFavs().some((x) => songKey(x) === songKey(song));
 function toggleMusicFav(song) {
   if (!song) return;
   let favs = getMusicFavs();
@@ -934,6 +986,7 @@ function toggleMusicFav(song) {
   if (idx >= 0) {
     favs.splice(idx, 1);
     set("music_favs", favs);
+    invalidateMusicRecommendations();
     toast("已取消收藏");
     if (currentRoute.startsWith("m_")) routes[currentRoute]();
     return;
@@ -946,6 +999,7 @@ function toggleMusicFav(song) {
     if (!custom.includes(g) && g !== "我喜欢的音乐") { custom.push(g); set("music_fav_groups", custom); }
     favs.unshift({ ...song, url: song.url || "", group: g });
     set("music_favs", favs);
+    invalidateMusicRecommendations();
     toast(`已收藏到「${g}」`);
     if (currentRoute.startsWith("m_")) routes[currentRoute]();
   }, groups);
@@ -983,7 +1037,178 @@ function parseLrc(raw) {
 }
 
 
+function normRecName(name) {
+  return String(name || "").toLowerCase().replace(/[\s\-_·.,，。'"!！?？()（）【】《》]+/g, "");
+}
+
+function shuffleArr(arr) {
+  const out = arr.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/** 基于用户歌单与听歌记录生成个性化推荐列表（相似单曲 + 常听歌手多源融合） */
+async function loadPlaylistRecommendations(opts = {}) {
+  const force = !!opts.force;
+  const groups = typeof getMusicFavGroups === "function" ? getMusicFavGroups() : ["全部", "我喜欢的音乐"];
+  const reqGroup = opts.group || curRecGroup || "全部";
+  const group = groups.includes(reqGroup) ? reqGroup : "全部";
+  curRecGroup = group;
+  set("m_rec_group", group);
+
+  const generation = ++musicChartGeneration;
+  mSrcFilter = "all";
+  curChart = RECOMMEND_CHART_ID;
+  mIsSearch = false;
+
+  const favs = getMusicFavs().map((x) => ({ ...x, group: x.group || "我喜欢的音乐" }));
+  const hist = get("music_hist", []);
+  const groupFavs = group === "全部" ? favs : favs.filter((x) => x.group === group);
+  const seedSongs = groupFavs.length
+    ? (group === "全部" ? [...groupFavs, ...hist.slice(0, 12)] : groupFavs)
+    : [...favs, ...hist];
+
+  if (!seedSongs.length) {
+    discoverList = [];
+    mRecMeta = { empty: true, loading: false, group, reason: "收藏几首喜欢的歌或导入歌单后，即可为你量身推荐" };
+    if (currentRoute === "m_discover") renderMusicDiscover();
+    return;
+  }
+
+  const fp = `${group}|${seedSongs.length}|${seedSongs.slice(0, 6).map(songKey).join(",")}|${hist.slice(0, 3).map(songKey).join(",")}`;
+  const cached = get(M_REC_CACHE_KEY, null);
+  if (!force && cached && cached.fp === fp && Array.isArray(cached.tracks) && cached.tracks.length
+      && Date.now() - (cached.at || 0) < M_REC_TTL_MS) {
+    discoverList = cached.tracks;
+    mRecMeta = { ...(cached.meta || {}), empty: false, loading: false, group };
+    if (!curSong && discoverList.length) musicQueue = discoverList;
+    if (currentRoute === "m_discover") renderMusicDiscover();
+    return;
+  }
+
+  mRecMeta = {
+    empty: false,
+    loading: true,
+    group,
+    reason: group === "全部" ? "正在结合你的歌单与听歌记录生成推荐…" : `正在根据歌单「${group}」为你挑选相似歌曲…`,
+  };
+  if (currentRoute === "m_discover") renderMusicDiscover();
+
+  const ownedKeys = new Set([...favs, ...hist.slice(0, 12)].map(songKey));
+  const ownedNames = new Set([...favs, ...hist.slice(0, 12)].map((x) => normRecName(x.name)).filter(Boolean));
+
+  const rankedArtists = extractArtistsFromSongs(seedSongs, 10);
+  const artistSeeds = rankedArtists.length
+    ? [rankedArtists[0], ...shuffleArr(rankedArtists.slice(1)).slice(0, 2)].filter((v, i, a) => v && a.indexOf(v) === i)
+    : shuffleArr(DEFAULT_HOT_ARTISTS).slice(0, 3);
+
+  const neteaseSeeds = shuffleArr(
+    seedSongs.filter((s) => s && (s.source === "netease" || s.sourceId === "netease_direct" || (/^\d+$/.test(String(s.id || "")) && s.source !== "kuwo")))
+  ).slice(0, 3);
+
+  try {
+    const [simiBatches, artistBatches] = await Promise.all([
+      Promise.all(neteaseSeeds.map(async (s) => {
+        try {
+          const d = await NovaLocal.fetchJson(`https://music.163.com/api/v1/discovery/simiSong?songid=${encodeURIComponent(s.id)}`, {
+            headers: { Referer: "https://music.163.com/" },
+            timeoutMs: 5500,
+          });
+          return Array.isArray(d?.songs) ? d.songs.map((tr) => ({
+            id: String(tr.id || ""),
+            name: tr.name || "未知歌曲",
+            artist: (tr.artists || tr.ar || []).map((a) => a?.name).filter(Boolean).join(" / ") || "未知歌手",
+            album: tr.album?.name || tr.al?.name || "",
+            source: "netease",
+            sourceId: "netease_direct",
+            pic: (tr.album?.picUrl || tr.al?.picUrl || "").replace(/^http:\/\//, "https://"),
+            url: "",
+            lrc: "",
+          })) : [];
+        } catch {
+          return [];
+        }
+      })),
+      Promise.all(artistSeeds.map((art) => NovaLocal.searchMusicTracks(art, { limit: 15, audioOnly: true }).catch(() => []))),
+    ]);
+
+    if (generation !== musicChartGeneration || mIsSearch) return;
+
+    const simiPool = shuffleArr(simiBatches.flat());
+    const artistPool = shuffleArr(artistBatches.flat());
+
+    // 先交错合并相似单曲与歌手曲目，优先排除已收藏与重复歌名
+    const interleave = [];
+    const maxLen = Math.max(simiPool.length, artistPool.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < simiPool.length) interleave.push(simiPool[i]);
+      if (i < artistPool.length) interleave.push(artistPool[i]);
+    }
+
+    const pickTracks = (skipOwned) => {
+      const seenKeys = new Set();
+      const seenNames = new Set();
+      const artistHits = new Map();
+      const res = [];
+      for (const t of interleave) {
+        if (!t || !t.name || isFakeCoverTrack(t.name, "")) continue;
+        const k = songKey(t);
+        const nn = normRecName(t.name);
+        if (!k || seenKeys.has(k) || (nn && seenNames.has(nn))) continue;
+        if (skipOwned && (ownedKeys.has(k) || (nn && ownedNames.has(nn)))) continue;
+        const mainArtist = cleanArtistText(t.artist).split(/\s*\/\s*/)[0] || "";
+        if (mainArtist && (artistHits.get(mainArtist) || 0) >= 6) continue;
+        seenKeys.add(k);
+        if (nn) seenNames.add(nn);
+        if (mainArtist) artistHits.set(mainArtist, (artistHits.get(mainArtist) || 0) + 1);
+        res.push(t);
+        if (res.length >= 40) break;
+      }
+      return res;
+    };
+
+    let recList = pickTracks(true);
+    if (recList.length < 12) recList = pickTracks(false);
+
+    if (!recList.length && cached && Array.isArray(cached.tracks) && cached.tracks.length) {
+      recList = cached.tracks;
+    }
+
+    const basisLabel = group === "全部" ? "你的歌单与常听偏好" : `歌单「${group}」`;
+    const artistHint = artistSeeds.slice(0, 3).join(" / ");
+    mRecMeta = {
+      empty: false,
+      loading: false,
+      group,
+      reason: recList.length
+        ? `基于${basisLabel}${artistHint ? `（${artistHint} 等）` : ""}为你推荐`
+        : "推荐暂时连接较慢，点击「换一批」重试或切换榜单",
+    };
+    discoverList = recList;
+    if (recList.length) {
+      set(M_REC_CACHE_KEY, { fp, at: Date.now(), meta: mRecMeta, tracks: recList.map(({ alternates, ...t }) => t) });
+      if (!curSong) musicQueue = discoverList;
+    }
+    if (currentRoute === "m_discover") renderMusicDiscover();
+  } catch {
+    if (generation !== musicChartGeneration || mIsSearch) return;
+    if (cached && Array.isArray(cached.tracks) && cached.tracks.length) {
+      discoverList = cached.tracks;
+      mRecMeta = { ...(cached.meta || {}), empty: false, loading: false, group };
+    } else {
+      mRecMeta = { empty: false, loading: false, group, reason: "网络波动，暂未拉取到推荐，可点击「换一批」重试" };
+    }
+    if (currentRoute === "m_discover") renderMusicDiscover();
+  }
+}
+
 async function loadChart(chartId = curChart) {
+  if (chartId === RECOMMEND_CHART_ID) {
+    return loadPlaylistRecommendations();
+  }
   const generation = ++musicChartGeneration;
   mSrcFilter = "all";
   curChart = chartId;
@@ -1142,7 +1367,6 @@ async function searchMusic(q, page = 1) {
       musicQueue = discoverList;
       curSongIdx = -1;
     }
-    if (discoverList.length) set("music_queue",discoverList.slice(0,80).map(({alternates,...t})=>t));
     if (more) renderMusicDiscover();
     else if (appMode !== "music") switchMode("music","m_discover");
     else go("m_discover");
@@ -1487,6 +1711,9 @@ async function playSongFromList(list, idx, openPlayerView = false) {
   }
   pauseVideoForAudio();
   musicQueue = list;
+  if (Array.isArray(list) && list.length) {
+    set("music_queue", list.slice(0, 80).map(({ alternates, ...t }) => t));
+  }
   curSongIdx = idx;
   curSong = song;
   song._tried128 = false;
@@ -1950,17 +2177,30 @@ function renderMusicDiscover() {
   const filtered = musicResultsForSource(discoverList,mSrcFilter);
   const albumCnt = new Set(filtered.map((x) => (x.album || "单曲收录").trim())).size;
   const relArtists = mIsSearch ? extractArtistsFromSongs(filtered, 8) : [];
+  const isRec = !mIsSearch && curChart === RECOMMEND_CHART_ID;
+  const favGroups = typeof getMusicFavGroups === "function" ? getMusicFavGroups() : ["全部"];
+  const hasRealGroups = favGroups.length > 2;
   $("#view").innerHTML = `
 
     <div id="adminBannerSlot">${typeof renderAdminBannerHtml === "function" ? renderAdminBannerHtml(false) : ""}</div>
     <div class="m-chips">
-      <button class="m-chip m-roam-chip" id="mPersonalRoamBtn" type="button">✨ 私人漫游</button>
+      <button class="m-chip m-roam-chip ${isRec ? "active" : ""}" data-id="${RECOMMEND_CHART_ID}" type="button">✨ 为你推荐</button>
       ${MUSIC_CHARTS.map((c) => `<button class="m-chip ${!mIsSearch && curChart === c.id ? "active" : ""}" data-id="${c.id}">${c.name}</button>`).join("")}
+      <button class="m-chip" id="mPersonalRoamBtn" type="button">🎲 漫游电台</button>
     </div>
+    ${isRec ? `
+      <div class="m-rec-bar">
+        <span class="m-rec-reason">${esc(mRecMeta.reason || "根据你的歌单与常听歌手智能推荐")}</span>
+        <div class="m-rec-actions">
+          ${hasRealGroups ? `<button type="button" class="btn ghost sm" id="mRecGroupBtn" aria-haspopup="dialog">${esc(curRecGroup === "全部" ? "全部歌单" : curRecGroup)}${ico("chevronDown")}</button>` : ""}
+          <button type="button" class="btn ghost sm" id="mRecRefreshBtn">换一批</button>
+          ${filtered.length ? `<button type="button" class="btn primary sm" id="mRecPlayAllBtn">${ico("play")} 播放</button>` : ""}
+        </div>
+      </div>` : ""}
     ${mIsSearch ? `
       <div class="m-search-bar">
         <span>搜索「<strong>${esc(mSearchQuery || "")}</strong>」· 共 <strong>${filtered.length}</strong> 首</span>
-        <button id="mBackChartBtn" class="btn ghost" style="padding:4px 10px;font-size:12px" type="button">返回榜单</button>
+        <button id="mBackChartBtn" class="btn ghost" style="padding:4px 10px;font-size:12px" type="button">返回推荐</button>
       </div>
       <div class="m-source-summary">
         <span>${esc(mSearchNote)}</span>
@@ -1972,7 +2212,7 @@ function renderMusicDiscover() {
         <button class="m-chip ${mSearchView === "album" ? "active" : ""}" data-v="album">${ico("disc")} 按专辑 (${albumCnt})</button>
       </div>` : ""}
     <div class="section-title" style="justify-content:space-between">
-      <span>${mIsSearch ? (mSearchView === "album" ? `专辑分组 (${albumCnt})` : `单曲结果 (${filtered.length})`) : `精选曲目 (${filtered.length})`}</span>
+      <span>${mIsSearch ? (mSearchView === "album" ? `专辑分组 (${albumCnt})` : `单曲结果 (${filtered.length})`) : (isRec ? `个性推荐 (${filtered.length})` : `精选曲目 (${filtered.length})`)}</span>
       ${brSelectHtml()}
     </div>
     <div id="mListWrap"></div>
@@ -1981,13 +2221,24 @@ function renderMusicDiscover() {
   $("#mBrSel").onchange = (e) => changeBr(e.target.value);
   $("#mPersonalRoamBtn")?.addEventListener("click", startPersonalRoam);
   if (typeof bindAdminBanners === "function") bindAdminBanners($("#view"));
-  document.querySelectorAll(".m-chip[data-id]").forEach((el) => el.onclick = () => { mIsSearch = false; discoverList = []; loadChart(el.dataset.id); });
+  document.querySelectorAll(".m-chip[data-id]").forEach((el) => el.onclick = () => { clearMusicSearchState(true); loadChart(el.dataset.id); });
+  if (isRec) {
+    $("#mRecRefreshBtn")?.addEventListener("click", () => loadPlaylistRecommendations({ group: curRecGroup, force: true }));
+    $("#mRecPlayAllBtn")?.addEventListener("click", () => { if (filtered.length) playSongFromList(filtered, 0, true); });
+    $("#mRecGroupBtn")?.addEventListener("click", () => {
+      const opts = favGroups.map((g) => g === "全部" ? "全部歌单（综合）" : g);
+      const curIdx = Math.max(0, favGroups.indexOf(curRecGroup));
+      pickOptions($("#mRecGroupBtn"), "选择推荐依据歌单", opts, curIdx, (i) => {
+        loadPlaylistRecommendations({ group: favGroups[i], force: true });
+      });
+    });
+  }
   if (mIsSearch) {
     $("#mSourcePicker").onclick = () => pickOptions($("#mSourcePicker"),"筛选曲库",
       filters.map(([id,label])=>label+" · "+musicResultsForSource(discoverList,id).length+" 首"),
       filters.findIndex(([id])=>id===mSrcFilter),i=>{ mSrcFilter=filters[i][0]; renderMusicDiscover(); });
     $("#mMoreMusic")?.addEventListener("click",()=>searchMusic(mSearchQuery,mPage+1));
-    $("#mBackChartBtn")?.addEventListener("click", () => { mIsSearch = false; discoverList = []; loadChart(curChart); });
+    $("#mBackChartBtn")?.addEventListener("click", () => { clearMusicSearchState(true); loadChart(resolveDefaultChartId()); });
     document.querySelectorAll(".m-artist-chip[data-artist]").forEach((el) => el.onclick = () => searchArtistSongs(el.dataset.artist));
     document.querySelectorAll(".m-chip[data-v]").forEach((el) => el.onclick = () => { mSearchView = el.dataset.v; renderMusicDiscover(); });
   }
@@ -1998,6 +2249,31 @@ function renderMusicDiscover() {
         <button class="btn primary" id="musicRetry">重新搜索</button></div>`;
     $("#musicSourcesBtn").onclick = openMusicSourceManagerModal;
     $("#musicRetry").onclick = () => searchMusic(mSearchQuery);
+    return;
+  }
+  if (!discoverList.length && isRec) {
+    if (mRecMeta.loading) {
+      wrap.innerHTML = renderSkeletonHtml("list", 5, true);
+      return;
+    }
+    if (mRecMeta.empty) {
+      wrap.innerHTML = `<div class="empty">还没有收藏歌单或听歌记录，无法生成个性推荐<br><br>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          <button class="btn primary" id="mRecImportBtn" type="button">导入网易云/QQ歌单</button>
+          <button class="btn ghost" id="mRecFallbackChartBtn" type="button">先逛逛热歌榜</button>
+        </div></div>`;
+      $("#mRecImportBtn")?.addEventListener("click", () => openPlaylistImportModal());
+      $("#mRecFallbackChartBtn")?.addEventListener("click", () => loadChart("3778678"));
+      return;
+    }
+    if (mRecMeta.reason && /网络|较慢/.test(mRecMeta.reason)) {
+      wrap.innerHTML = `<div class="empty">${esc(mRecMeta.reason)}<br><br>
+        <button class="btn ghost" id="mRecRetryBtn" type="button">重试推荐</button></div>`;
+      $("#mRecRetryBtn")?.addEventListener("click", () => loadPlaylistRecommendations({ group: curRecGroup, force: true }));
+      return;
+    }
+    wrap.innerHTML = `<div class="empty">正在为你生成专属歌单推荐…</div>`;
+    loadPlaylistRecommendations();
     return;
   }
   if (!discoverList.length) { wrap.innerHTML = `<div class="empty">正在载入精选曲库…</div>`; loadChart(curChart); return; }
@@ -2271,6 +2547,8 @@ function renderMusicFav() {
     const g = curMusicFavGroup;
     set("music_fav_groups", get("music_fav_groups", []).filter((x) => x !== g));
     set("music_favs", getMusicFavs().map((x) => x.group === g ? { ...x, group: "我喜欢的音乐" } : x));
+    if (curRecGroup === g) { curRecGroup = "全部"; set("m_rec_group", "全部"); }
+    invalidateMusicRecommendations();
     curMusicFavGroup = "全部";
     renderMusicFav();
     toast(`已删除分组「${g}」，歌曲已移回默认分组`);
@@ -2359,6 +2637,10 @@ async function executePlaylistImportText(rawText, customGroup = "") {
     }
     set("music_favs", [...toPrepend, ...existing]);
     curMusicFavGroup = targetGroup;
+    curRecGroup = targetGroup;
+    set("m_rec_group", targetGroup);
+    curChart = RECOMMEND_CHART_ID;
+    invalidateMusicRecommendations();
     if (appMode !== "music") switchMode("music", "m_fav");
     else go("m_fav");
     toast(`导入完成！共识别 ${res.total} 首，入库 ${added} 首到「${targetGroup}」`, 3200);
