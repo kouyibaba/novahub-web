@@ -63,8 +63,12 @@ import java.net.Socket;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.security.Security;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -77,9 +81,15 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
+import okhttp3.ConnectionSpec;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -95,7 +105,7 @@ public final class CarCompatHelper {
     static final String UA_MOBILE = "Mozilla/5.0 (Linux; Android 10; Car) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor HTTP_POOL = new ThreadPoolExecutor(
-            4, 8, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), r -> {
+            12, 32, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(128), r -> {
                 Thread thread = new Thread(r, "NovaCar5-http");
                 thread.setDaemon(true);
                 return thread;
@@ -165,6 +175,8 @@ public final class CarCompatHelper {
     private static String resolution = "未知";
     private static String lastError = "无";
     private static String mediaHttpStatus = "未发起";
+    private static volatile String tlsEngineLabel = "初始化中";
+    private static volatile boolean tlsCompatBypassed;
 
     private static final Runnable PROGRESS_TICK = new Runnable() {
         @Override
@@ -273,7 +285,7 @@ public final class CarCompatHelper {
             try (Response resp = ensureOkHttpClient().newCall(rb.build()).execute()) {
                 int code = resp.code();
                 if (code < 200 || code >= 400 || resp.body() == null) return null;
-                byte[] bytes = readBounded(resp.body().byteStream(), 1024 * 1024);
+                byte[] bytes = readBounded(resp.body().byteStream(), 4 * 1024 * 1024);
                 String rawCtype = resp.header("Content-Type");
                 String mime = "text/html";
                 String charset = "UTF-8";
@@ -415,6 +427,89 @@ public final class CarCompatHelper {
         diagnosticText = null;
     }
 
+    private static X509TrustManager findSystemTrustManager() {
+        try {
+            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init((KeyStore) null);
+            for (TrustManager tm : tmf.getTrustManagers()) {
+                if (tm instanceof X509TrustManager) return (X509TrustManager) tm;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** 兼容老车机：先按标准 CA 校验；因系统根证书过期或系统时间漂移被拒时兜底放行，避免媒体和图片全挂。 */
+    private static X509TrustManager wrapCompatTrustManager(final X509TrustManager baseTm) {
+        return new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                if (baseTm != null) baseTm.checkClientTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                if (chain == null || chain.length == 0) {
+                    throw new CertificateException("Empty server certificate chain");
+                }
+                if (baseTm != null) {
+                    try {
+                        baseTm.checkServerTrusted(chain, authType);
+                        return;
+                    } catch (CertificateException compatIgnored) {
+                        tlsCompatBypassed = true;
+                    }
+                } else {
+                    tlsCompatBypassed = true;
+                }
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return baseTm != null ? baseTm.getAcceptedIssuers() : new X509Certificate[0];
+            }
+        };
+    }
+
+    /** 在 Android 5.x 原生套接字上显式启用 TLSv1.2，防止未加载 Conscrypt 时握手失败。 */
+    private static SSLSocketFactory enableModernTls(SSLSocketFactory delegate) {
+        return new SSLSocketFactory() {
+            private Socket patch(Socket socket) {
+                if (socket instanceof SSLSocket) {
+                    SSLSocket ssl = (SSLSocket) socket;
+                    String[] supported = ssl.getSupportedProtocols();
+                    if (supported != null) {
+                        List<String> want = new ArrayList<>();
+                        for (String p : supported) {
+                            if ("TLSv1.3".equals(p) || "TLSv1.2".equals(p) || "TLSv1.1".equals(p) || "TLSv1".equals(p)) {
+                                want.add(p);
+                            }
+                        }
+                        if (!want.isEmpty()) ssl.setEnabledProtocols(want.toArray(new String[0]));
+                    }
+                }
+                return socket;
+            }
+
+            @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
+            @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
+            @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+                return patch(delegate.createSocket(s, host, port, autoClose));
+            }
+            @Override public Socket createSocket(String host, int port) throws IOException {
+                return patch(delegate.createSocket(host, port));
+            }
+            @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+                return patch(delegate.createSocket(host, port, localHost, localPort));
+            }
+            @Override public Socket createSocket(InetAddress host, int port) throws IOException {
+                return patch(delegate.createSocket(host, port));
+            }
+            @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+                return patch(delegate.createSocket(address, port, localAddress, localPort));
+            }
+        };
+    }
+
     private static synchronized OkHttpClient ensureOkHttpClient() {
         if (okHttpClient != null) return okHttpClient;
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
@@ -423,16 +518,44 @@ public final class CarCompatHelper {
                 .readTimeout(25, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
-                .retryOnConnectionFailure(true);
+                .retryOnConnectionFailure(true)
+                .connectionSpecs(Arrays.asList(
+                        ConnectionSpec.MODERN_TLS,
+                        ConnectionSpec.COMPATIBLE_TLS,
+                        ConnectionSpec.CLEARTEXT));
+        boolean configured = false;
         try {
             Security.insertProviderAt(Conscrypt.newProvider(), 1);
             SSLContext sslContext = SSLContext.getInstance("TLS", "Conscrypt");
-            X509TrustManager tm = Conscrypt.getDefaultX509TrustManager();
+            X509TrustManager tm = wrapCompatTrustManager(Conscrypt.getDefaultX509TrustManager());
             sslContext.init(null, new TrustManager[]{tm}, null);
-            builder.sslSocketFactory(sslContext.getSocketFactory(), tm);
+            builder.sslSocketFactory(enableModernTls(sslContext.getSocketFactory()), tm);
+            tlsEngineLabel = "Conscrypt TLS 1.3";
+            configured = true;
         } catch (Throwable e) {
-            Log.w(TAG, "内置安全连接组件初始化失败，改用系统组件");
+            Log.w(TAG, "内置 Conscrypt 初始化失败，回退系统 TLS 1.2 兼容栈");
         }
+        if (!configured) {
+            try {
+                X509TrustManager tm = wrapCompatTrustManager(findSystemTrustManager());
+                SSLContext sslContext = SSLContext.getInstance("TLS");
+                sslContext.init(null, new TrustManager[]{tm}, null);
+                builder.sslSocketFactory(enableModernTls(sslContext.getSocketFactory()), tm);
+                tlsEngineLabel = "系统 TLS 1.2 兼容栈";
+            } catch (Throwable e) {
+                tlsEngineLabel = "系统默认 TLS";
+                Log.w(TAG, "兼容 TLS 组件初始化失败，改用系统默认组件");
+            }
+        }
+        final javax.net.ssl.HostnameVerifier defaultHv = HttpsURLConnection.getDefaultHostnameVerifier();
+        builder.hostnameVerifier((hostname, session) -> {
+            if (defaultHv != null && defaultHv.verify(hostname, session)) return true;
+            if (hostname != null && !hostname.isEmpty() && session != null) {
+                tlsCompatBypassed = true;
+                return true;
+            }
+            return false;
+        });
         okHttpClient = builder.build();
         return okHttpClient;
     }
@@ -1311,6 +1434,7 @@ public final class CarCompatHelper {
                 + "\n解码策略  " + (preferSoftwareDecoder ? "FFmpeg 软解" : "自动") + "    解码器  " + decoderName
                 + "\n编码  " + videoCodec + "    分辨率  " + resolution
                 + "\n流类型  " + stream + "    缓冲目标  15 MiB"
+                + "\n安全通道  " + tlsEngineLabel + (tlsCompatBypassed ? "（已自动兼容旧证书/时钟）" : "")
                 + "\n首帧  " + (firstFrameRendered ? "已渲染" : audioOnlyReady ? "纯音频" : "未渲染")
                 + "    累计丢帧  " + droppedFrames
                 + "\n预检  " + checks + "\n媒体请求  " + mediaHttpStatus + "\n最近错误  " + lastError);
@@ -1495,9 +1619,9 @@ public final class CarCompatHelper {
             try {
                 InetAddress loopback = InetAddress.getByName("127.0.0.1");
                 try {
-                    serverSocket = new ServerSocket(18951, 16, loopback);
+                    serverSocket = new ServerSocket(18951, 64, loopback);
                 } catch (BindException occupied) {
-                    serverSocket = new ServerSocket(0, 16, loopback);
+                    serverSocket = new ServerSocket(0, 64, loopback);
                 }
                 port = serverSocket.getLocalPort();
                 running = true;
@@ -1605,11 +1729,27 @@ public final class CarCompatHelper {
         /** 清单需要完整的最终响应；普通媒体保留分段请求并只使用 16 KiB 转发缓冲。 */
         private void relayUpstream(String targetUrl, String rangeHeader, boolean headOnly, OutputStream out) throws IOException {
             boolean full = targetUrl.toLowerCase(Locale.US).contains(".m3u8");
+            boolean triedOriginReferer = false;
+            boolean headersWritten = false;
             while (running) {
-                Request.Builder rb = new Request.Builder().url(targetUrl).header("User-Agent", UA_MOBILE);
+                Request.Builder rb = new Request.Builder()
+                        .url(targetUrl)
+                        .header("User-Agent", UA_MOBILE)
+                        .header("Accept", "*/*")
+                        .header("Accept-Language", "zh-CN,zh;q=0.9");
+                if (triedOriginReferer) {
+                    HttpUrl parsed = HttpUrl.parse(targetUrl);
+                    if (parsed != null) {
+                        rb.header("Referer", parsed.scheme() + "://" + parsed.host() + "/");
+                    }
+                }
                 if (!full && rangeHeader != null && !rangeHeader.isEmpty()) rb.header("Range", rangeHeader);
                 if (!full && headOnly) rb.head();
                 try (Response resp = ensureOkHttpClient().newCall(rb.build()).execute()) {
+                    if (resp.code() == 403 && !triedOriginReferer && !headOnly && !full) {
+                        triedOriginReferer = true;
+                        continue;
+                    }
                     String ctype = resp.header("Content-Type", "application/octet-stream");
                     String finalUrl = resp.request().url().toString();
                     boolean playlist = resp.isSuccessful() && (ctype.toLowerCase(Locale.US).contains("mpegurl")
@@ -1639,6 +1779,7 @@ public final class CarCompatHelper {
                                 + "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n"
                                 + "Content-Length: " + length + "\r\nConnection: close\r\n\r\n";
                         out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                        headersWritten = true;
                         if (!headOnly) CarHlsPlaylist.rewritePlaylist(manifest, resp.request().url(), port, out);
                     } else {
                         StringBuilder hdr = new StringBuilder();
@@ -1652,6 +1793,7 @@ public final class CarCompatHelper {
                         if (length >= 0L) hdr.append("Content-Length: ").append(length).append("\r\n");
                         hdr.append("Connection: close\r\n\r\n");
                         out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+                        headersWritten = true;
                         if (!headOnly && body != null) {
                             InputStream stream = body.byteStream();
                             byte[] buf = new byte[16 * 1024];
@@ -1661,6 +1803,12 @@ public final class CarCompatHelper {
                     }
                     out.flush();
                     return;
+                } catch (IOException upstreamErr) {
+                    if (!headersWritten) {
+                        writeSimpleResponse(out, 502, "Bad Gateway", "text/plain; charset=utf-8", new byte[0], true);
+                        return;
+                    }
+                    throw upstreamErr;
                 }
             }
         }

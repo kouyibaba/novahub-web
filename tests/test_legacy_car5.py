@@ -104,8 +104,15 @@ class LegacyRouteTests(unittest.TestCase):
 
     def test_car5_release_limits(self):
         gradle = (ROOT / "android-car5/app/build.gradle").read_text(encoding="utf-8")
-        self.assertIn("versionCode 7", gradle)
-        self.assertIn('versionName "1.1.5"', gradle)
+        self.assertIn("versionCode 8", gradle)
+        self.assertIn('versionName "1.1.6"', gradle)
+        helper = (JAVA / "CarCompatHelper.java").read_text(encoding="utf-8")
+        self.assertIn("wrapCompatTrustManager", helper)
+        self.assertIn("enableModernTls", helper)
+        self.assertIn("ConnectionSpec.COMPATIBLE_TLS", helper)
+        legacy = (ROOT / "legacy.html").read_text(encoding="utf-8")
+        self.assertIn("wrapCarImageUrl", legacy)
+        self.assertIn("__nhCarImgErr", legacy)
         workflow = (ROOT / ".github/workflows/build-car5-apk.yml").read_text(encoding="utf-8")
         self.assertIn("assert os.path.getsize(apk_src) < 30_000_000", workflow)
         self.assertEqual((ROOT / "legacy.html").read_bytes(), (ROOT / "docs/legacy.html").read_bytes())
