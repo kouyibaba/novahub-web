@@ -2167,3 +2167,66 @@ test("DLNA 投屏优先走原生 castDlnaAt 续播桥，避免起播抢发 seek"
   ctx.__nhDlnaResult({ ok: true, action: "cast", message: "已推送至 客厅小米电视" });
   assert.equal(calls.filter((c) => c[0] === "controlDlna").length, 0);
 });
+
+test("包含自定义首页布局对象数组、缺省字段影视库、数字分组与空项脏数据的全字段备份可无报错导出导入", async () => {
+  const { ctx } = fixture({
+    like: [{ srcId: "jyzy", id: "101", name: "庆余年" }],
+    history: [{ srcId: "jyzy", id: "101", name: "庆余年", at: 1700000100 }],
+    vod_library: [
+      { srcId: "douban", id: "26752088", doubanId: "26752088", name: "我不是药神", status: "watched", lists: [], days: [] },
+      { srcId: "jyzy", id: "101", name: "庆余年", status: "watching", lists: ["必看"], days: [5] },
+    ],
+    vod_home_layout: [
+      { id: "Likes", hidden: false },
+      { id: "Resume", hidden: false },
+      { id: "Douban", hidden: true },
+      { id: "Feed", hidden: false },
+    ],
+    vod_updates: { "jyzy:101": { hasNew: true, delta: 1 } },
+    music_favs: [{ id: "186016", name: "晴天", artist: "周杰伦", source: "netease", group: "8090" }],
+    music_fav_groups: ["8090", "车载"],
+    music_hist: [{ id: "186016", name: "晴天", artist: "周杰伦", source: "netease" }],
+    music_queue: [{ id: "186016", name: "晴天", artist: "周杰伦", source: "netease" }],
+    nh_shist_vod: ["庆余年"],
+    nh_shist_music: ["周杰伦"],
+    live_favs: ["https://live.invalid/cctv1.m3u8"],
+    live_recent: ["https://live.invalid/cctv1.m3u8"],
+    progress: { "jyzy:101": { idx: 0, time: 120, at: 1700000100, src: "app" } },
+    skip_cfg: { "jyzy:101": { intro: 90, outro: 120, enabled: true } },
+    m_lrc_offsets: { "gd:netease:186016": 0.5 },
+    m_lrc_custom: {},
+    m_br: "999",
+    vod_rate: "1.5",
+    m_mode: "random",
+    m_rec_group: "8090",
+    vod_auto_stall: true,
+    nh_vod_concurrency: 12,
+    nh_vod_timeout: 3500,
+    nh_douban_collapsed: true,
+    nh_movie_genre: 17,
+  });
+
+  const payload = ctx.buildBackupPayloadObj();
+  // 模拟混入旧版空项、缺省字段与数字分组的备份数据
+  payload.data.like.unshift(null);
+  payload.data.music_favs.unshift(null);
+  payload.data.music_fav_groups = [8090, null, "车载"];
+  payload.data.vod_library.push({ doubanId: 1292052, name: "肖申克的救赎", status: "want" });
+  payload.data.skip_cfg = [];
+
+  const dest = fixture();
+  dest.ctx.modal = async () => true;
+  assert.equal(await dest.ctx.confirmRestore(payload), true);
+  assert.equal(dest.read("vod_home_layout")[0].id, "Likes");
+  assert.equal(dest.read("vod_home_layout")[2].hidden, true);
+  assert.equal(dest.read("vod_library").length, 3);
+  assert.deepEqual(dest.read("music_fav_groups"), ["8090", "车载"]);
+  assert.equal(dest.read("music_favs").length, 1);
+  assert.equal(dest.read("history").length, 1);
+
+  // 同时兼容旧版 V2 /api/user/sync 嵌套 { sync: { data: ... } } 结构
+  const v2Dest = fixture();
+  v2Dest.ctx.modal = async () => true;
+  assert.equal(await v2Dest.ctx.confirmRestore({ sync: { data: { music_favs: [{ id: "1", name: "稻香" }] } } }), true);
+  assert.equal(v2Dest.read("music_favs").length, 1);
+});

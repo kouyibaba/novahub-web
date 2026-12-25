@@ -1,7 +1,7 @@
-/* NovaHub · 星隅 v3.2.4 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
+/* NovaHub · 星隅 v3.2.5 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
 "use strict";
 
-const WEB_VERSION = "v3.2.4";
+const WEB_VERSION = "v3.2.5";
 
 /* ============ 1. 本地存储与 WebDAV 变动自动备份防抖 ============ */
 const K = {
@@ -53,10 +53,8 @@ const SYNC_KEYS = [
   "vod_auto_stall",
   "nh_vod_concurrency",
   "nh_vod_timeout",
-  "nh_allow_adult",
   "nh_douban_collapsed",
   "nh_movie_genre",
-  "nh_search_view",
   "m_lrc_offsets",
   "m_lrc_custom",
 ];
@@ -7426,7 +7424,13 @@ function triggerLocalBackupImport(inputEl = null) {
     try {
       const raw = await f.text();
       const parsed = NovaImporter.parseLooseJson(raw);
-      if (!parsed) throw new SyntaxError("Invalid JSON");
+      if (!isNovaBackupPayload(parsed)) {
+        if (parsed || raw.trim()) {
+          await handleUniversalSourceImport(raw, `文件「${f.name}」`);
+          return;
+        }
+        throw new SyntaxError("Invalid JSON");
+      }
       if (!(await confirmRestore(parsed))) return;
       toast("本地备份资料已全部恢复！", 2600);
       if (currentRoute && routes[currentRoute] && currentRoute !== "webdav") {
@@ -7526,31 +7530,82 @@ function renderWebdav(_fromBack = false) {
 const BACKUP_PROFILE_KEYS = [
   "like", "history", "vod_library", "progress", "music_favs", "music_fav",
   "music_fav_groups", "music_hist", "music_queue", "skip_cfg", "m_lrc_offsets",
-  "m_lrc_custom", "live_favs", "live_recent",
+  "m_lrc_custom", "live_favs", "live_recent", "vod_home_layout", "vod_updates",
 ];
+function unwrapBackupObject(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  if (obj.data && typeof obj.data === "object" && !Array.isArray(obj.data)) return obj.data;
+  if (obj.sync?.data && typeof obj.sync.data === "object" && !Array.isArray(obj.sync.data)) return obj.sync.data;
+  return obj;
+}
 function isNovaBackupPayload(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
-  if (obj.data && typeof obj.data === "object" && !Array.isArray(obj.data)) {
-    return [K.SOURCE, ...SYNC_KEYS, "music_fav"].some((k) => obj.data[k] != null);
+  if ((obj.data && typeof obj.data === "object" && !Array.isArray(obj.data))
+      || (obj.sync?.data && typeof obj.sync.data === "object" && !Array.isArray(obj.sync.data))) {
+    const inner = unwrapBackupObject(obj);
+    return !!(inner && [K.SOURCE, ...SYNC_KEYS, "music_fav"].some((k) => inner[k] != null));
   }
   return BACKUP_PROFILE_KEYS.some((k) => obj[k] != null);
 }
 
 function backupData(obj) {
-  const d = obj?.data ?? obj;
-  if (!d || typeof d !== "object" || Array.isArray(d) || ![K.SOURCE, ...SYNC_KEYS, "music_fav"].some(k => d[k] != null))
+  const raw = unwrapBackupObject(obj);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || ![K.SOURCE, ...SYNC_KEYS, "music_fav"].some(k => raw[k] != null))
     throw new Error("请选择 NovaHub 备份文件");
+  const d = { ...raw };
   for (const k of ["like","history","vod_library","music_favs","music_fav","music_hist","music_queue","channels","source","nh_music_sources_v3"]) {
-    if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => !x || typeof x !== "object" || Array.isArray(x))))
-      throw new Error("备份列表格式不正确");
+    if (d[k] == null) continue;
+    if (!Array.isArray(d[k])) throw new Error(`备份列表格式不正确 (${k})`);
+    const nonNull = d[k].filter(x => x != null);
+    if (nonNull.some(x => typeof x !== "object" || Array.isArray(x))) throw new Error(`备份列表格式不正确 (${k})`);
+    d[k] = nonNull;
   }
-  if (d.vod_library?.some(x => !x.srcId || !x.id || !x.name || !Array.isArray(x.lists) || !Array.isArray(x.days) ||
-      x.lists.some(l => typeof l !== "string") || x.days.some(n => !Number.isInteger(n) || n<0 || n>6) ||
-      !["","watching","want","watched"].includes(x.status))) throw new Error("影视库数据格式不正确");
-  for (const k of ["music_fav_groups","nh_shist_vod","nh_shist_music","live_favs","live_recent","vod_home_layout"])
-    if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => typeof x !== "string"))) throw new Error("备份分组格式不正确");
-  for (const k of ["progress","history_deleted","skip_cfg","m_lrc_offsets","m_lrc_custom","vod_updates"])
-    if (d[k] != null && (typeof d[k] !== "object" || Array.isArray(d[k]))) throw new Error("备份进度格式不正确");
+  if (d.vod_library) {
+    d.vod_library = d.vod_library.map((x) => {
+      if (x.days != null && (!Array.isArray(x.days) || x.days.some(n => !Number.isInteger(Number(n)) || Number(n) < 0 || Number(n) > 6)))
+        throw new Error("影视库数据格式不正确");
+      if (x.status != null && !["", "watching", "want", "watched"].includes(String(x.status)))
+        throw new Error("影视库数据格式不正确");
+      if (x.lists != null && !Array.isArray(x.lists))
+        throw new Error("影视库数据格式不正确");
+      const id = String(x.id ?? x.doubanId ?? "").trim();
+      const srcId = String(x.srcId || (x.doubanId ? "douban" : "")).trim();
+      const name = String(x.name || x.vod_name || "").trim();
+      if (!id || !srcId || !name) return null;
+      return {
+        ...x,
+        srcId,
+        id,
+        name,
+        status: String(x.status || ""),
+        lists: Array.isArray(x.lists)
+          ? x.lists.filter(l => typeof l === "string" || typeof l === "number").map(l => String(l).trim()).filter(Boolean)
+          : [],
+        days: Array.isArray(x.days) ? x.days.map(Number) : [],
+      };
+    }).filter(Boolean);
+  }
+  for (const k of ["music_fav_groups","nh_shist_vod","nh_shist_music","live_favs","live_recent"]) {
+    if (d[k] == null) continue;
+    if (!Array.isArray(d[k])) throw new Error(`备份分组格式不正确 (${k})`);
+    d[k] = d[k]
+      .filter(x => typeof x === "string" || typeof x === "number")
+      .map(x => String(x).trim())
+      .filter(Boolean);
+  }
+  if (d.vod_home_layout != null) {
+    d.vod_home_layout = Array.isArray(d.vod_home_layout)
+      ? d.vod_home_layout.filter(x => x && typeof x === "object" && !Array.isArray(x) && typeof x.id === "string")
+      : null;
+  }
+  for (const k of ["progress","history_deleted","skip_cfg","m_lrc_offsets","m_lrc_custom","vod_updates"]) {
+    if (d[k] == null || d[k] === "") { delete d[k]; continue; }
+    if (Array.isArray(d[k])) {
+      if (d[k].length === 0) { d[k] = {}; continue; }
+      throw new Error(`备份进度格式不正确 (${k})`);
+    }
+    if (typeof d[k] !== "object") throw new Error(`备份进度格式不正确 (${k})`);
+  }
   return d;
 }
 async function confirmRestore(obj) {
@@ -7611,7 +7666,7 @@ function restore(obj, opts = null) {
       }
     }
     const seenSongs = new Set();
-    next.music_favs = [...get("music_favs", []), ...incomingFavList].reduce((acc, item) => {
+    next.music_favs = [...get("music_favs", []).filter(Boolean), ...incomingFavList].reduce((acc, item) => {
       const id = songKey(item);
       if (!id || seenSongs.has(id)) return acc;
       seenSongs.add(id);
@@ -7643,7 +7698,7 @@ function restore(obj, opts = null) {
     const incoming = d[k];
     if (!incoming) continue;
     const seen = new Set();
-    next[k] = [...get(k, []), ...incoming].filter(x => {
+    next[k] = [...get(k, []).filter((x) => x != null), ...incoming].filter(x => {
       const id = key(x);
       if (!id || seen.has(id)) return false;
       seen.add(id);
@@ -7678,14 +7733,16 @@ function restore(obj, opts = null) {
   }
   if (next.channels) next.channels = mergeLiveChannels(next.channels);
   for (const k of ["skip_cfg","m_lrc_offsets","m_lrc_custom","vod_updates"]) if (d[k]) next[k] = { ...d[k], ...get(k,{}) };
-  if (Array.isArray(d.vod_home_layout) && !get("vod_home_layout", []).length) next.vod_home_layout = d.vod_home_layout;
-  for (const k of ["m_br","vod_rate","m_mode","m_rec_group","nh_search_view"]) {
-    if (d[k] != null && typeof d[k] === "string" && get(k,null) == null) next[k] = String(d[k]);
+  if (Array.isArray(d.vod_home_layout) && d.vod_home_layout.length && !get("vod_home_layout", []).length) {
+    next.vod_home_layout = homeLayout(d.vod_home_layout);
+  }
+  for (const k of ["m_br","vod_rate","m_mode","m_rec_group"]) {
+    if (d[k] != null && (typeof d[k] === "string" || typeof d[k] === "number") && get(k,null) == null) next[k] = String(d[k]);
   }
   for (const k of ["nh_vod_concurrency","nh_vod_timeout","nh_movie_genre"]) {
     if (typeof d[k] === "number" && Number.isFinite(d[k]) && get(k,null) == null) next[k] = d[k];
   }
-  for (const k of ["vod_auto_stall","nh_allow_adult","nh_douban_collapsed"]) {
+  for (const k of ["vod_auto_stall","nh_douban_collapsed"]) {
     if (typeof d[k] === "boolean" && get(k,null) == null) next[k] = d[k];
   }
   if (d.source?.length) next.source = NovaImporter.dedupeVodSources(getVodSources(),d.source).list;

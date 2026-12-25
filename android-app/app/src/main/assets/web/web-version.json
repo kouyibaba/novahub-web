@@ -1,7 +1,7 @@
 {
-  "version": "v3.2.4",
-  "build": 2026122501,
-  "notes": "修复手机 DLNA 投屏 HTTP 500 / 设备拒绝连接问题（新增局域网流代理与协议兼容降级），修复一键导入导出全部资料（含歌单分组、观看记录、续播进度与设置）。",
+  "version": "v3.2.5",
+  "build": 2026122502,
+  "notes": "修复包含自定义首页布局、历史影视库记录或数字歌单分组的备份文件导入时报「格式不正确」的问题，完善全量资料容错恢复。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "dd5382aec89b02895c76ef520c6f98c7565543902a79b83fa72be4c01d9c8a53",
+    "index.html": "4ed0c42ee335e61f7d51c165f897d404d08715730c0e9b1c6ecc824d0c1359c6",
     "style.css": "1bf5111d5e54d8555e85ceba732a221bac65337a63090c01062d749936ac99ff",
-    "app.js": "edd46c2fd4ae25c95431339a0defaa37a5c7bcccea6cb950e82fdc4ff62d9dee",
+    "app.js": "dfff0e188426297896c8feaab63a16f7c700fe6e6002763d48030f5f390c3cb2",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",
