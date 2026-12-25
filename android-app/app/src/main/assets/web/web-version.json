@@ -1,7 +1,7 @@
 {
-  "version": "v3.2.5",
-  "build": 2026122502,
-  "notes": "修复包含自定义首页布局、历史影视库记录或数字歌单分组的备份文件导入时报「格式不正确」的问题，完善全量资料容错恢复。",
+  "version": "v3.2.6",
+  "build": 2026122601,
+  "notes": "新增车载歌词模式（支持「曜石鎏金 / 座舱 HUD / 封面流体」三套放大律动风格一键切换、屏幕常亮与盲操切歌），支持底部歌曲播放器 Dock 左右跟手滑动切换上下首。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "4ed0c42ee335e61f7d51c165f897d404d08715730c0e9b1c6ecc824d0c1359c6",
-    "style.css": "1bf5111d5e54d8555e85ceba732a221bac65337a63090c01062d749936ac99ff",
-    "app.js": "dfff0e188426297896c8feaab63a16f7c700fe6e6002763d48030f5f390c3cb2",
+    "index.html": "332fbf5574033ec39d054fb9d0b34c1819934707a0f851f4c3be2c692ad77d7d",
+    "style.css": "b2cb54231b58eb00f54d4c45ad62ee4e997b645031b2d45ac38bcf44b385bee1",
+    "app.js": "aaf39d6c5879fcf4b216577ade2a5e4ba78e3eee635c64a1d6d1ff6c3b7b9588",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",

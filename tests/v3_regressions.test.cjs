@@ -2230,3 +2230,111 @@ test("包含自定义首页布局对象数组、缺省字段影视库、数字�
   assert.equal(await v2Dest.ctx.confirmRestore({ sync: { data: { music_favs: [{ id: "1", name: "稻香" }] } } }), true);
   assert.equal(v2Dest.read("music_favs").length, 1);
 });
+
+test("车载歌词模式支持三风格（鎏金 / HUD / 流体）循环切换与持久化、返回键优先退出、舞台左右滑切歌", async () => {
+  const { ctx, run, read, element, emit } = fixture({ mode: "music" });
+  const queue = [
+    { id: "1", name: "晴天", artist: "周杰伦", source: "netease" },
+    { id: "2", name: "江南", artist: "林俊杰", source: "netease" },
+    { id: "3", name: "七里香", artist: "周杰伦", source: "netease" },
+  ];
+  let switchedCalls = [];
+  ctx.playSongFromList = async (list, idx, openView) => {
+    switchedCalls.push([idx, openView]);
+    run(`curSongIdx = ${idx}; curSong = musicQueue[${idx}];`);
+    ctx.syncCarLyricSong();
+  };
+  run(`
+    musicQueue = ${JSON.stringify(queue)};
+    curSongIdx = 1;
+    curSong = musicQueue[1];
+    curLyrics = [{ t: 0, text: "风到这里就是粘" }, { t: 4, text: "雨到了这里缠成线" }];
+    activeLrcIdx = 1;
+  `);
+
+  const layer = element("#carLyricLayer");
+  let layerAttr = "amber";
+  layer.setAttribute = (k, v) => { if (k === "data-car-theme") layerAttr = v; };
+  let layerHidden = true;
+  layer.classList.add = (c) => { if (c === "hidden") layerHidden = true; };
+  layer.classList.remove = (c) => { if (c === "hidden") layerHidden = false; };
+  layer.classList.contains = (c) => (c === "hidden" ? layerHidden : false);
+
+  assert.equal(ctx.openCarLyricMode(), true);
+  assert.equal(run("carLyricActive"), true);
+  assert.equal(layerHidden, false);
+  assert.equal(element("#carSongTitle").textContent, "江南");
+  assert.match(element("#carLrcBox").innerHTML, /雨到了这里缠成线/);
+
+  // 切换三套车载风格：amber -> hud -> fluid -> amber，且自动写入 m_car_theme
+  assert.equal(ctx.cycleCarLyricTheme(), "hud");
+  assert.equal(layerAttr, "hud");
+  assert.equal(read("m_car_theme"), "hud");
+  assert.equal(ctx.cycleCarLyricTheme(), "fluid");
+  assert.equal(layerAttr, "fluid");
+  assert.equal(ctx.cycleCarLyricTheme(), "amber");
+  assert.equal(layerAttr, "amber");
+
+  // 车载舞台左滑切下一首 (idx=2)，右滑切上一首 (idx=1)
+  await emit("#carLrcStage", "touchstart", { touches: [{ clientX: 240, clientY: 300 }] });
+  await emit("#carLrcStage", "touchend", { changedTouches: [{ clientX: 120, clientY: 305 }] });
+  assert.equal(switchedCalls.at(-1)[0], 2);
+  assert.equal(element("#carSongTitle").textContent, "七里香");
+
+  await emit("#carLrcStage", "touchstart", { touches: [{ clientX: 100, clientY: 300 }] });
+  await emit("#carLrcStage", "touchend", { changedTouches: [{ clientX: 220, clientY: 304 }] });
+  assert.equal(switchedCalls.at(-1)[0], 1);
+
+  // Android / 系统返回键优先退出车载歌词层（确保 #modal 为隐藏状态），不跳走当前路由
+  element("#modal").classList.contains = (c) => c === "hidden";
+  assert.equal(ctx.requestAppBack(), true);
+  assert.equal(run("carLyricActive"), false);
+  assert.equal(layerHidden, true);
+});
+
+test("底部悬浮播放器 Dock (#miniBar) 左滑切下一首、右滑切上一首，短滑自动回弹不误触", async () => {
+  const { ctx, run, element, emit, timers } = fixture({ mode: "music" });
+  const queue = [
+    { id: "1", name: "晴天", artist: "周杰伦", source: "netease" },
+    { id: "2", name: "江南", artist: "林俊杰", source: "netease" },
+    { id: "3", name: "夜曲", artist: "周杰伦", source: "netease" },
+  ];
+  const played = [];
+  ctx.playSongFromList = async (list, idx, openView) => {
+    played.push([idx, openView]);
+    run(`curSongIdx = ${idx}; curSong = musicQueue[${idx}];`);
+  };
+  run(`
+    appMode = "music";
+    currentRoute = "m_discover";
+    musicQueue = ${JSON.stringify(queue)};
+    curSongIdx = 1;
+    curSong = musicQueue[1];
+  `);
+  ctx.updateMiniBar();
+  const bar = element("#miniBar");
+  assert.match(bar.innerHTML, /上一首 · 晴天/);
+  assert.match(bar.innerHTML, /夜曲 · 下一首/);
+
+  // 1. 短距离滑动 (< 52px) 不触发切歌
+  await emit("#miniBar", "touchstart", { touches: [{ clientX: 180, clientY: 600 }], target: bar });
+  await emit("#miniBar", "touchmove", { touches: [{ clientX: 150, clientY: 601 }], cancelable: true, preventDefault: noop });
+  await emit("#miniBar", "touchend", {});
+  assert.equal(played.length, 0);
+
+  // 2. 左滑超过阈值 (-76px) 触发下一首 (idx = 2)
+  await emit("#miniBar", "touchstart", { touches: [{ clientX: 220, clientY: 600 }], target: bar });
+  await emit("#miniBar", "touchmove", { touches: [{ clientX: 140, clientY: 602 }], cancelable: true, preventDefault: noop });
+  await emit("#miniBar", "touchend", {});
+  for (const [, t] of [...timers]) { if (t.ms === 155) t.fn(); }
+  assert.deepEqual(played[0], [2, false]);
+
+  // 3. 右滑超过阈值 (+82px) 触发上一首 (从 2 回到 1)
+  run("_miniSwipeAnimating = false;");
+  timers.clear();
+  await emit("#miniBar", "touchstart", { touches: [{ clientX: 100, clientY: 600 }], target: bar });
+  await emit("#miniBar", "touchmove", { touches: [{ clientX: 185, clientY: 603 }], cancelable: true, preventDefault: noop });
+  await emit("#miniBar", "touchend", {});
+  for (const [, t] of [...timers]) { if (t.ms === 155) t.fn(); }
+  assert.deepEqual(played.at(-1), [1, false]);
+});

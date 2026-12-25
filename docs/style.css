@@ -665,16 +665,36 @@ input[type="range"]:active::-webkit-slider-thumb {
 }
 .m-ctrl .m-play-btn:active { background: var(--accent-hover); color: var(--accent-ink); }
 
-/* 悬浮毛玻璃 Mini 播放条 */
+/* 悬浮毛玻璃 Mini 播放条（支持左右阻尼滑动切歌） */
 .mini-bar {
   position: fixed; left: 12px; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 25;
-  background: rgba(22, 25, 32, 0.88);
+  background: rgba(13, 15, 20, 0.92);
   backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--line-strong); border-radius: 14px; padding: 7px 11px;
-  display: flex; align-items: center; gap: 10px;
+  border: 1px solid var(--line-strong); border-radius: 14px; padding: 0;
+  overflow: hidden;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); cursor: pointer;
+  touch-action: pan-y; user-select: none; -webkit-user-select: none;
 }
 .mini-bar.hidden { display: none; }
+.mini-card {
+  position: relative; z-index: 2;
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 11px; border-radius: 13px;
+  background: rgba(22, 25, 32, 0.94);
+  will-change: transform, opacity;
+}
+.mini-peek {
+  position: absolute; top: 0; bottom: 0; z-index: 1;
+  display: flex; align-items: center; gap: 5px;
+  padding: 0 13px; font-size: 12px; font-weight: 600;
+  color: var(--accent); opacity: 0; pointer-events: none;
+  max-width: 68%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: color 0.15s;
+}
+.mini-peek-prev { left: 0; }
+.mini-peek-next { right: 0; justify-content: flex-end; }
+.mini-peek.ready { color: var(--emerald); }
+.mini-peek span { overflow: hidden; text-overflow: ellipsis; }
 .mini-cov {
   width: 38px; height: 38px; border-radius: 50%; object-fit: cover;
   background: var(--surface-2); color: var(--accent); flex-shrink: 0;
@@ -3703,4 +3723,265 @@ body.chart-picking { overflow:hidden; }
   #playerLayer:not(.is-fs) .player-box { max-height:33vh; max-height:33dvh; }
   #playerLayer:not(.is-fs) .player-ctrl { grid-template-rows:36px 48px 44px; }
   #playerLayer:not(.is-fs) #btnPlay { width:44px; height:44px; }
+}
+
+/* ============ v3.2.6 车载全屏放大律动歌词模式（曜石鎏金 / 座舱 HUD / 流体频谱三主题切换） ============ */
+.car-lyric-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  background: #0C0D10;
+  color: #ECEEF2;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+}
+.car-lyric-layer.hidden {
+  display: none !important;
+}
+.car-lyric-layer[data-car-theme="hud"] {
+  background: #040507;
+}
+.car-lyric-layer[data-car-theme="fluid"] {
+  background: #090B11;
+}
+.car-bg-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+.car-lrc-head {
+  position: relative;
+  z-index: 4;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(14px + env(safe-area-inset-top)) 18px 10px;
+}
+.car-song-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.car-beat-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  align-self: center;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+  transition: background 0.25s, box-shadow 0.25s;
+}
+.car-lyric-layer[data-car-theme="hud"] .car-beat-dot {
+  background: #5EEAD4;
+  box-shadow: 0 0 12px #5EEAD4;
+}
+.car-song-title {
+  font-size: clamp(17px, 4.2vw, 22px);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #F6F7FA;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.car-song-artist {
+  font-size: clamp(13px, 3.2vw, 15px);
+  color: rgba(236, 238, 242, 0.48);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+.car-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.car-mini-wave {
+  opacity: 0.92;
+}
+.car-lyric-layer[data-car-theme="hud"] .car-mini-wave {
+  display: none;
+}
+.car-pill-btn {
+  min-height: 36px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(236, 238, 242, 0.85);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  transition: transform 0.14s ease-out, background 0.2s, border-color 0.2s, color 0.2s;
+}
+.car-pill-btn:active {
+  transform: scale(0.95);
+}
+.car-pill-btn:focus-visible {
+  outline: 2px solid #ECEEF2;
+  outline-offset: 2px;
+}
+.car-pill-btn.accent {
+  color: #E5B869;
+  background: rgba(229, 184, 105, 0.15);
+  border-color: rgba(229, 184, 105, 0.36);
+}
+.car-lyric-layer[data-car-theme="hud"] .car-pill-btn.accent {
+  color: #5EEAD4;
+  background: rgba(94, 234, 212, 0.13);
+  border-color: rgba(94, 234, 212, 0.34);
+}
+.car-lyric-layer[data-car-theme="fluid"] .car-pill-btn.accent {
+  color: #F8FAFC;
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.car-lrc-stage {
+  position: relative;
+  z-index: 3;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.car-hud-meter {
+  display: none;
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 108px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  display: none;
+  flex-direction: column;
+  justify-content: flex-end;
+  z-index: 4;
+}
+.car-lyric-layer[data-car-theme="hud"] .car-hud-meter {
+  display: flex;
+}
+.car-hud-meter i {
+  display: block;
+  width: 100%;
+  height: 45%;
+  border-radius: 999px;
+  background: #5EEAD4;
+  box-shadow: 0 0 14px #5EEAD4;
+  will-change: height;
+}
+.car-lrc-box {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  padding: 38vh 24px;
+  text-align: center;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+.car-lrc-box::-webkit-scrollbar {
+  display: none;
+}
+.car-lyric-layer[data-car-theme="hud"] .car-lrc-box {
+  text-align: left;
+  padding-left: 36px;
+  padding-right: 22px;
+}
+.car-lrc-line {
+  padding: 12px 6px;
+  font-size: clamp(17.5px, 4.4vw, 22px);
+  line-height: 1.48;
+  font-weight: 500;
+  color: rgba(236, 238, 242, 0.28);
+  cursor: pointer;
+  transform-origin: center center;
+  transition: color 0.28s ease, opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  overflow-wrap: break-word;
+}
+.car-lyric-layer[data-car-theme="hud"] .car-lrc-line {
+  transform-origin: left center;
+}
+.car-lrc-line.near {
+  color: rgba(236, 238, 242, 0.46);
+}
+.car-lrc-line.active {
+  margin: 14px 0;
+  font-size: clamp(25px, 6.6vw, 35px);
+  line-height: 1.32;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #FFF7E8;
+  text-shadow: 0 3px 28px rgba(229, 184, 105, 0.5);
+  will-change: transform;
+}
+.car-lyric-layer[data-car-theme="fluid"] .car-lrc-line.active {
+  color: #FFFFFF;
+  text-shadow: 0 4px 30px var(--car-fluid-glow, rgba(139, 158, 255, 0.58));
+}
+.car-lyric-layer[data-car-theme="hud"] .car-lrc-line.active {
+  text-shadow: none;
+  color: #F8FAFC;
+}
+.car-lyric-layer[data-car-theme="hud"] .car-lrc-line.active > .car-kara-span {
+  background-image: linear-gradient(
+    90deg,
+    #5EEAD4 0%,
+    #F8FAFC var(--car-kara-pct, 100%),
+    rgba(248, 250, 252, 0.28) calc(var(--car-kara-pct, 100%) + 8%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.car-gesture-toast {
+  position: absolute;
+  left: 50%;
+  bottom: calc(28px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #F8FAFC;
+  background: rgba(15, 18, 25, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+@media (orientation: landscape) {
+  .car-lrc-box {
+    padding: 32vh 40px;
+  }
+  .car-lyric-layer[data-car-theme="hud"] .car-lrc-box {
+    padding-left: 52px;
+    padding-right: 40px;
+  }
+  .car-lrc-line.active {
+    font-size: clamp(26px, 4.6vw, 38px);
+  }
 }

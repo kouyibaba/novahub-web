@@ -25,7 +25,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=2026122502">
+<link rel="stylesheet" href="style.css?v=2026122601">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -91,6 +91,28 @@
 
 <!-- 悬浮 Mini 音乐播放条 -->
 <div id="miniBar" class="mini-bar hidden"></div>
+
+<!-- 车载全屏放大律动歌词层（支持曜石鎏金 / 座舱 HUD / 流体频谱三主题切换） -->
+<div id="carLyricLayer" class="car-lyric-layer hidden" data-car-theme="amber" role="dialog" aria-label="车载歌词模式">
+  <canvas id="carBgCanvas" class="car-bg-canvas" aria-hidden="true"></canvas>
+  <header class="car-lrc-head">
+    <div class="car-song-meta">
+      <span id="carBeatDot" class="car-beat-dot" aria-hidden="true"></span>
+      <span id="carSongTitle" class="car-song-title"></span>
+      <span id="carSongArtist" class="car-song-artist"></span>
+    </div>
+    <div class="car-head-actions">
+      <canvas id="carMiniWave" class="car-mini-wave" width="60" height="20" aria-hidden="true"></canvas>
+      <button id="carThemeBtn" class="car-pill-btn accent" type="button" aria-label="切换车载歌词风格">鎏金</button>
+      <button id="carExitBtn" class="car-pill-btn" type="button" aria-label="退出车载模式">退出车载</button>
+    </div>
+  </header>
+  <div id="carLrcStage" class="car-lrc-stage">
+    <div id="carHudMeter" class="car-hud-meter" aria-hidden="true"><i id="carHudMeterBar"></i></div>
+    <div id="carLrcBox" class="car-lrc-box"></div>
+    <div id="carGestureToast" class="car-gesture-toast hidden" aria-live="polite"></div>
+  </div>
+</div>
 
 <!-- 全局双模块悬浮切换器（兼容横屏与备用切换） -->
 <div id="modeFab" class="mode-fab">
@@ -195,10 +217,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=2026122502"></script>
-<script src="seed_data.js?v=2026122502"></script>
-<script src="source_importer.js?v=2026122502"></script>
-<script src="local_engine.js?v=2026122502"></script>
-<script src="app.js?v=2026122502"></script>
+<script src="history_state.js?v=2026122601"></script>
+<script src="seed_data.js?v=2026122601"></script>
+<script src="source_importer.js?v=2026122601"></script>
+<script src="local_engine.js?v=2026122601"></script>
+<script src="app.js?v=2026122601"></script>
 </body>
 </html>
