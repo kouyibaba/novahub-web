@@ -3,8 +3,8 @@
   "versionName": "3.2.5",
   "force": false,
   "notes": "星隅 3.2.5\n- 修复备份导入时报「格式不正确」的问题：兼容自定义首页布局对象数组（vod_home_layout）、历史缺省字段影视库记录、数字歌单分组名与旧版嵌套快照。\n- 修复手机 DLNA 投屏报 HTTP 500 / 设备拒绝连接问题：内置局域网纯 HTTP 流媒体代理与三级 DIDL 元数据降级。\n- 支持系统原生文件保存器一键导出完整 JSON 备份并无损恢复歌单、观看记录与续播进度。",
-  "sha256": "78b83b2cb0743bab1fea188a4ad299025a18b2bdc523a701de62eb499d01f22e",
-  "size": 282877,
+  "sha256": "249cd1ae35435a526387767d987c4be7e503ff377fd081d576cec089b927543e",
+  "size": 292733,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
   "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.5/NovaHub-v3.2.5.apk"
 }
