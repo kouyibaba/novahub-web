@@ -32,7 +32,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -46,6 +48,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final String ENTRY_URL = "https://kouyibaba.github.io/novahub-web/";
     private static final int REQ_PICK_FILE = 202;
+    private static final int REQ_SAVE_TEXT_FILE = 203;
     private static WeakReference<MainActivity> activeRef;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -54,6 +57,7 @@ public class MainActivity extends Activity {
     private FrameLayout fullscreenContainer;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private ValueCallback<Uri[]> fileChooserCallback;
+    private volatile String pendingExportContent;
     private boolean jsFullscreen = false;
     private long lastBackTime = 0;
     private boolean backNavigationPending;
@@ -283,6 +287,33 @@ public class MainActivity extends Activity {
             }
             fileChooserCallback.onReceiveValue(results);
             fileChooserCallback = null;
+        } else if (requestCode == REQ_SAVE_TEXT_FILE) {
+            final String content = pendingExportContent;
+            pendingExportContent = null;
+            if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null || content == null) {
+                notifyBackupSaved(false, true, "");
+                return;
+            }
+            final Uri targetUri = data.getData();
+            new Thread(() -> {
+                try {
+                    OutputStream os = null;
+                    try {
+                        os = getContentResolver().openOutputStream(targetUri, "wt");
+                    } catch (Throwable ignored) {
+                        os = getContentResolver().openOutputStream(targetUri);
+                    }
+                    if (os == null) throw new IllegalStateException("无法写入目标文件");
+                    try (OutputStream out = os) {
+                        out.write(content.getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    }
+                    notifyBackupSaved(true, false, "备份文件已保存至手机");
+                } catch (Throwable e) {
+                    Log.w("NovaBackup", "Save backup file failed", e);
+                    notifyBackupSaved(false, false, "保存失败：" + (e.getMessage() != null ? e.getMessage() : "写入异常"));
+                }
+            }, "NovaBackup-save").start();
         }
     }
 
@@ -599,7 +630,39 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void castDlna(final String udn, final String url, final String title) {
             if (!trustedMainPage || dlnaCastManager == null) return;
-            dlnaCastManager.castUrl(udn, url, title, (ok, msg) -> notifyDlnaResult("cast", ok, msg));
+            dlnaCastManager.castUrl(udn, url, title, 0, (ok, msg) -> notifyDlnaResult("cast", ok, msg));
+        }
+
+        @JavascriptInterface
+        public void castDlnaAt(final String udn, final String url, final String title, final int startSec) {
+            if (!trustedMainPage || dlnaCastManager == null) return;
+            dlnaCastManager.castUrl(udn, url, title, Math.max(0, startSec), (ok, msg) -> notifyDlnaResult("cast", ok, msg));
+        }
+
+        @JavascriptInterface
+        public boolean saveTextFile(final String filename, final String content, final String mimeType) {
+            if (!trustedMainPage || content == null) return false;
+            String safeName = (filename == null ? "novahub-v3-backup.json" : filename)
+                    .replaceAll("[\\\\/:*?\"<>|\\r\\n]+", "_").trim();
+            if (safeName.isEmpty()) safeName = "novahub-v3-backup.json";
+            final String finalName = safeName;
+            final String finalMime = (mimeType == null || mimeType.trim().isEmpty())
+                    ? "application/json" : mimeType.trim();
+            pendingExportContent = content;
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType(finalMime);
+                    intent.putExtra(Intent.EXTRA_TITLE, finalName);
+                    startActivityForResult(intent, REQ_SAVE_TEXT_FILE);
+                } catch (Throwable e) {
+                    pendingExportContent = null;
+                    Log.w("NovaBackup", "ACTION_CREATE_DOCUMENT unavailable", e);
+                    notifyBackupSaved(false, false, "无法打开系统文件保存器");
+                }
+            });
+            return true;
         }
 
         @JavascriptInterface
@@ -655,6 +718,21 @@ public class MainActivity extends Activity {
         mainHandler.post(() -> {
             if (!isFinishing() && isTrustedMainWebView()) {
                 webView.evaluateJavascript("window.__nhDlnaResult && window.__nhDlnaResult(" + json + ")", null);
+            }
+        });
+    }
+
+    private void notifyBackupSaved(final boolean ok, final boolean cancelled, final String message) {
+        JSONObject res = new JSONObject();
+        try {
+            res.put("ok", ok);
+            res.put("cancelled", cancelled);
+            res.put("message", message != null ? message : "");
+        } catch (Throwable ignored) {}
+        final String json = res.toString();
+        mainHandler.post(() -> {
+            if (!isFinishing() && isTrustedMainWebView()) {
+                webView.evaluateJavascript("window.__nhBackupSaved && window.__nhBackupSaved(" + json + ")", null);
             }
         });
     }

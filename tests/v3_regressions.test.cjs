@@ -2080,3 +2080,90 @@ test("歌单推荐结合相似单曲与常听歌手，过滤已收藏与伴奏�
   await ctx.loadPlaylistRecommendations({ group: "华语精选", force: true });
   assert.ok(simiCalls > prevSimi);
 });
+
+test("一键导入导出全量资料：原生保存桥、清空历史后完整找回观看记录及进度、歌单分组补齐与导源识别", async () => {
+  const { ctx, run, read, write, element } = fixture({
+    like: [{ srcId: "jyzy", id: "101", name: "庆余年" }],
+    history: [{ srcId: "jyzy", id: "101", name: "庆余年", at: 1700000100 }],
+    progress: { "jyzy:101": { idx: 2, time: 685, epName: "第3集", at: 1700000100, src: "app" } },
+    music_favs: [
+      { id: "186016", name: "晴天", artist: "周杰伦", source: "netease", group: "车载精选" },
+      { id: "25657491", name: "江南", artist: "林俊杰", source: "netease", group: "深夜慢歌" },
+    ],
+    music_fav_groups: ["车载精选"],
+    music_hist: [{ id: "186016", name: "晴天", artist: "周杰伦", source: "netease" }],
+    music_queue: [{ id: "25657491", name: "江南", artist: "林俊杰", source: "netease" }],
+    m_mode: "loop",
+    live_favs: ["https://live.invalid/cctv1.m3u8"],
+  });
+
+  // 1. Android 原生桥一键导出完整 JSON 备份
+  let savedFile = null;
+  ctx.NovaNative = {
+    saveTextFile(filename, content, mimeType) {
+      savedFile = { filename, content, mimeType };
+      return true;
+    },
+  };
+  assert.equal(ctx.exportFullBackupFile(), true);
+  assert.ok(savedFile && savedFile.filename.endsWith(".json"));
+  assert.equal(savedFile.mimeType, "application/json");
+  const exported = JSON.parse(savedFile.content);
+  assert.equal(exported.data.music_favs.length, 2);
+  assert.equal(exported.data.history.length, 1);
+  assert.equal(exported.data.progress["jyzy:101"].time, 685);
+  assert.equal(exported.data.m_mode, "loop");
+  assert.equal(exported.data.music_queue.length, 1);
+
+  // 2. 模拟用户在手机上清空过观看历史、删除过单条记录，再通过一键导入恢复该备份
+  const target = fixture({
+    music_favs: [
+      { id: "186016", name: "晴天", artist: "周杰伦", source: "netease", group: "我喜欢的音乐" },
+    ],
+  });
+  target.run('historyBlocked.add("jyzy:101"); applyHistoryState(NovaHistory.clear(historyState(), 1800000000))');
+  target.run('applyHistoryState(NovaHistory.remove(historyState(), "jyzy:101", 1800000500))');
+  assert.equal(target.read("history").length, 0);
+
+  // 自动点击恢复确认弹窗确定按钮
+  target.ctx.modal = async () => true;
+  const imported = await target.ctx.handleUniversalSourceImport(savedFile.content, "备份文件");
+  assert.equal(imported, true);
+
+  // 验证观看记录与续播进度突破旧清空墓碑 100% 恢复，且后续继续播放可正常写新进度
+  assert.equal(target.read("history").length, 1);
+  assert.equal(target.read("history")[0].name, "庆余年");
+  assert.equal(target.read("progress")["jyzy:101"].time, 685);
+  assert.equal(target.run('historyBlocked.has("jyzy:101")'), false);
+  target.ctx.saveProgress("jyzy:101", 2, 720, true);
+  assert.equal(target.read("progress")["jyzy:101"].time, 720);
+
+  // 验证歌单分组升级保留自定义分组，且自动从曲目中补齐缺失的「深夜慢歌」分组标签
+  const restoredFavs = target.read("music_favs");
+  assert.equal(restoredFavs.length, 2);
+  assert.equal(restoredFavs.find((s) => s.id === "186016").group, "车载精选");
+  assert.deepEqual(target.read("music_fav_groups"), ["车载精选", "深夜慢歌"]);
+  assert.equal(target.run("musicQueue.length"), 1);
+  assert.equal(target.run("mPlayMode"), "loop");
+});
+
+test("DLNA 投屏优先走原生 castDlnaAt 续播桥，避免起播抢发 seek", async () => {
+  const { ctx, run, element } = fixture();
+  const calls = [];
+  ctx.NovaNative = {
+    hasCastBridge: () => true,
+    castDlnaAt: (udn, url, title, sec) => calls.push(["castDlnaAt", udn, url, title, sec]),
+    castDlna: (udn, url, title) => calls.push(["castDlna", udn, url, title]),
+    controlDlna: (act, val) => calls.push(["controlDlna", act, val]),
+  };
+  run('P.title = "庆余年 · 第1集"; P.isLive = false; P.idx = 0; P.eps = [{ name: "第1集", url: "https://cdn.example.com/vod/index.m3u8" }];');
+  Object.assign(element("#video"), { currentTime: 128.7 });
+
+  await ctx.startDlnaCast("uuid:tv-1", "客厅小米电视");
+  assert.deepEqual(calls, [
+    ["castDlnaAt", "uuid:tv-1", "https://cdn.example.com/vod/index.m3u8", "庆余年 · 第1集", 128],
+  ]);
+  assert.equal(run("castState.pendingSeekSec"), 0);
+  ctx.__nhDlnaResult({ ok: true, action: "cast", message: "已推送至 客厅小米电视" });
+  assert.equal(calls.filter((c) => c[0] === "controlDlna").length, 0);
+});

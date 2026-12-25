@@ -1,7 +1,7 @@
-/* NovaHub · 星隅 v3.2.1 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
+/* NovaHub · 星隅 v3.2.4 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
 "use strict";
 
-const WEB_VERSION = "v3.2.1";
+const WEB_VERSION = "v3.2.4";
 
 /* ============ 1. 本地存储与 WebDAV 变动自动备份防抖 ============ */
 const K = {
@@ -36,12 +36,29 @@ const SYNC_KEYS = [
   "music_favs",
   "music_fav_groups",
   "music_hist",
+  "music_queue",
   "m_br",
+  "m_mode",
+  "m_rec_group",
   "progress",
   "skip_cfg",
   "nh_shist_vod",
   "nh_shist_music",
-  "nh_music_sources_v3", "live_favs", "vod_rate", "m_lrc_offsets", "m_lrc_custom",
+  "nh_music_sources_v3",
+  "live_favs",
+  "live_recent",
+  "vod_rate",
+  "vod_home_layout",
+  "vod_updates",
+  "vod_auto_stall",
+  "nh_vod_concurrency",
+  "nh_vod_timeout",
+  "nh_allow_adult",
+  "nh_douban_collapsed",
+  "nh_movie_genre",
+  "nh_search_view",
+  "m_lrc_offsets",
+  "m_lrc_custom",
 ];
 const SYNC_WATCH = new Set([K.SOURCE, ...SYNC_KEYS]);
 let _webdavTimer = null;
@@ -6353,7 +6370,12 @@ async function syncCastEpisode() {
   castState.pendingSeekSec = 0;
   setCastPosition(0);
   renderCastBar();
-  window.NovaNative?.castDlna?.(castState.udn, rawUrl, P.title || "NovaHub 视频");
+  const castTitle = P.title || "NovaHub 视频";
+  if (typeof window.NovaNative?.castDlnaAt === "function") {
+    window.NovaNative.castDlnaAt(castState.udn, rawUrl, castTitle, 0);
+  } else {
+    window.NovaNative?.castDlna?.(castState.udn, rawUrl, castTitle);
+  }
 }
 
 async function stopActiveCast(silent = false) {
@@ -6373,15 +6395,21 @@ async function startDlnaCast(udn, name) {
   const v = $("#video");
   const resumeSec = (!P.isLive && v && isFinite(v.currentTime) && v.currentTime > 3) ? Math.floor(v.currentTime) : 0;
   try { v?.pause(); } catch {}
+  const hasNativeTimedCast = typeof window.NovaNative?.castDlnaAt === "function";
   castState.active = true;
   castState.mode = "dlna";
   castState.udn = udn;
   castState.targetName = name || "DLNA 电视";
   castState.paused = false;
-  castState.pendingSeekSec = resumeSec;
+  castState.pendingSeekSec = hasNativeTimedCast ? 0 : resumeSec;
   setCastPosition(resumeSec);
   renderCastBar();
-  window.NovaNative?.castDlna?.(udn, rawUrl, P.title || "NovaHub 视频");
+  const castTitle = P.title || "NovaHub 视频";
+  if (hasNativeTimedCast) {
+    window.NovaNative.castDlnaAt(udn, rawUrl, castTitle, resumeSec);
+  } else {
+    window.NovaNative?.castDlna?.(udn, rawUrl, castTitle);
+  }
   toast(`正在推送至 ${castState.targetName}…`);
 }
 
@@ -6434,7 +6462,7 @@ window.__nhDlnaResult = (res) => {
       if (castState.active) {
         window.NovaNative?.controlDlna?.("seek", String(target));
       }
-    }, 650);
+    }, 1800);
   }
   if (!res.ok && res.action === "cast") {
     castState.active = false;
@@ -7005,20 +7033,28 @@ async function handleUniversalSourceImport(rawText, sourceLabel = "输入内容"
   }
   toast(`正在智能嗅探${sourceLabel}…`, 4000);
   try {
+    const preParsedJson = (text.startsWith("{") && text.endsWith("}")) ? NovaImporter.parseLooseJson(text) : null;
+    if (isNovaBackupPayload(preParsedJson)) {
+      if (!(await confirmRestore(preParsedJson))) return false;
+      toast("识别为星隅完整备份文件，已成功恢复全部资料！", 2800);
+      if (routes[currentRoute]) routes[currentRoute]();
+      return true;
+    }
+
     const parsed = await NovaImporter.parseAny(text, {
       fetchText: (u, o) => NovaLocal.fetchText(u, o),
       autoFollowRepos: 3,
     });
 
     if (parsed.kind === "empty") {
-      const maybeObj = NovaImporter.parseLooseJson(text);
-      if (maybeObj && (maybeObj.data || maybeObj.music_favs || maybeObj.history)) {
-        restore(maybeObj);
-        toast("识别为星隅完整备份文件，已成功恢复全部收藏与记录！", 2800);
+      const maybeObj = preParsedJson || NovaImporter.parseLooseJson(text);
+      if (isNovaBackupPayload(maybeObj)) {
+        if (!(await confirmRestore(maybeObj))) return false;
+        toast("识别为星隅完整备份文件，已成功恢复全部资料！", 2800);
         if (routes[currentRoute]) routes[currentRoute]();
         return true;
       }
-      toast("未识别到支持的片源、音乐源、直播源或歌单链接", 2600);
+      toast("未识别到支持的备份文件、片源、音乐源、直播源或歌单链接", 2600);
       return false;
     }
 
@@ -7340,12 +7376,69 @@ async function openMusicSourceManagerModal() {
 
 /* ============ 14. WebDAV 原生免跨域自动同步 & 本地备份恢复 ============ */
 function buildBackupPayloadObj() {
+  try { flushPlaybackPosition(); } catch {}
   return {
     version: 3,
-    app: "NovaHub-v3.2.1",
+    app: "NovaHub-" + WEB_VERSION,
     time: Date.now(),
     data: Object.fromEntries([K.SOURCE, ...SYNC_KEYS].map((k) => [k, get(k, null)])),
   };
+}
+
+window.__nhBackupSaved = (res) => {
+  if (!res || res.cancelled) return;
+  toast(res.message || (res.ok ? "备份文件已保存至手机" : "备份文件保存失败"), 2600);
+};
+
+function exportFullBackupFile() {
+  const payload = buildBackupPayloadObj();
+  const json = JSON.stringify(payload, null, 2);
+  const d = payload.data || {};
+  const songCnt = (d.music_favs || []).length;
+  const histCnt = (d.history || []).length;
+  const likeCnt = (d.like || []).length;
+  const fname = "novahub-v3-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+  if (window.NovaNative && typeof window.NovaNative.saveTextFile === "function") {
+    try {
+      if (window.NovaNative.saveTextFile(fname, json, "application/json")) {
+        toast(`请选择保存位置（含歌单 ${songCnt} 首、观看记录 ${histCnt} 条、收藏 ${likeCnt} 部）`, 2800);
+        return true;
+      }
+    } catch {}
+  }
+  const blob = new Blob([json], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`备份已导出（含歌单 ${songCnt} 首、观看记录 ${histCnt} 条、收藏 ${likeCnt} 部）`, 2600);
+  return true;
+}
+
+function triggerLocalBackupImport(inputEl = null) {
+  const fileIn = inputEl || $("#fileIn") || $("#globalSourceFileIn");
+  if (!fileIn) return;
+  fileIn.value = "";
+  fileIn.onchange = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    try {
+      const raw = await f.text();
+      const parsed = NovaImporter.parseLooseJson(raw);
+      if (!parsed) throw new SyntaxError("Invalid JSON");
+      if (!(await confirmRestore(parsed))) return;
+      toast("本地备份资料已全部恢复！", 2600);
+      if (currentRoute && routes[currentRoute] && currentRoute !== "webdav") {
+        routes[currentRoute]();
+      }
+    } catch (err) {
+      toast(err instanceof SyntaxError ? "JSON 备份文件解析失败" : err.message, 2800);
+    } finally {
+      fileIn.value = "";
+    }
+  };
+  fileIn.click();
 }
 
 function renderWebdav(_fromBack = false) {
@@ -7371,8 +7464,9 @@ function renderWebdav(_fromBack = false) {
     </div>
     <div class="section-title">${ico("save")} 手机本地文件备份</div>
     <div class="group">
-      <div class="row" id="locExport"><span class="r-ico">${ico("save")}</span><div class="r-main"><div class="r-title">导出 JSON 完整备份文件</div><div class="r-sub">打包全部好用的片源、音乐收藏与观看进度</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
-      <div class="row" id="locImport"><span class="r-ico">${ico("folder")}</span><div class="r-main"><div class="r-title">从手机本地 JSON 文件恢复</div><div class="r-sub">选择之前导出的备份文件恢复</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
+      <div class="row" id="locExport"><span class="r-ico">${ico("save")}</span><div class="r-main"><div class="r-title">导出 JSON 完整备份文件</div><div class="r-sub">打包全部片源、歌单分组、音乐收藏、观看记录与偏好设置</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
+      <div class="row" id="locImport"><span class="r-ico">${ico("folder")}</span><div class="r-main"><div class="r-title">从手机本地 JSON 文件恢复</div><div class="r-sub">选择之前导出的备份文件恢复全部歌单与观看记录</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
+      <div class="row" id="locCopyBackup"><span class="r-ico">${ico("bolt")}</span><div class="r-main"><div class="r-title">复制完整备份文本到剪贴板</div><div class="r-sub">无需文件管理器，可直接粘贴到「导入资源」跨手机迁移</div></div><span class="r-arrow">${ico("chevronRight")}</span></div>
     </div>
     <input type="file" id="fileIn" accept=".json,application/json,*/*" style="display:none">`;
 
@@ -7416,66 +7510,137 @@ function renderWebdav(_fromBack = false) {
       toast("恢复失败：" + e.message, 2800);
     }
   };
-  $("#locExport").onclick = () => {
-    const json = JSON.stringify(buildBackupPayloadObj(), null, 2);
-    const fname = "novahub-v3-backup-" + new Date().toISOString().slice(0, 10) + ".json";
-    const blob = new Blob([json], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = fname;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    toast("备份文件已生成下载");
-  };
-  $("#locImport").onclick = () => $("#fileIn").click();
-  $("#fileIn").onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
+  $("#locExport").onclick = () => exportFullBackupFile();
+  $("#locImport").onclick = () => triggerLocalBackupImport($("#fileIn"));
+  $("#locCopyBackup").onclick = async () => {
+    const json = JSON.stringify(buildBackupPayloadObj());
     try {
-      if (!(await confirmRestore(JSON.parse(await f.text())))) return;
-      toast("本地备份数据已恢复");
-    } catch (err) {
-      toast(err instanceof SyntaxError ? "JSON 备份文件解析失败" : err.message);
+      await navigator.clipboard.writeText(json);
+      toast("完整备份已复制到剪贴板，可在新设备「导入资源」直接粘贴恢复", 2800);
+    } catch {
+      await modal("复制完整备份文本", `<textarea class="pl-import-area" style="height:42vh" readonly>${esc(json)}</textarea>`);
     }
-    e.target.value = "";
   };
+}
+
+const BACKUP_PROFILE_KEYS = [
+  "like", "history", "vod_library", "progress", "music_favs", "music_fav",
+  "music_fav_groups", "music_hist", "music_queue", "skip_cfg", "m_lrc_offsets",
+  "m_lrc_custom", "live_favs", "live_recent",
+];
+function isNovaBackupPayload(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  if (obj.data && typeof obj.data === "object" && !Array.isArray(obj.data)) {
+    return [K.SOURCE, ...SYNC_KEYS, "music_fav"].some((k) => obj.data[k] != null);
+  }
+  return BACKUP_PROFILE_KEYS.some((k) => obj[k] != null);
 }
 
 function backupData(obj) {
   const d = obj?.data ?? obj;
   if (!d || typeof d !== "object" || Array.isArray(d) || ![K.SOURCE, ...SYNC_KEYS, "music_fav"].some(k => d[k] != null))
     throw new Error("请选择 NovaHub 备份文件");
-  for (const k of ["like","history","vod_library","music_favs","music_fav","music_hist","channels","source","nh_music_sources_v3"]) {
+  for (const k of ["like","history","vod_library","music_favs","music_fav","music_hist","music_queue","channels","source","nh_music_sources_v3"]) {
     if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => !x || typeof x !== "object" || Array.isArray(x))))
       throw new Error("备份列表格式不正确");
   }
   if (d.vod_library?.some(x => !x.srcId || !x.id || !x.name || !Array.isArray(x.lists) || !Array.isArray(x.days) ||
       x.lists.some(l => typeof l !== "string") || x.days.some(n => !Number.isInteger(n) || n<0 || n>6) ||
       !["","watching","want","watched"].includes(x.status))) throw new Error("影视库数据格式不正确");
-  for (const k of ["music_fav_groups","nh_shist_vod","nh_shist_music","live_favs"])
+  for (const k of ["music_fav_groups","nh_shist_vod","nh_shist_music","live_favs","live_recent","vod_home_layout"])
     if (d[k] != null && (!Array.isArray(d[k]) || d[k].some(x => typeof x !== "string"))) throw new Error("备份分组格式不正确");
-  for (const k of ["progress","history_deleted","skip_cfg","m_lrc_offsets","m_lrc_custom"])
+  for (const k of ["progress","history_deleted","skip_cfg","m_lrc_offsets","m_lrc_custom","vod_updates"])
     if (d[k] != null && (typeof d[k] !== "object" || Array.isArray(d[k]))) throw new Error("备份进度格式不正确");
   return d;
 }
 async function confirmRestore(obj) {
   const d = backupData(obj);
-  const count = (d.music_favs || d.music_fav || []).length;
-  if (!await modal("合并备份", `备份中有 ${d.vod_library?.length || 0} 条影视库记录、${d.like?.length || 0} 部收藏、${count} 首歌和 ${d.history?.length || 0} 条历史。保留本机收藏和歌单，重复项只留一份。观看进度按记录合并，已删除的历史仍会删除。`)) return false;
-  restore(obj);
+  const songs = d.music_favs || d.music_fav || [];
+  const groupSet = new Set([
+    ...(d.music_fav_groups || []),
+    ...songs.map((s) => s?.group).filter((g) => g && g !== "全部" && g !== "我喜欢的音乐"),
+  ]);
+  const cleanHist = NovaHistory.merge({}, d);
+  const histCnt = cleanHist.history.length;
+  const progCnt = Object.keys(cleanHist.progress || {}).length;
+  const vodSrcCnt = Array.isArray(d.source) ? d.source.length : 0;
+  if (!await modal(
+    "恢复完整备份资料",
+    `备份包含：歌单曲目 ${songs.length} 首（自定义歌单 ${groupSet.size} 个）、观看记录 ${histCnt} 条（续播进度 ${progCnt} 条）、影视收藏 ${d.like?.length || 0} 部、影视库 ${d.vod_library?.length || 0} 条${vodSrcCnt ? `、影视片源 ${vodSrcCnt} 个` : ""}。将与本机数据智能合并且不丢失现有收藏与歌单，确认恢复吗？`
+  )) return false;
+  restore(obj, { reviveBackupHistory: true });
   return true;
 }
-function restore(obj) {
+function restore(obj, opts = null) {
   const d = backupData(obj);
-  const state = NovaHistory.merge(historyState(), d);
+  const localHistState = historyState();
+  let incomingHistPayload = d;
+  const revivedKeys = [];
+  if (opts && opts.reviveBackupHistory) {
+    const cleanIncoming = NovaHistory.merge({}, d);
+    const maxCleared = Math.max(Number(localHistState.history_cleared_at) || 0, Number(d.history_cleared_at) || 0);
+    const localDel = localHistState.history_deleted || {};
+    const remoteDel = (d.history_deleted && typeof d.history_deleted === "object") ? d.history_deleted : {};
+    const stampItem = (k, item) => {
+      const delAt = Math.max(Number(localDel[k]) || 0, Number(remoteDel[k]) || 0);
+      revivedKeys.push(k);
+      return {
+        ...item,
+        ...(maxCleared > 0 ? { cleared_at: Math.max(Number(item.cleared_at) || 0, maxCleared) } : {}),
+        ...(delAt > 0 ? { deleted_at: Math.max(Number(item.deleted_at) || 0, delAt) } : {}),
+      };
+    };
+    const revivedHistory = cleanIncoming.history.map((item) => stampItem(NovaHistory.key(item), item));
+    const revivedProgress = Object.fromEntries(
+      Object.entries(cleanIncoming.progress || {}).map(([k, prog]) => [k, stampItem(k, prog)])
+    );
+    incomingHistPayload = { ...d, history: revivedHistory, progress: revivedProgress };
+  }
+  const state = NovaHistory.merge(localHistState, incomingHistPayload);
   const next = Object.fromEntries(["history","progress","history_deleted","history_cleared_at"].map(k => [k,state[k]]));
+
+  const incomingFavList = d.music_favs ?? d.music_fav ?? null;
+  if (Array.isArray(incomingFavList)) {
+    const incomingBySong = new Map();
+    for (const tr of incomingFavList) {
+      const id = songKey(tr);
+      if (!id) continue;
+      const prev = incomingBySong.get(id);
+      if (!prev || ((!prev.group || prev.group === "我喜欢的音乐") && tr.group && tr.group !== "我喜欢的音乐")) {
+        incomingBySong.set(id, tr);
+      }
+    }
+    const seenSongs = new Set();
+    next.music_favs = [...get("music_favs", []), ...incomingFavList].reduce((acc, item) => {
+      const id = songKey(item);
+      if (!id || seenSongs.has(id)) return acc;
+      seenSongs.add(id);
+      const inc = incomingBySong.get(id);
+      if (!inc || inc === item) {
+        acc.push({ ...item, group: item.group || "我喜欢的音乐" });
+      } else {
+        const localHasCustomGrp = item.group && item.group !== "我喜欢的音乐";
+        const incHasCustomGrp = inc.group && inc.group !== "我喜欢的音乐";
+        acc.push({
+          ...inc,
+          ...item,
+          pic: item.pic || inc.pic || "",
+          album: item.album || inc.album || "",
+          artist: item.artist || inc.artist || "",
+          group: localHasCustomGrp ? item.group : (incHasCustomGrp ? inc.group : (item.group || inc.group || "我喜欢的音乐")),
+        });
+      }
+      return acc;
+    }, []);
+  }
+
   const keys = {
-    like: NovaHistory.key, vod_library: shelfId, music_favs: songKey, music_hist: songKey,
+    like: NovaHistory.key, vod_library: shelfId, music_hist: songKey, music_queue: songKey,
     nh_music_sources_v3: s => s.id || s.api,
-    channels: c => c.url, music_fav_groups: String, live_favs: String, nh_shist_music: String, nh_shist_vod: String
+    channels: c => c.url, music_fav_groups: String, live_favs: String, live_recent: String, nh_shist_music: String, nh_shist_vod: String
   };
   for (const [k, key] of Object.entries(keys)) {
-    const incoming = d[k] ?? (k === "music_favs" ? d.music_fav : null);
+    const incoming = d[k];
     if (!incoming) continue;
     const seen = new Set();
     next[k] = [...get(k, []), ...incoming].filter(x => {
@@ -7485,16 +7650,44 @@ function restore(obj) {
       return true;
     });
   }
-  if (next.vod_library) {
+  if (next.music_hist) next.music_hist = next.music_hist.slice(0, 100);
+  if (next.music_queue) next.music_queue = next.music_queue.slice(0, 200);
+  if (next.live_recent) next.live_recent = next.live_recent.slice(0, 12);
+
+  if (next.music_favs || next.music_fav_groups) {
+    const allFavs = next.music_favs || get("music_favs", []);
+    const baseGroups = next.music_fav_groups || get("music_fav_groups", []);
+    const derivedGroups = allFavs
+      .map((s) => (typeof s?.group === "string" ? s.group.trim() : ""))
+      .filter((g) => g && g !== "全部" && g !== "我喜欢的音乐");
+    next.music_fav_groups = [...new Set([...baseGroups, ...derivedGroups])];
+  }
+
+  if (next.vod_library && Array.isArray(d.vod_library)) {
     const incoming = new Map(d.vod_library.map(x => [shelfId(x),x]));
     next.vod_library = next.vod_library.map(x => {
       const match = incoming.get(shelfId(x));
-      return match ? {...x, lists:[...new Set([...x.lists,...match.lists])]} : x;
+      if (!match) return x;
+      return {
+        ...x,
+        status: x.status || match.status || "",
+        lists: [...new Set([...x.lists, ...match.lists])],
+        days: [...new Set([...(x.days || []), ...(match.days || [])])].sort((a, b) => a - b),
+      };
     });
   }
   if (next.channels) next.channels = mergeLiveChannels(next.channels);
-  for (const k of ["skip_cfg","m_lrc_offsets","m_lrc_custom"]) if (d[k]) next[k] = { ...d[k], ...get(k,{}) };
-  for (const k of ["m_br","vod_rate"]) if (d[k] != null && get(k,null) == null) next[k] = String(d[k]);
+  for (const k of ["skip_cfg","m_lrc_offsets","m_lrc_custom","vod_updates"]) if (d[k]) next[k] = { ...d[k], ...get(k,{}) };
+  if (Array.isArray(d.vod_home_layout) && !get("vod_home_layout", []).length) next.vod_home_layout = d.vod_home_layout;
+  for (const k of ["m_br","vod_rate","m_mode","m_rec_group","nh_search_view"]) {
+    if (d[k] != null && typeof d[k] === "string" && get(k,null) == null) next[k] = String(d[k]);
+  }
+  for (const k of ["nh_vod_concurrency","nh_vod_timeout","nh_movie_genre"]) {
+    if (typeof d[k] === "number" && Number.isFinite(d[k]) && get(k,null) == null) next[k] = d[k];
+  }
+  for (const k of ["vod_auto_stall","nh_allow_adult","nh_douban_collapsed"]) {
+    if (typeof d[k] === "boolean" && get(k,null) == null) next[k] = d[k];
+  }
   if (d.source?.length) next.source = NovaImporter.dedupeVodSources(getVodSources(),d.source).list;
   const before = Object.keys(next).map(k => [k, localStorage.getItem(k), _mem[k], pendingStorage.has(k)]);
   cancelBackup();
@@ -7511,9 +7704,17 @@ function restore(obj) {
     }
     throw error;
   } finally { _isRestoring = false; }
+  for (const rk of revivedKeys) historyBlocked.delete(rk);
   if (next.channels) channels = next.channels;
   if (next.source) { sources = next.source; clearVodClientCaches(); }
+  if (next.music_queue) musicQueue = next.music_queue;
+  if (next.vod_updates) _homeState.likesUpdateMap = next.vod_updates;
+  if (typeof next.nh_douban_collapsed === "boolean") _homeState.doubanCollapsed = next.nh_douban_collapsed;
+  if (typeof next.nh_movie_genre === "number") chartGenre = next.nh_movie_genre;
   mBr = String(get("m_br", "999"));
+  mPlayMode = String(get("m_mode", "order") || "order");
+  curRecGroup = String(get("m_rec_group", "全部") || "全部");
+  if (next.music_favs || next.music_hist || next.music_fav_groups) invalidateMusicRecommendations();
   NovaLocal.syncNativeWatchList(get(K.LIKE, []), getVodSources());
   updateTopbar();
 }
@@ -7532,7 +7733,9 @@ function renderMe() {
   const musicSrcs = NovaLocal.getMusicSources();
   const activeMusicCnt = musicSrcs.filter((s) => s.enabled !== false).length;
   const favSongCnt = getMusicFavs().length;
+  const favGroupCnt = Math.max(0, getMusicFavGroups().length - 2);
   const favVodCnt = get(K.LIKE, []).length;
+  const watchHistCnt = historyState().history.length;
   const curConc = getVodConcurrency();
   const curTimeout = getVodTimeoutMs();
   const dav = get(K.WEBDAV, {});
@@ -7549,7 +7752,7 @@ function renderMe() {
     <div class="importer-hero">
       <div class="importer-hero-head">
         <div class="importer-hero-title">${ico("bolt")} 导入资源</div>
-        <span class="badge">${window.NovaNative ? "纯本地" : "网页"} v3.2.1</span>
+        <span class="badge">${window.NovaNative ? "纯本地" : "网页"} ${WEB_VERSION}</span>
       </div>
       <div class="importer-hero-desc">
         粘贴订阅链接或选择文件，可导入影视源、直播频道、音源和歌单。
@@ -7645,6 +7848,22 @@ function renderMe() {
 
     <div class="section-title">3. 手机缓存空间与云同步备份</div>
     <div class="group">
+      <div class="row" id="quickExportAll">
+        <span class="r-ico">${ico("save")}</span>
+        <div class="r-main">
+          <div class="r-title">一键导出全部资料（完整备份文件）</div>
+          <div class="r-sub">打包歌单 ${favSongCnt} 首${favGroupCnt ? `（${favGroupCnt} 个自定义歌单）` : ""}、观看记录 ${watchHistCnt} 条、收藏 ${favVodCnt} 部及全部片源</div>
+        </div>
+        <span class="r-arrow">${ico("chevronRight")}</span>
+      </div>
+      <div class="row" id="quickImportAll">
+        <span class="r-ico">${ico("folder")}</span>
+        <div class="r-main">
+          <div class="r-title">一键导入恢复全部资料</div>
+          <div class="r-sub">从手机本地 JSON 备份文件合并恢复歌单、观看记录、进度、收藏与片源</div>
+        </div>
+        <span class="r-arrow">${ico("chevronRight")}</span>
+      </div>
       <button type="button" class="row offline-clear" id="clearOffline"><span class="r-ico">${ico("headphones")}</span><span class="r-main"><span class="r-title">管理离线歌曲</span><span class="r-sub" id="offlineCount">查看缓存</span></span></button>
       <div class="row" id="rowClearTempCache">
         <span class="r-ico">${ico("wave")}</span>
@@ -7657,8 +7876,8 @@ function renderMe() {
       <div class="row" id="goWebdav">
         <span class="r-ico">${ico("cloud")}</span>
         <div class="r-main">
-          <div class="r-title">WebDAV 自动云同步 & 本地 JSON 备份</div>
-          <div class="r-sub">${dav && dav.url ? "已配置 WebDAV：" + dav.url : "支持坚果云 / NAS 自动备份与手机本地文件恢复"}</div>
+          <div class="r-title">WebDAV 自动云同步 & 更多备份方式</div>
+          <div class="r-sub">${dav && dav.url ? "已配置 WebDAV：" + dav.url : "支持坚果云 / NAS 自动云同步与剪贴板跨设备备份"}</div>
         </div>
         <span class="r-arrow">${ico("chevronRight")}</span>
       </div>
@@ -7820,11 +8039,13 @@ function renderMe() {
     renderMe();
   });
 
+  $("#quickExportAll")?.addEventListener("click", () => exportFullBackupFile());
+  $("#quickImportAll")?.addEventListener("click", () => triggerLocalBackupImport());
   $("#goWebdav")?.addEventListener("click", () => renderWebdav(false));
 
   if ($("#checkApkUpdate") && window.NovaNative) {
     try {
-      const ver = window.NovaNative.getAppVersion ? window.NovaNative.getAppVersion() : "v3.2.1";
+      const ver = window.NovaNative.getAppVersion ? window.NovaNative.getAppVersion() : WEB_VERSION;
       $("#apkVerSub").textContent = `当前客户端壳版本：${ver}（通过 GitHub 检查更新）`;
     } catch {}
     $("#checkApkUpdate").onclick = () => {
