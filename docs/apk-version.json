@@ -1,10 +1,10 @@
 {
-  "versionCode": 22,
-  "versionName": "3.2.3",
+  "versionCode": 23,
+  "versionName": "3.2.4",
   "force": false,
-  "notes": "星隅 3.2.2\n- 优化竖屏播放器控制栏，将快进 30 秒、60 秒前置为高频主控按键，工具栏改为自适应横向滚动。\n- 新增播放器内置字幕匹配与本地挂载（支持在线搜索解压 .zip/.srt/.vtt/.ass 及时间轴偏移微调）。\n- 修复局域网 DLNA 投屏扫描与元数据兼容性，支持投屏自动续播与实时进度同步。\n- 重设首页“继续观看”为竖版海报卡片；升级“今晚看什么”支持近年高分口碑、限制级分类与基于观影历史的“猜你喜欢”。",
-  "sha256": "17d8d9c88c9e07bc021a9d60dbc872a83b46b2994ec38c789809c7388e8c1c60",
-  "size": 267277,
+  "notes": "星隅 3.2.4\n- 修复手机 DLNA 投屏报 HTTP 500 / 设备拒绝连接问题：内置局域网纯 HTTP 流媒体代理（自动处理 HTTPS 证书链、302 跳转与 m3u8 分片重写），加固 controlURL 解析、三级 DIDL 元数据降级与起播状态同步。\n- 修复一键导入导出所有资料功能：Android 端接入系统原生文件保存器落地完整 JSON 备份，支持一键打包与无损恢复全部歌单及分组、观看记录、续播进度、影视收藏、直播频道与偏好设置。",
+  "sha256": "95d55c9eaaa24912499e2ad2589b4cfce4d9ee0361b2ffb2f07956d0b675e0a7",
+  "size": 282337,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
-  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.3/NovaHub-v3.2.3.apk"
+  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.4/NovaHub-v3.2.4.apk"
 }
