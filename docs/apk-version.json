@@ -1,10 +1,10 @@
 {
-  "versionCode": 23,
-  "versionName": "3.2.4",
+  "versionCode": 24,
+  "versionName": "3.2.5",
   "force": false,
-  "notes": "星隅 3.2.4\n- 修复手机 DLNA 投屏报 HTTP 500 / 设备拒绝连接问题：内置局域网纯 HTTP 流媒体代理（自动处理 HTTPS 证书链、302 跳转与 m3u8 分片重写），加固 controlURL 解析、三级 DIDL 元数据降级与起播状态同步。\n- 修复一键导入导出所有资料功能：Android 端接入系统原生文件保存器落地完整 JSON 备份，支持一键打包与无损恢复全部歌单及分组、观看记录、续播进度、影视收藏、直播频道与偏好设置。",
-  "sha256": "95d55c9eaaa24912499e2ad2589b4cfce4d9ee0361b2ffb2f07956d0b675e0a7",
-  "size": 282337,
+  "notes": "星隅 3.2.5\n- 修复备份导入时报「格式不正确」的问题：兼容自定义首页布局对象数组（vod_home_layout）、历史缺省字段影视库记录、数字歌单分组名与旧版嵌套快照。\n- 修复手机 DLNA 投屏报 HTTP 500 / 设备拒绝连接问题：内置局域网纯 HTTP 流媒体代理与三级 DIDL 元数据降级。\n- 支持系统原生文件保存器一键导出完整 JSON 备份并无损恢复歌单、观看记录与续播进度。",
+  "sha256": "78b83b2cb0743bab1fea188a4ad299025a18b2bdc523a701de62eb499d01f22e",
+  "size": 282877,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
-  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.4/NovaHub-v3.2.4.apk"
+  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.5/NovaHub-v3.2.5.apk"
 }
