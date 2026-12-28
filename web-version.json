@@ -1,7 +1,7 @@
 {
-  "version": "v3.2.7",
-  "build": 2026122801,
-  "notes": "车载歌词升级为纯上下两行超大字模式与随音调实时变色的四周氛围呼吸灯，支持车载上下滑调进度；修复播放器拖动歌词立刻弹回的问题，新增拖动时间准星与一键跳转。",
+  "version": "v3.2.8",
+  "build": 2026122802,
+  "notes": "车载大屏主舞台放大独立展示歌名与歌手名，与上下两行超大律动歌词及音调呼吸灯融为一体。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "2557932b55f22efce5cbb710d5ae8b74989f9563945358c3c140cea8acc3712c",
-    "style.css": "1e1389a68a13b659d3b7cd33b2cd28619d7fe135ba66fbe274b7d1fbbe50dbad",
-    "app.js": "ae3d9389e135abbc0e2299fc4e82624904ec9e3936c56a06298281bb3bc35ce6",
+    "index.html": "d74e0184217e57a3b43cb91301e57a2e572534b414c7fcf7c247da99b5350ff1",
+    "style.css": "569970c1d7523cd9530d01b3f1c61deb8af3f734fd86047a84fa8be3e07170d7",
+    "app.js": "382203c9e56e7dc9bd42fb52f73eed7e57175e39d52fa5c9b3ab6f90347217a1",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",
