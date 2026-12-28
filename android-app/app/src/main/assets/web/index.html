@@ -25,7 +25,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=2026122601">
+<link rel="stylesheet" href="style.css?v=2026122801">
 <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
 <style>
@@ -92,9 +92,10 @@
 <!-- 悬浮 Mini 音乐播放条 -->
 <div id="miniBar" class="mini-bar hidden"></div>
 
-<!-- 车载全屏放大律动歌词层（支持曜石鎏金 / 座舱 HUD / 流体频谱三主题切换） -->
+<!-- 车载全屏上下双行放大歌词层（随音调变色呼吸灯 + 曜石鎏金 / 座舱 HUD / 流体频谱切换） -->
 <div id="carLyricLayer" class="car-lyric-layer hidden" data-car-theme="amber" role="dialog" aria-label="车载歌词模式">
   <canvas id="carBgCanvas" class="car-bg-canvas" aria-hidden="true"></canvas>
+  <div id="carAmbientGlow" class="car-ambient-glow" aria-hidden="true"></div>
   <header class="car-lrc-head">
     <div class="car-song-meta">
       <span id="carBeatDot" class="car-beat-dot" aria-hidden="true"></span>
@@ -109,7 +110,10 @@
   </header>
   <div id="carLrcStage" class="car-lrc-stage">
     <div id="carHudMeter" class="car-hud-meter" aria-hidden="true"><i id="carHudMeterBar"></i></div>
-    <div id="carLrcBox" class="car-lrc-box"></div>
+    <div id="carLrcBox" class="car-dual-box" aria-live="polite">
+      <div id="carDualCurr" class="car-dual-line car-dual-curr"><span class="car-kara-span"></span></div>
+      <div id="carDualNext" class="car-dual-line car-dual-next"></div>
+    </div>
     <div id="carGestureToast" class="car-gesture-toast hidden" aria-live="polite"></div>
   </div>
 </div>
@@ -217,10 +221,10 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="history_state.js?v=2026122601"></script>
-<script src="seed_data.js?v=2026122601"></script>
-<script src="source_importer.js?v=2026122601"></script>
-<script src="local_engine.js?v=2026122601"></script>
-<script src="app.js?v=2026122601"></script>
+<script src="history_state.js?v=2026122801"></script>
+<script src="seed_data.js?v=2026122801"></script>
+<script src="source_importer.js?v=2026122801"></script>
+<script src="local_engine.js?v=2026122801"></script>
+<script src="app.js?v=2026122801"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
-/* NovaHub · 星隅 v3.2.6 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
+/* NovaHub · 星隅 v3.2.7 — 纯本地无后台双核旗舰版（影视聚合 + 无损音乐 + 导入资源） */
 "use strict";
 
-const WEB_VERSION = "v3.2.6";
+const WEB_VERSION = "v3.2.7";
 
 /* ============ 1. 本地存储与 WebDAV 变动自动备份防抖 ============ */
 const K = {
@@ -2483,24 +2483,153 @@ function renderMusicDiscover() {
   else { wrap.className = "group"; paintMusicList(wrap, filtered); }
 }
 
+let _lrcUserSeeking = false;
+let _lrcPointerActive = false;
+let _lrcSeekTargetIdx = -1;
+let _lrcSeekTimer = null;
+let _lrcAutoScrollUntil = 0;
+
+function clearLrcSeekState(snapBack = false) {
+  clearTimeout(_lrcSeekTimer);
+  _lrcSeekTimer = null;
+  _lrcUserSeeking = false;
+  _lrcPointerActive = false;
+  _lrcSeekTargetIdx = -1;
+  $("#lrcWrap")?.classList.remove("seeking");
+  $("#lrcBox")?.querySelectorAll(".lrc-line.seeking-target").forEach((el) => el.classList.remove("seeking-target"));
+  if (snapBack) highlightLyric(activeLrcIdx, true);
+}
+
+function seekToLyricIndex(idx) {
+  const l = curLyrics[idx];
+  if (!l) return false;
+  const dur = isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+  const rawTarget = Math.max(0, l.t - getLyricOffset(curSong));
+  const target = dur > 0 ? Math.min(dur, rawTarget) : rawTarget;
+  audioEl.currentTime = target;
+  activeLrcIdx = idx;
+  if (audioEl.paused) audioEl.play().catch(() => {});
+  clearLrcSeekState(false);
+  highlightLyric(idx, true);
+  if (carLyricActive) highlightCarLyric(idx);
+  updateMiniBar();
+  syncMediaSessionTitle();
+  syncAudioPositionState();
+  if (dur > 0 && currentRoute === "m_player") {
+    const pct = (target / dur) * 100;
+    const seek = $("#mSeek"), curT = $("#mCurTime");
+    if (seek && !seek._dragging) {
+      seek.value = String(Math.round(pct * 10));
+      paintRange(seek, pct, getBufferedPct(audioEl));
+    }
+    if (curT) curT.textContent = fmt(target);
+  }
+  return true;
+}
+
+function updateLrcSeekTarget() {
+  const box = $("#lrcBox");
+  const wrap = $("#lrcWrap");
+  if (!box || !wrap || !curLyrics.length) return;
+  const lines = box.querySelectorAll(".lrc-line[data-i]");
+  if (!lines.length) return;
+  const centerY = box.scrollTop + box.clientHeight / 2;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  lines.forEach((el) => {
+    const mid = el.offsetTop + el.clientHeight / 2;
+    const dist = Math.abs(mid - centerY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = +el.dataset.i;
+    }
+  });
+  _lrcSeekTargetIdx = bestIdx;
+  lines.forEach((el) => el.classList.toggle("seeking-target", +el.dataset.i === bestIdx));
+  const timeEl = $("#lrcSeekTime");
+  if (timeEl && curLyrics[bestIdx]) {
+    timeEl.textContent = fmt(Math.max(0, curLyrics[bestIdx].t));
+  }
+  wrap.classList.add("seeking");
+}
+
+function scheduleLrcSeekReset() {
+  clearTimeout(_lrcSeekTimer);
+  _lrcSeekTimer = setTimeout(() => {
+    if (!_lrcPointerActive) clearLrcSeekState(true);
+  }, 3200);
+}
+
+function bindLrcBoxSeekHandlers() {
+  const box = $("#lrcBox");
+  if (!box || box._nhSeekBound) return;
+  box._nhSeekBound = true;
+  const beginUserScroll = () => {
+    if (!curLyrics.length) return;
+    _lrcPointerActive = true;
+    _lrcUserSeeking = true;
+    clearTimeout(_lrcSeekTimer);
+  };
+  const endUserScroll = () => {
+    if (!_lrcPointerActive) return;
+    _lrcPointerActive = false;
+    if (_lrcUserSeeking) {
+      updateLrcSeekTarget();
+      scheduleLrcSeekReset();
+    }
+  };
+  box.addEventListener("touchstart", beginUserScroll, { passive: true });
+  box.addEventListener("touchend", endUserScroll, { passive: true });
+  box.addEventListener("touchcancel", endUserScroll, { passive: true });
+  box.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") beginUserScroll();
+  }, { passive: true });
+  box.addEventListener("pointerup", (e) => {
+    if (e.pointerType !== "touch") endUserScroll();
+  }, { passive: true });
+  box.addEventListener("wheel", () => {
+    if (!curLyrics.length) return;
+    _lrcUserSeeking = true;
+    updateLrcSeekTarget();
+    scheduleLrcSeekReset();
+  }, { passive: true });
+  box.addEventListener("scroll", () => {
+    if (!curLyrics.length) return;
+    if (!_lrcPointerActive && Date.now() < _lrcAutoScrollUntil) return;
+    _lrcUserSeeking = true;
+    updateLrcSeekTarget();
+    if (!_lrcPointerActive) scheduleLrcSeekReset();
+  }, { passive: true });
+  $("#lrcSeekGo")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const targetIdx = _lrcSeekTargetIdx >= 0 ? _lrcSeekTargetIdx : Math.max(0, activeLrcIdx);
+    seekToLyricIndex(targetIdx);
+  });
+}
+
 function renderLyricsBox() {
   const box = $("#lrcBox");
   if (!box) return;
+  clearLrcSeekState(false);
+  bindLrcBoxSeekHandlers();
   const isInstrumental = !curLyrics.length || (curLyrics.length <= 2 && /纯音乐|没有填词|请欣赏/.test(curLyrics.map((l) => l.text).join("")));
   if (isInstrumental) { box.innerHTML = `<div class="lrc-line active" style="margin-top:24px">🎵 纯音乐 · 沉浸伴奏聆听</div>`; return; }
   box.innerHTML = curLyrics.map((l, i) => `<div class="lrc-line ${i === activeLrcIdx ? "active" : ""}" data-i="${i}">${esc(l.text).replace(/\n/g, "<br>")}</div>`).join("");
   box.querySelectorAll(".lrc-line").forEach((el) => el.onclick = () => {
-    const l = curLyrics[+el.dataset.i];
-    if (l && isFinite(audioEl.duration) && audioEl.duration > 0) { audioEl.currentTime = l.t; if (audioEl.paused) audioEl.play().catch(() => {}); }
+    seekToLyricIndex(+el.dataset.i);
   });
-  highlightLyric(activeLrcIdx);
+  highlightLyric(activeLrcIdx, true);
 }
-function highlightLyric(idx) {
+function highlightLyric(idx, forceScroll = false) {
   const box = $("#lrcBox");
   if (!box) return;
   box.querySelectorAll(".lrc-line").forEach((el, i) => el.classList.toggle("active", i === idx));
+  if (_lrcUserSeeking && !forceScroll) return;
   const cur = box.querySelector(`.lrc-line[data-i="${idx}"]`);
-  if (cur) box.scrollTop = Math.max(0, cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2);
+  if (cur) {
+    _lrcAutoScrollUntil = Date.now() + 420;
+    box.scrollTop = Math.max(0, cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2);
+  }
 }
 function syncPlayerUi() {
   const disc = $("#mDisc"), btn = $("#mPlayMain");
@@ -2509,11 +2638,11 @@ function syncPlayerUi() {
   if (carLyricActive) syncCarLyricPlayState();
 }
 
-/* ============ v3.2.6 车载歌词模式（曜石鎏金 / 座舱 HUD / 流体频谱三风格可切换 + 放大律动 + 盲操切歌） ============ */
+/* ============ v3.2.7 车载上下双行放大歌词 + 音调联动呼吸氛围灯（三风格可切换 + 盲操切歌调进度） ============ */
 const CAR_THEMES = [
-  { id: "amber", short: "鎏金", label: "曜石鎏金 · 声波呼吸" },
-  { id: "hud", short: "HUD", label: "座舱 HUD · 逐字流光" },
-  { id: "fluid", short: "流体", label: "封面流体 · 频谱天际线" },
+  { id: "amber", short: "鎏金", label: "双行鎏金 · 音调呼吸灯" },
+  { id: "hud", short: "HUD", label: "双行 HUD · 逐字流光" },
+  { id: "fluid", short: "流体", label: "双行流体 · 音调频谱" },
 ];
 const FLUID_PALETTES = [
   { a: "#58C4DC", b: "#193F5E" },
@@ -2536,6 +2665,10 @@ let _carAnalyser = null;
 let _carFreqBuf = null;
 let _carAnalyserFailed = false;
 let _carToastTimer = null;
+let _carSmoothHue = 38;
+let _carSmoothEnergy = 0.25;
+let _carLastRenderedIdx = -999;
+let _carDragPreviewIdx = -1;
 
 function deriveSongFluidPalette(song) {
   const key = songKey(song) || String(song?.name || "");
@@ -2543,7 +2676,6 @@ function deriveSongFluidPalette(song) {
   for (let i = 0; i < key.length; i++) h = ((h << 5) - h + key.charCodeAt(i)) | 0;
   const fallback = FLUID_PALETTES[Math.abs(h) % FLUID_PALETTES.length];
   _carFluidColors = fallback;
-  applyCarFluidCssVars();
   if (!song?.pic || typeof Image === "undefined" || typeof document.createElement !== "function") return;
   try {
     const img = new Image();
@@ -2577,7 +2709,6 @@ function deriveSongFluidPalette(song) {
             a: `#${toHex(boost(r))}${toHex(boost(g))}${toHex(boost(b))}`,
             b: `#${toHex(deep(r))}${toHex(deep(g))}${toHex(deep(b))}`,
           };
-          applyCarFluidCssVars();
         }
       } catch {}
     };
@@ -2585,25 +2716,12 @@ function deriveSongFluidPalette(song) {
   } catch {}
 }
 
-function applyCarFluidCssVars() {
-  const layer = $("#carLyricLayer");
-  if (!layer) return;
-  layer.style.setProperty("--car-fluid-glow", (_carFluidColors?.a || "#8B9EFF") + "94");
-  if (carLyricTheme === "fluid") {
-    const dot = $("#carBeatDot");
-    if (dot) {
-      dot.style.background = _carFluidColors.a;
-      dot.style.boxShadow = `0 0 12px ${_carFluidColors.a}`;
-    }
-  }
-}
-
 function ensureCarAudioAnalyser() {
   if (_carAnalyser || _carAnalyserFailed) return _carAnalyser;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) { _carAnalyserFailed = true; return null; }
   try {
-    // 跨域无 CORS 音频流若绑定 createMediaElementSource 会导致静音，仅对离线 Blob 或同源安全流启用硬件频谱，跨域直链自动走零风险节奏包络引擎
+    // 跨域无 CORS 音频流若绑定 createMediaElementSource 会导致静音，仅对离线 Blob 或同源安全流启用真实频谱分析
     const src = audioEl.currentSrc || audioEl.src || "";
     if (!src.startsWith("blob:") && !src.startsWith(location.origin)) {
       return null;
@@ -2611,7 +2729,8 @@ function ensureCarAudioAnalyser() {
     _carAudioCtx = _carAudioCtx || new Ctx();
     const node = _carAudioCtx.createMediaElementSource(audioEl);
     _carAnalyser = _carAudioCtx.createAnalyser();
-    _carAnalyser.fftSize = 64;
+    _carAnalyser.fftSize = 256;
+    _carAnalyser.smoothingTimeConstant = 0.78;
     node.connect(_carAnalyser);
     _carAnalyser.connect(_carAudioCtx.destination);
     _carFreqBuf = new Uint8Array(_carAnalyser.frequencyBinCount);
@@ -2622,31 +2741,70 @@ function ensureCarAudioAnalyser() {
   }
 }
 
-function sampleCarBeatEnergy(nowMs) {
-  if (audioEl.paused) return 0.06;
+/**
+ * 采样实时音调高度 pitch ∈ [0, 1]（低音→中音人声→高音爆发）与响度能量 energy ∈ [0, 1]：
+ * - 同源/离线音频通过频谱质心（Spectral Centroid）直接测量真实音调；
+ * - 跨域直链结合歌词句密、词意起伏与双谐波音高包络合成平滑音调曲线。
+ */
+function sampleCarPitchAndEnergy(nowMs) {
+  if (audioEl.paused) return { pitch: 0.22, energy: 0.08 };
   const an = ensureCarAudioAnalyser();
   if (an && _carFreqBuf) {
     try {
       if (_carAudioCtx?.state === "suspended") _carAudioCtx.resume().catch(() => {});
       an.getByteFrequencyData(_carFreqBuf);
-      let low = 0;
-      for (let i = 0; i < 6; i++) low += _carFreqBuf[i] || 0;
-      const e = low / (6 * 255);
-      if (e > 0.02) return Math.min(1, e * 1.18);
+      let weighted = 0, magSum = 0, lowSum = 0;
+      const bins = Math.min(_carFreqBuf.length, 64);
+      for (let i = 1; i < bins; i++) {
+        const m = _carFreqBuf[i] || 0;
+        weighted += i * m;
+        magSum += m;
+        if (i <= 10) lowSum += m;
+      }
+      if (magSum > 80) {
+        const centroid = weighted / (magSum * bins); // ~0.04 ~ 0.65
+        const pitch = Math.max(0, Math.min(1, (centroid - 0.05) / 0.45));
+        const energy = Math.max(0.08, Math.min(1, (lowSum / (10 * 255)) * 0.75 + (magSum / (bins * 255)) * 0.65));
+        return { pitch, energy };
+      }
     } catch {}
   }
-  // 结合歌词行起止密度与双频谐波包络的零跨域风险音乐律动合成器
   const t = (audioEl.currentTime || (nowMs / 1000));
-  let bpm = 76;
-  if (activeLrcIdx >= 0 && curLyrics[activeLrcIdx] && curLyrics[activeLrcIdx + 1]) {
-    const span = Math.max(1.4, Math.min(8, curLyrics[activeLrcIdx + 1].t - curLyrics[activeLrcIdx].t));
-    bpm = Math.round(Math.max(64, Math.min(118, 260 / span)));
+  let span = 3.6;
+  let density = 0.45;
+  if (activeLrcIdx >= 0 && curLyrics[activeLrcIdx]) {
+    const lineTxt = curLyrics[activeLrcIdx].text || "";
+    if (curLyrics[activeLrcIdx + 1]) {
+      span = Math.max(1.2, Math.min(8, curLyrics[activeLrcIdx + 1].t - curLyrics[activeLrcIdx].t));
+    }
+    density = Math.max(0.1, Math.min(1, lineTxt.length / (span * 6.5)));
   }
+  const bpm = Math.round(Math.max(64, Math.min(118, 260 / span)));
   const period = 60 / bpm;
   const phase = ((t % period) + period) % period / period;
-  const kick = Math.pow(Math.max(0, 1 - phase * 2.55), 2.15);
-  const wave = 0.24 * Math.sin(t * Math.PI * 2 * (bpm / 30)) + 0.24;
-  return Math.min(1, kick * 0.8 + wave * 0.36);
+  const kick = Math.pow(Math.max(0, 1 - phase * 2.5), 2.1);
+  const energy = Math.min(1, kick * 0.72 + 0.18 + 0.16 * Math.sin(t * 2.4));
+  // 模拟主歌低沉→桥段过渡→副歌高亢的平滑音调变化
+  const melodicContour = 0.5 + 0.32 * Math.sin(t * 0.42) + 0.18 * Math.sin(t * 1.15 + 1.1);
+  const pitch = Math.max(0, Math.min(1, melodicContour * 0.65 + density * 0.25 + kick * 0.14));
+  return { pitch, energy };
+}
+
+/** 将音调高低 pitch ∈ [0, 1] 映射为护眼顺滑的氛围呼吸灯色相 Hue（低音沉稳深蓝紫 → 中音暖金/翡翠 → 高音冰青极光） */
+function pitchToBreathHue(pitch, themeId) {
+  const p = Math.max(0, Math.min(1, Number(pitch) || 0));
+  if (themeId === "hud") {
+    // 座舱 HUD：低音深海蓝 (232°) → 中音冰青 (178°) → 高音极光青白 (152°)
+    return 236 - p * 84;
+  }
+  if (themeId === "fluid") {
+    // 流体频谱：低音电光紫 (275°) → 中音珊瑚粉/橙 (340°/20°) → 高音清透天蓝 (195°)
+    if (p < 0.5) return 268 + (p / 0.5) * 92; // 268 -> 360 (红/玫)
+    return (360 + ((p - 0.5) / 0.5) * 200) % 360; // 0 -> 200 (琥珀->天青)
+  }
+  // 曜石鎏金：低音暖酒红/紫金 (14°) → 中音经典琥珀金 (42°) → 高音清亮天青金 (186°)
+  if (p < 0.55) return 14 + (p / 0.55) * 34; // 14° -> 48°
+  return 48 + ((p - 0.55) / 0.45) * 142; // 48° -> 190°
 }
 
 async function acquireCarWakeLock() {
@@ -2680,13 +2838,7 @@ function applyCarThemeUi() {
   layer.setAttribute("data-car-theme", meta.id);
   const btn = $("#carThemeBtn");
   if (btn) btn.textContent = "风格 · " + meta.short;
-  const dot = $("#carBeatDot");
-  if (dot) {
-    if (meta.id === "hud") { dot.style.background = "#5EEAD4"; dot.style.boxShadow = "0 0 12px #5EEAD4"; }
-    else if (meta.id === "fluid") applyCarFluidCssVars();
-    else { dot.style.background = "#E5B869"; dot.style.boxShadow = "0 0 12px #E5B869"; }
-  }
-  if (carLyricActive) highlightCarLyric(activeLrcIdx);
+  if (carLyricActive) highlightCarLyric(_carDragPreviewIdx >= 0 ? _carDragPreviewIdx : activeLrcIdx, true);
 }
 
 function cycleCarLyricTheme(nextThemeId = "") {
@@ -2705,6 +2857,8 @@ function cycleCarLyricTheme(nextThemeId = "") {
 
 function syncCarLyricSong() {
   if (!curSong) { closeCarLyricMode(); return; }
+  _carLastRenderedIdx = -999;
+  _carDragPreviewIdx = -1;
   const titleEl = $("#carSongTitle"), artistEl = $("#carSongArtist");
   if (titleEl) titleEl.textContent = curSong.name || "未知歌曲";
   if (artistEl) artistEl.textContent = cleanArtistText(curSong.artist) || "";
@@ -2718,52 +2872,32 @@ function syncCarLyricPlayState() {
 }
 
 function renderCarLyricsBox() {
-  const box = $("#carLrcBox");
-  if (!box) return;
-  const isInstrumental = !curLyrics.length || (curLyrics.length <= 2 && /纯音乐|没有填词|请欣赏/.test(curLyrics.map((l) => l.text).join("")));
-  if (isInstrumental) {
-    box.innerHTML = `<div class="car-lrc-line active" data-i="0"><span class="car-kara-span">纯音乐 · 沉浸伴奏聆听</span></div>`;
-    return;
-  }
-  box.innerHTML = curLyrics.map((l, i) => {
-    const dist = activeLrcIdx >= 0 ? Math.abs(i - activeLrcIdx) : 99;
-    const cls = i === activeLrcIdx ? "active" : (dist === 1 ? "near" : "");
-    return `<div class="car-lrc-line ${cls}" data-i="${i}"><span class="car-kara-span">${esc(l.text).replace(/\n/g, "<br>")}</span></div>`;
-  }).join("");
-  box.querySelectorAll(".car-lrc-line").forEach((el) => {
-    el.onclick = (e) => {
-      if (Date.now() - _carLastSwipeAt < 340) return;
-      const idx = +el.dataset.i;
-      const l = curLyrics[idx];
-      if (idx !== activeLrcIdx && l && isFinite(audioEl.duration) && audioEl.duration > 0) {
-        e.stopPropagation();
-        audioEl.currentTime = l.t;
-        if (audioEl.paused) audioEl.play().catch(() => {});
-        showCarGestureToast(`已跳转至 ${fmt(l.t)}`, 950);
-      }
-    };
-  });
-  highlightCarLyric(activeLrcIdx);
+  _carLastRenderedIdx = -999;
+  highlightCarLyric(_carDragPreviewIdx >= 0 ? _carDragPreviewIdx : activeLrcIdx, true);
 }
 
-function highlightCarLyric(idx) {
-  const box = $("#carLrcBox");
-  if (!box) return;
-  const lines = box.querySelectorAll(".car-lrc-line");
-  lines.forEach((el, i) => {
-    const active = i === idx;
-    const near = idx >= 0 && Math.abs(i - idx) === 1;
-    el.classList.toggle("active", active);
-    el.classList.toggle("near", near);
-    if (!active) {
-      el.style.transform = "";
-      el.style.removeProperty("--car-kara-pct");
-    }
-  });
-  const cur = box.querySelector(`.car-lrc-line[data-i="${idx}"]`);
-  if (cur) {
-    box.scrollTop = Math.max(0, cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2);
+function highlightCarLyric(idx, force = false) {
+  const currEl = $("#carDualCurr");
+  const nextEl = $("#carDualNext");
+  if (!currEl || !nextEl) return;
+  const isInstrumental = !curLyrics.length || (curLyrics.length <= 2 && /纯音乐|没有填词|请欣赏/.test(curLyrics.map((l) => l.text).join("")));
+  if (isInstrumental) {
+    currEl.innerHTML = `<span class="car-kara-span">${esc(curSong?.name || "纯音乐 · 沉浸伴奏聆听")}</span>`;
+    nextEl.textContent = curSong?.artist ? cleanArtistText(curSong.artist) : "纯音乐 · 沉浸伴奏聆听";
+    return;
   }
+  const safeIdx = idx >= 0 && idx < curLyrics.length ? idx : 0;
+  if (!force && safeIdx === _carLastRenderedIdx) return;
+  _carLastRenderedIdx = safeIdx;
+  const currLine = curLyrics[safeIdx];
+  const nextLine = curLyrics[safeIdx + 1] || null;
+  currEl.innerHTML = `<span class="car-kara-span">${esc(currLine.text).replace(/\n/g, "<br>")}</span>`;
+  nextEl.innerHTML = nextLine ? esc(nextLine.text).replace(/\n/g, "<br>") : "";
+  currEl.classList.remove("car-dual-swap");
+  nextEl.classList.remove("car-dual-swap");
+  void currEl.offsetWidth;
+  currEl.classList.add("car-dual-swap");
+  if (nextLine) nextEl.classList.add("car-dual-swap");
 }
 
 function startCarVisualLoop() {
@@ -2771,38 +2905,63 @@ function startCarVisualLoop() {
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   const tick = (now) => {
     if (!carLyricActive || document.hidden) { _carRafId = 0; return; }
-    const energy = reducedMotion ? 0.12 : sampleCarBeatEnergy(now);
-    const tSec = now / 1000;
-    const box = $("#carLrcBox");
-    const activeEl = box?.querySelector(".car-lrc-line.active");
+    const sample = reducedMotion ? { pitch: 0.45, energy: 0.14 } : sampleCarPitchAndEnergy(now);
+    const targetHue = pitchToBreathHue(sample.pitch, carLyricTheme);
+    // 环形色相最短路径低通滤波，确保音调变化时呼吸灯色彩丝滑过渡
+    let hueDiff = ((targetHue - _carSmoothHue + 540) % 360) - 180;
+    _carSmoothHue = (_carSmoothHue + hueDiff * 0.09 + 360) % 360;
+    _carSmoothEnergy += (sample.energy - _carSmoothEnergy) * 0.16;
 
+    const hue = Math.round(_carSmoothHue);
+    const energy = _carSmoothEnergy;
+    const tSec = now / 1000;
+    const sat = carLyricTheme === "hud" ? 84 : 86;
+    const lum = Math.round(56 + energy * 14);
+    const pitchColor = `hsl(${hue}, ${sat}%, ${lum}%)`;
+    const pitchGlow = `hsla(${hue}, ${sat}%, ${Math.min(72, lum + 4)}%, ${(0.34 + energy * 0.42).toFixed(3)})`;
+    const pitchSoft = `hsla(${hue}, ${sat}%, ${Math.max(38, lum - 8)}%, ${(0.16 + energy * 0.28).toFixed(3)})`;
+
+    const layer = $("#carLyricLayer");
+    if (layer) {
+      layer.style.setProperty("--car-pitch-color", pitchColor);
+      layer.style.setProperty("--car-pitch-glow", pitchGlow);
+      layer.style.setProperty("--car-pitch-soft", pitchSoft);
+      layer.style.setProperty("--car-breath-op", (0.42 + energy * 0.58).toFixed(3));
+    }
+    const dot = $("#carBeatDot");
+    if (dot && !reducedMotion) {
+      dot.style.transform = `scale(${(0.88 + energy * 0.42).toFixed(3)})`;
+    }
+
+    const currEl = $("#carDualCurr");
     if (carLyricTheme === "hud") {
       const bar = $("#carHudMeterBar");
       if (bar) bar.style.height = `${Math.round(18 + energy * 80)}%`;
-      if (activeEl) {
+      if (currEl) {
         let pct = 100;
-        if (activeLrcIdx >= 0 && curLyrics[activeLrcIdx]) {
+        const showIdx = _carDragPreviewIdx >= 0 ? _carDragPreviewIdx : activeLrcIdx;
+        if (showIdx >= 0 && curLyrics[showIdx]) {
           const curT = (audioEl.currentTime || 0) + getLyricOffset(curSong);
-          const startT = curLyrics[activeLrcIdx].t;
-          const endT = curLyrics[activeLrcIdx + 1]?.t ?? (isFinite(audioEl.duration) && audioEl.duration > startT ? audioEl.duration : startT + 4.2);
+          const startT = curLyrics[showIdx].t;
+          const endT = curLyrics[showIdx + 1]?.t ?? (isFinite(audioEl.duration) && audioEl.duration > startT ? audioEl.duration : startT + 4.2);
           const span = Math.max(0.6, endT - startT);
           pct = Math.max(4, Math.min(100, Math.round(((curT - startT) / span) * 100)));
         }
-        activeEl.style.setProperty("--car-kara-pct", pct + "%");
-        activeEl.style.transform = "";
+        currEl.style.setProperty("--car-kara-pct", pct + "%");
+        currEl.style.transform = "";
       }
-    } else if (activeEl && !reducedMotion) {
-      const sc = 1 + energy * (carLyricTheme === "fluid" ? 0.052 : 0.036);
-      activeEl.style.transform = `scale(${sc.toFixed(4)})`;
+    } else if (currEl && !reducedMotion) {
+      const sc = 1 + energy * (carLyricTheme === "fluid" ? 0.048 : 0.036);
+      currEl.style.transform = `scale(${sc.toFixed(4)})`;
     }
 
-    // 顶部迷你对称律动声波（鎏金 / 流体模式）
+    // 顶部迷你对称律动声波（颜色同步音调呼吸灯）
     const mw = $("#carMiniWave");
     if (mw && mw.getContext && carLyricTheme !== "hud") {
       const mCtx = mw.getContext("2d");
       if (mCtx) {
         mCtx.clearRect(0, 0, 60, 20);
-        mCtx.fillStyle = carLyricTheme === "fluid" ? (_carFluidColors?.a || "#8B9EFF") : "#E5B869";
+        mCtx.fillStyle = pitchColor;
         for (let i = 0; i < 11; i++) {
           const dist = 1 - Math.abs(i - 5) / 5.6;
           const bh = (!audioEl.paused && !reducedMotion)
@@ -2813,9 +2972,8 @@ function startCarVisualLoop() {
       }
     }
 
-    // 主背景律动舞台 Canvas
+    // 主背景音调呼吸氛围舞台 Canvas
     const cv = $("#carBgCanvas");
-    const layer = $("#carLyricLayer");
     if (cv && cv.getContext && layer) {
       const rect = layer.getBoundingClientRect();
       const w = Math.max(1, rect.width || 360);
@@ -2828,40 +2986,27 @@ function startCarVisualLoop() {
         cx.save();
         cx.scale(dpr, dpr);
         cx.clearRect(0, 0, w, h);
-        if (carLyricTheme === "amber") {
-          const rad = Math.min(w, h) * (0.36 + energy * 0.22);
-          const g = cx.createRadialGradient(w * 0.5, h * 0.5, 8, w * 0.5, h * 0.5, rad * 1.45);
-          g.addColorStop(0, `rgba(229, 184, 105, ${(0.11 + energy * 0.14).toFixed(3)})`);
-          g.addColorStop(0.55, `rgba(229, 184, 105, ${(0.03 + energy * 0.05).toFixed(3)})`);
-          g.addColorStop(1, "rgba(12, 13, 16, 0)");
-          cx.fillStyle = g;
-          cx.fillRect(0, 0, w, h);
-        } else if (carLyricTheme === "hud") {
-          const g = cx.createLinearGradient(0, 0, w * 0.72, 0);
-          g.addColorStop(0, `rgba(94, 234, 212, ${(0.08 + energy * 0.12).toFixed(3)})`);
-          g.addColorStop(1, "rgba(4, 5, 7, 0)");
-          cx.fillStyle = g;
-          cx.fillRect(0, 0, w, 2);
-        } else {
-          const cA = _carFluidColors?.a || "#8B9EFF";
-          const cB = _carFluidColors?.b || "#26235E";
-          const gx = w * (0.3 + (reducedMotion ? 0 : Math.sin(tSec * 0.55) * 0.09));
-          const g1 = cx.createRadialGradient(gx, h * 0.28, 12, w * 0.35, h * 0.32, Math.max(w, h) * 0.72);
-          g1.addColorStop(0, cB + "BF");
-          g1.addColorStop(1, "rgba(9, 11, 17, 0)");
-          cx.fillStyle = g1;
-          cx.fillRect(0, 0, w, h);
+        // 中心主呼吸光晕（随音调色相变化）
+        const rad = Math.min(w, h) * (0.38 + energy * 0.28);
+        const gCenter = cx.createRadialGradient(w * 0.5, h * 0.48, 8, w * 0.5, h * 0.48, rad * 1.45);
+        gCenter.addColorStop(0, `hsla(${hue}, ${sat}%, ${lum}%, ${(0.12 + energy * 0.18).toFixed(3)})`);
+        gCenter.addColorStop(0.55, `hsla(${(hue + 24) % 360}, ${sat}%, 46%, ${(0.04 + energy * 0.08).toFixed(3)})`);
+        gCenter.addColorStop(1, "rgba(8, 10, 14, 0)");
+        cx.fillStyle = gCenter;
+        cx.fillRect(0, 0, w, h);
 
-          const g2 = cx.createRadialGradient(w * 0.74, h * 0.74, 10, w * 0.74, h * 0.74, Math.min(w, h) * (0.35 + energy * 0.24));
-          g2.addColorStop(0, cA + "3A");
-          g2.addColorStop(1, "rgba(9, 11, 17, 0)");
-          cx.fillStyle = g2;
-          cx.fillRect(0, 0, w, h);
-
+        if (carLyricTheme === "hud") {
+          const gTop = cx.createLinearGradient(0, 0, w * 0.85, 0);
+          gTop.addColorStop(0, `hsla(${hue}, 88%, 62%, ${(0.2 + energy * 0.35).toFixed(3)})`);
+          gTop.addColorStop(1, "rgba(4, 5, 7, 0)");
+          cx.fillStyle = gTop;
+          cx.fillRect(0, 0, w, 3);
+        } else if (carLyricTheme === "fluid") {
+          // 流体频谱底部双层音调声浪
           for (let l = 0; l < 2; l++) {
             cx.beginPath();
             cx.moveTo(0, h);
-            const amp = (14 + energy * 36) * (l === 0 ? 1 : 0.65);
+            const amp = (16 + energy * 42) * (l === 0 ? 1 : 0.65);
             const step = Math.max(10, Math.round(w / 32));
             for (let x = 0; x <= w; x += step) {
               const env = Math.sin((x / w) * Math.PI);
@@ -2870,7 +3015,7 @@ function startCarVisualLoop() {
             }
             cx.lineTo(w, h);
             cx.closePath();
-            cx.fillStyle = l === 0 ? (cA + "30") : (cA + "1C");
+            cx.fillStyle = `hsla(${(hue + l * 22) % 360}, 86%, 62%, ${l === 0 ? "0.22" : "0.13"})`;
             cx.fill();
           }
         }
@@ -2906,21 +3051,64 @@ function bindCarLyricLayerEvents() {
     e.stopPropagation();
     closeCarLyricMode();
   });
+  $("#carDualNext")?.addEventListener("click", (e) => {
+    if (Date.now() - _carLastSwipeAt < 340) return;
+    const nextIdx = (activeLrcIdx >= 0 ? activeLrcIdx : 0) + 1;
+    if (curLyrics[nextIdx]) {
+      e.stopPropagation();
+      seekToLyricIndex(nextIdx);
+      showCarGestureToast(`已跳转至 ${fmt(curLyrics[nextIdx].t)}`, 950);
+    }
+  });
 
   const stage = $("#carLrcStage");
   if (!stage) return;
-  let sx = 0, sy = 0, tracking = false;
+  let sx = 0, sy = 0, tracking = false, axis = "", baseIdx = 0;
   stage.addEventListener("touchstart", (e) => {
     if (e.touches.length !== 1) { tracking = false; return; }
     tracking = true;
+    axis = "";
     sx = e.touches[0].clientX;
     sy = e.touches[0].clientY;
+    baseIdx = activeLrcIdx >= 0 ? activeLrcIdx : 0;
+    _carDragPreviewIdx = -1;
   }, { passive: true });
+  stage.addEventListener("touchmove", (e) => {
+    if (!tracking || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - sx;
+    const dy = e.touches[0].clientY - sy;
+    if (!axis) {
+      if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
+      axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? "x" : "y";
+    }
+    if (axis === "y" && curLyrics.length > 1) {
+      if (e.cancelable) e.preventDefault();
+      // 上滑看后面歌词、下滑看前面歌词，松手直接调整进度
+      const stepLines = Math.round(-dy / 44);
+      const nextPreview = Math.max(0, Math.min(curLyrics.length - 1, baseIdx + stepLines));
+      if (nextPreview !== _carDragPreviewIdx) {
+        _carDragPreviewIdx = nextPreview;
+        highlightCarLyric(nextPreview, true);
+        showCarGestureToast(`松手跳至 ${fmt(curLyrics[nextPreview].t)}`, 2000);
+      }
+    }
+  }, { passive: false });
   stage.addEventListener("touchend", (e) => {
     if (!tracking || !e.changedTouches?.length) return;
     tracking = false;
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
+    if (axis === "y" && _carDragPreviewIdx >= 0) {
+      _carLastSwipeAt = Date.now();
+      const targetIdx = _carDragPreviewIdx;
+      _carDragPreviewIdx = -1;
+      seekToLyricIndex(targetIdx);
+      showCarGestureToast(`已跳转至 ${fmt(curLyrics[targetIdx].t)}`, 1000);
+      axis = "";
+      return;
+    }
+    _carDragPreviewIdx = -1;
+    axis = "";
     if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.35) {
       _carLastSwipeAt = Date.now();
       const step = dx < 0 ? 1 : -1;
@@ -2931,6 +3119,12 @@ function bindCarLyricLayerEvents() {
         showCarGestureToast((step > 0 ? "下一首 · " : "上一首 · ") + (musicQueue[ni]?.name || ""), 1300);
       }
     }
+  }, { passive: true });
+  stage.addEventListener("touchcancel", () => {
+    tracking = false;
+    axis = "";
+    _carDragPreviewIdx = -1;
+    highlightCarLyric(activeLrcIdx, true);
   }, { passive: true });
 
   stage.addEventListener("click", (e) => {
@@ -2963,13 +3157,14 @@ function openCarLyricMode(themeId = "") {
   syncCarLyricPlayState();
   acquireCarWakeLock();
   startCarVisualLoop();
-  showCarGestureToast("单击暂停 · 左右滑屏切歌", 1600);
+  showCarGestureToast("上下滑调进度 · 左右滑切歌 · 单击暂停", 1800);
   return true;
 }
 
 function closeCarLyricMode() {
   if (!carLyricActive) return false;
   carLyricActive = false;
+  _carDragPreviewIdx = -1;
   stopCarVisualLoop();
   releaseCarWakeLock();
   $("#carLyricLayer")?.classList.add("hidden");
@@ -3088,7 +3283,14 @@ function renderMusicPlayer() {
       <div id="mDisc" class="m-disc ${audioEl.paused ? "" : "playing"}">
         ${curSong.pic ? `<img src="${esc(curSong.pic)}" onerror="_imgPh(this,'disc','m-disc-ph')">` : `<div class="m-disc-ph">${ico("disc")}</div>`}
       </div>
-      <div id="lrcBox" class="lrc-box"></div>
+      <div id="lrcWrap" class="lrc-wrap">
+        <div id="lrcSeekGuide" class="lrc-seek-guide" aria-hidden="true">
+          <span id="lrcSeekTime" class="lrc-seek-time">00:00</span>
+          <span class="lrc-seek-line"></span>
+          <button id="lrcSeekGo" class="lrc-seek-go" type="button" aria-label="跳转到该句歌词">${ico("play")} 跳转</button>
+        </div>
+        <div id="lrcBox" class="lrc-box"></div>
+      </div>
       <div class="m-tools">
         <button id="mCarModeBtn" class="m-tool-btn ${carLyricActive ? "active" : ""}" type="button">${ico("car")} 车载</button>
         <button id="mSleepBtn" class="m-tool-btn ${mSleepMode ? "active" : ""}">${ico("clock")} <span id="mSleepTxt">${sleepLabel()}</span></button>

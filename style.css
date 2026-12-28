@@ -626,18 +626,52 @@ input[type="range"]:active::-webkit-slider-thumb {
 .m-disc.playing img, .m-disc.playing .m-disc-ph { animation-play-state: running; }
 .m-disc-ph { background: var(--surface-2); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 40px; }
 
+.lrc-wrap {
+  position: relative; width: 100%; flex: 1 1 auto; min-height: 64px;
+  display: flex; flex-direction: column;
+}
+.lrc-seek-guide {
+  position: absolute; left: 8px; right: 8px; top: 50%; transform: translateY(-50%);
+  z-index: 5; display: flex; align-items: center; gap: 8px;
+  pointer-events: none; opacity: 0; transition: opacity 0.18s ease;
+}
+.lrc-wrap.seeking .lrc-seek-guide {
+  opacity: 1;
+}
+.lrc-seek-time {
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--accent); background: rgba(12, 13, 16, 0.86);
+  padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(229, 184, 105, 0.32);
+  flex-shrink: 0;
+}
+.lrc-seek-line {
+  flex: 1; height: 1px;
+  background: linear-gradient(90deg, rgba(229, 184, 105, 0.45), rgba(255, 255, 255, 0.14), rgba(229, 184, 105, 0.45));
+}
+.lrc-seek-go {
+  pointer-events: auto;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  background: var(--accent); color: var(--accent-ink); border: none; cursor: pointer;
+  box-shadow: 0 2px 12px rgba(229, 184, 105, 0.35); flex-shrink: 0;
+}
+.lrc-seek-go:active { transform: scale(0.94); }
 .lrc-box {
   position: relative; width: 100%; height: clamp(140px, 24vh, 214px); overflow-y: auto; margin: 4px 0 10px;
   padding: 64px 16px; scroll-behavior: smooth; scrollbar-width: none;
   mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent);
   -webkit-mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent);
 }
+.lrc-wrap.seeking .lrc-box { scroll-behavior: auto; }
 .lrc-box::-webkit-scrollbar { display: none; }
 .lrc-line {
   padding: 6px 18px; font-size: 14px; color: var(--muted); opacity: 0.55;
   transform: scale(0.94);
   transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s, color 0.25s, font-size 0.25s;
   cursor: pointer; line-height: 1.55;
+}
+.lrc-line.seeking-target {
+  color: var(--accent); opacity: 0.96; transform: scale(1.04); font-weight: 600;
 }
 .lrc-line.active {
   color: var(--text); opacity: 1; font-size: 17.5px; font-weight: 700;
@@ -1733,12 +1767,17 @@ body.in-mplayer > .mode-pills {
   margin: 4px auto;
   flex-shrink: 0;
 }
+#view.view-mplayer .lrc-wrap {
+  flex: 1 1 auto;
+  min-height: 64px;
+  margin: 2px 0 4px;
+}
 #view.view-mplayer .lrc-box {
   flex: 1 1 auto;
   min-height: 64px;
-  height: auto;
-  margin: 2px 0 4px;
-  padding: 20px 14px;
+  height: 100%;
+  margin: 0;
+  padding: 48px 14px;
 }
 #view.view-mplayer .m-tools {
   flex-shrink: 0;
@@ -3725,19 +3764,22 @@ body.chart-picking { overflow:hidden; }
   #playerLayer:not(.is-fs) #btnPlay { width:44px; height:44px; }
 }
 
-/* ============ v3.2.6 车载全屏放大律动歌词模式（曜石鎏金 / 座舱 HUD / 流体频谱三主题切换） ============ */
+/* ============ v3.2.7 车载全屏上下双行放大歌词 + 音调联动呼吸氛围灯 ============ */
 .car-lyric-layer {
   position: fixed;
   inset: 0;
   z-index: 65;
   display: flex;
   flex-direction: column;
-  background: #0C0D10;
+  background: #090A0E;
   color: #ECEEF2;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  touch-action: pan-y;
+  touch-action: none;
+  --car-pitch-color: hsl(38, 82%, 64%);
+  --car-pitch-glow: hsla(38, 88%, 62%, 0.48);
+  --car-pitch-soft: hsla(38, 85%, 56%, 0.22);
 }
 .car-lyric-layer.hidden {
   display: none !important;
@@ -3746,7 +3788,7 @@ body.chart-picking { overflow:hidden; }
   background: #040507;
 }
 .car-lyric-layer[data-car-theme="fluid"] {
-  background: #090B11;
+  background: #080A10;
 }
 .car-bg-canvas {
   position: absolute;
@@ -3755,6 +3797,18 @@ body.chart-picking { overflow:hidden; }
   height: 100%;
   pointer-events: none;
   z-index: 0;
+}
+/* 四周边缘呼吸氛围灯（随音调色相与响度实时呼吸） */
+.car-ambient-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  box-shadow:
+    inset 0 0 56px var(--car-pitch-soft),
+    inset 0 0 18px var(--car-pitch-glow);
+  opacity: var(--car-breath-op, 0.72);
+  will-change: opacity, box-shadow;
 }
 .car-lrc-head {
   position: relative;
@@ -3774,18 +3828,14 @@ body.chart-picking { overflow:hidden; }
   flex: 1;
 }
 .car-beat-dot {
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   flex-shrink: 0;
   align-self: center;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-  transition: background 0.25s, box-shadow 0.25s;
-}
-.car-lyric-layer[data-car-theme="hud"] .car-beat-dot {
-  background: #5EEAD4;
-  box-shadow: 0 0 12px #5EEAD4;
+  background: var(--car-pitch-color);
+  box-shadow: 0 0 14px var(--car-pitch-color), 0 0 28px var(--car-pitch-glow);
+  will-change: transform, background-color, box-shadow;
 }
 .car-song-title {
   font-size: clamp(17px, 4.2vw, 22px);
@@ -3811,7 +3861,7 @@ body.chart-picking { overflow:hidden; }
   flex-shrink: 0;
 }
 .car-mini-wave {
-  opacity: 0.92;
+  opacity: 0.94;
 }
 .car-lyric-layer[data-car-theme="hud"] .car-mini-wave {
   display: none;
@@ -3838,19 +3888,9 @@ body.chart-picking { overflow:hidden; }
   outline-offset: 2px;
 }
 .car-pill-btn.accent {
-  color: #E5B869;
-  background: rgba(229, 184, 105, 0.15);
-  border-color: rgba(229, 184, 105, 0.36);
-}
-.car-lyric-layer[data-car-theme="hud"] .car-pill-btn.accent {
-  color: #5EEAD4;
-  background: rgba(94, 234, 212, 0.13);
-  border-color: rgba(94, 234, 212, 0.34);
-}
-.car-lyric-layer[data-car-theme="fluid"] .car-pill-btn.accent {
-  color: #F8FAFC;
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--car-pitch-color);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--car-pitch-glow);
 }
 
 .car-lrc-stage {
@@ -3860,7 +3900,8 @@ body.chart-picking { overflow:hidden; }
   min-height: 0;
   display: flex;
   align-items: center;
-  padding-bottom: env(safe-area-inset-bottom);
+  justify-content: center;
+  padding: 0 24px calc(26px + env(safe-area-inset-bottom));
 }
 .car-hud-meter {
   display: none;
@@ -3868,12 +3909,11 @@ body.chart-picking { overflow:hidden; }
   left: 16px;
   top: 50%;
   transform: translateY(-50%);
-  width: 4px;
-  height: 108px;
+  width: 5px;
+  height: 124px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.09);
   overflow: hidden;
-  display: none;
   flex-direction: column;
   justify-content: flex-end;
   z-index: 4;
@@ -3886,74 +3926,72 @@ body.chart-picking { overflow:hidden; }
   width: 100%;
   height: 45%;
   border-radius: 999px;
-  background: #5EEAD4;
-  box-shadow: 0 0 14px #5EEAD4;
-  will-change: height;
+  background: var(--car-pitch-color);
+  box-shadow: 0 0 16px var(--car-pitch-color);
+  will-change: height, background-color;
 }
-.car-lrc-box {
+/* 纯上下两行超大字容器 */
+.car-dual-box {
   width: 100%;
-  height: 100%;
-  overflow-y: auto;
-  scroll-behavior: smooth;
-  scrollbar-width: none;
-  padding: 38vh 24px;
+  max-width: 860px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(22px, 5.2vh, 44px);
   text-align: center;
-  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
 }
-.car-lrc-box::-webkit-scrollbar {
-  display: none;
-}
-.car-lyric-layer[data-car-theme="hud"] .car-lrc-box {
+.car-lyric-layer[data-car-theme="hud"] .car-dual-box {
+  align-items: flex-start;
   text-align: left;
-  padding-left: 36px;
-  padding-right: 22px;
+  padding-left: 20px;
 }
-.car-lrc-line {
-  padding: 12px 6px;
-  font-size: clamp(17.5px, 4.4vw, 22px);
-  line-height: 1.48;
-  font-weight: 500;
-  color: rgba(236, 238, 242, 0.28);
-  cursor: pointer;
-  transform-origin: center center;
-  transition: color 0.28s ease, opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+.car-dual-line {
+  width: 100%;
   overflow-wrap: break-word;
+  transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.car-lyric-layer[data-car-theme="hud"] .car-lrc-line {
-  transform-origin: left center;
-}
-.car-lrc-line.near {
-  color: rgba(236, 238, 242, 0.46);
-}
-.car-lrc-line.active {
-  margin: 14px 0;
-  font-size: clamp(25px, 6.6vw, 35px);
-  line-height: 1.32;
+.car-dual-curr {
+  font-size: clamp(30px, 8.2vw, 48px);
+  line-height: 1.28;
   font-weight: 800;
   letter-spacing: -0.015em;
-  color: #FFF7E8;
-  text-shadow: 0 3px 28px rgba(229, 184, 105, 0.5);
+  color: #FFFDF8;
+  text-shadow: 0 4px 32px var(--car-pitch-glow);
+  transform-origin: center center;
   will-change: transform;
 }
-.car-lyric-layer[data-car-theme="fluid"] .car-lrc-line.active {
-  color: #FFFFFF;
-  text-shadow: 0 4px 30px var(--car-fluid-glow, rgba(139, 158, 255, 0.58));
-}
-.car-lyric-layer[data-car-theme="hud"] .car-lrc-line.active {
+.car-lyric-layer[data-car-theme="hud"] .car-dual-curr {
+  transform-origin: left center;
   text-shadow: none;
-  color: #F8FAFC;
 }
-.car-lyric-layer[data-car-theme="hud"] .car-lrc-line.active > .car-kara-span {
+.car-lyric-layer[data-car-theme="hud"] .car-dual-curr > .car-kara-span {
   background-image: linear-gradient(
     90deg,
-    #5EEAD4 0%,
-    #F8FAFC var(--car-kara-pct, 100%),
+    var(--car-pitch-color) 0%,
+    #FFFFFF var(--car-kara-pct, 100%),
     rgba(248, 250, 252, 0.28) calc(var(--car-kara-pct, 100%) + 8%)
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+.car-dual-next {
+  font-size: clamp(21px, 5.6vw, 31px);
+  line-height: 1.38;
+  font-weight: 600;
+  color: rgba(236, 238, 242, 0.44);
+  cursor: pointer;
+}
+.car-dual-next:empty {
+  display: none;
+}
+@keyframes carDualIn {
+  from { opacity: 0.25; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.car-dual-swap {
+  animation: carDualIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .car-gesture-toast {
   position: absolute;
@@ -3966,7 +4004,7 @@ body.chart-picking { overflow:hidden; }
   font-size: 13.5px;
   font-weight: 600;
   color: #F8FAFC;
-  background: rgba(15, 18, 25, 0.82);
+  background: rgba(15, 18, 25, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -3974,14 +4012,10 @@ body.chart-picking { overflow:hidden; }
   white-space: nowrap;
 }
 @media (orientation: landscape) {
-  .car-lrc-box {
-    padding: 32vh 40px;
+  .car-dual-curr {
+    font-size: clamp(34px, 5.4vw, 54px);
   }
-  .car-lyric-layer[data-car-theme="hud"] .car-lrc-box {
-    padding-left: 52px;
-    padding-right: 40px;
-  }
-  .car-lrc-line.active {
-    font-size: clamp(26px, 4.6vw, 38px);
+  .car-dual-next {
+    font-size: clamp(22px, 3.6vw, 34px);
   }
 }

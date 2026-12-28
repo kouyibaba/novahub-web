@@ -1,7 +1,7 @@
 {
-  "version": "v3.2.6",
-  "build": 2026122601,
-  "notes": "新增车载歌词模式（支持「曜石鎏金 / 座舱 HUD / 封面流体」三套放大律动风格一键切换、屏幕常亮与盲操切歌），支持底部歌曲播放器 Dock 左右跟手滑动切换上下首。",
+  "version": "v3.2.7",
+  "build": 2026122801,
+  "notes": "车载歌词升级为纯上下两行超大字模式与随音调实时变色的四周氛围呼吸灯，支持车载上下滑调进度；修复播放器拖动歌词立刻弹回的问题，新增拖动时间准星与一键跳转。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "332fbf5574033ec39d054fb9d0b34c1819934707a0f851f4c3be2c692ad77d7d",
-    "style.css": "b2cb54231b58eb00f54d4c45ad62ee4e997b645031b2d45ac38bcf44b385bee1",
-    "app.js": "aaf39d6c5879fcf4b216577ade2a5e4ba78e3eee635c64a1d6d1ff6c3b7b9588",
+    "index.html": "2557932b55f22efce5cbb710d5ae8b74989f9563945358c3c140cea8acc3712c",
+    "style.css": "1e1389a68a13b659d3b7cd33b2cd28619d7fe135ba66fbe274b7d1fbbe50dbad",
+    "app.js": "ae3d9389e135abbc0e2299fc4e82624904ec9e3936c56a06298281bb3bc35ce6",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",

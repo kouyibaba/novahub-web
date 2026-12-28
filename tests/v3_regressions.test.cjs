@@ -2231,7 +2231,7 @@ test("包含自定义首页布局对象数组、缺省字段影视库、数字�
   assert.equal(v2Dest.read("music_favs").length, 1);
 });
 
-test("车载歌词模式支持三风格（鎏金 / HUD / 流体）循环切换与持久化、返回键优先退出、舞台左右滑切歌", async () => {
+test("车载歌词模式支持纯上下两行放大、音调变色呼吸灯、上下滑调进度、左右滑切歌与返回退出", async () => {
   const { ctx, run, read, element, emit } = fixture({ mode: "music" });
   const queue = [
     { id: "1", name: "晴天", artist: "周杰伦", source: "netease" },
@@ -2248,8 +2248,15 @@ test("车载歌词模式支持三风格（鎏金 / HUD / 流体）循环切换�
     musicQueue = ${JSON.stringify(queue)};
     curSongIdx = 1;
     curSong = musicQueue[1];
-    curLyrics = [{ t: 0, text: "风到这里就是粘" }, { t: 4, text: "雨到了这里缠成线" }];
+    curLyrics = [
+      { t: 0, text: "风到这里就是粘" },
+      { t: 4, text: "雨到了这里缠成线" },
+      { t: 9, text: "圈圈圆圆圈圈" },
+      { t: 15, text: "深深看你的脸" }
+    ];
     activeLrcIdx = 1;
+    audioEl.duration = 200;
+    audioEl.currentTime = 4;
   `);
 
   const layer = element("#carLyricLayer");
@@ -2264,7 +2271,14 @@ test("车载歌词模式支持三风格（鎏金 / HUD / 流体）循环切换�
   assert.equal(run("carLyricActive"), true);
   assert.equal(layerHidden, false);
   assert.equal(element("#carSongTitle").textContent, "江南");
-  assert.match(element("#carLrcBox").innerHTML, /雨到了这里缠成线/);
+  // 验证仅渲染上下两行大字（上行当前句 + 下行下一句预告）
+  assert.match(element("#carDualCurr").innerHTML, /雨到了这里缠成线/);
+  assert.match(element("#carDualNext").innerHTML, /圈圈圆圆圈圈/);
+
+  // 验证呼吸灯色相随音调高低明显变化（低音 vs 高音）
+  const lowHue = ctx.pitchToBreathHue(0.1, "amber");
+  const highHue = ctx.pitchToBreathHue(0.92, "amber");
+  assert.ok(Math.abs(highHue - lowHue) > 80, "音调高低应驱动呼吸灯色相显著变化");
 
   // 切换三套车载风格：amber -> hud -> fluid -> amber，且自动写入 m_car_theme
   assert.equal(ctx.cycleCarLyricTheme(), "hud");
@@ -2274,6 +2288,13 @@ test("车载歌词模式支持三风格（鎏金 / HUD / 流体）循环切换�
   assert.equal(layerAttr, "fluid");
   assert.equal(ctx.cycleCarLyricTheme(), "amber");
   assert.equal(layerAttr, "amber");
+
+  // 车载舞台上滑调整歌词进度（从第 1 句向前滑 2 句到第 3 句 t=15s）
+  await emit("#carLrcStage", "touchstart", { touches: [{ clientX: 180, clientY: 420 }] });
+  await emit("#carLrcStage", "touchmove", { touches: [{ clientX: 182, clientY: 325 }], cancelable: true, preventDefault: noop });
+  await emit("#carLrcStage", "touchend", { changedTouches: [{ clientX: 182, clientY: 325 }] });
+  assert.equal(run("audioEl.currentTime"), 15);
+  assert.equal(run("activeLrcIdx"), 3);
 
   // 车载舞台左滑切下一首 (idx=2)，右滑切上一首 (idx=1)
   await emit("#carLrcStage", "touchstart", { touches: [{ clientX: 240, clientY: 300 }] });
@@ -2290,6 +2311,56 @@ test("车载歌词模式支持三风格（鎏金 / HUD / 流体）循环切换�
   assert.equal(ctx.requestAppBack(), true);
   assert.equal(run("carLyricActive"), false);
   assert.equal(layerHidden, true);
+});
+
+test("普通播放器拖动歌词时暂停自动滚回，显示目标时间并可点击准星按钮精准跳转", async () => {
+  const { ctx, run, element, emit } = fixture({ mode: "music" });
+  run(`
+    curSong = { id: "1", name: "晴天", artist: "周杰伦", source: "netease" };
+    curLyrics = [
+      { t: 0, text: "第一句" },
+      { t: 12, text: "第二句" },
+      { t: 28, text: "第三句" }
+    ];
+    activeLrcIdx = 0;
+    audioEl.duration = 240;
+    audioEl.currentTime = 2;
+  `);
+
+  const box = element("#lrcBox");
+  const lines = [
+    { dataset: { i: "0" }, offsetTop: 60, clientHeight: 30, classList: { toggle: noop, remove: noop } },
+    { dataset: { i: "1" }, offsetTop: 120, clientHeight: 30, classList: { toggle: noop, remove: noop } },
+    { dataset: { i: "2" }, offsetTop: 180, clientHeight: 30, classList: { toggle: noop, remove: noop } },
+  ];
+  box.clientHeight = 160;
+  box.scrollTop = 0;
+  box.querySelectorAll = (sel) => (sel.includes("lrc-line") ? lines : []);
+  box.querySelector = (sel) => {
+    const m = sel.match(/data-i="(\d+)"/);
+    return m ? lines[+m[1]] : null;
+  };
+
+  ctx.bindLrcBoxSeekHandlers();
+  // 用户手指按下并拖动歌词到第 3 句（offsetTop=180 => centerY=195 => scrollTop=115）
+  await emit("#lrcBox", "touchstart", {});
+  box.scrollTop = 115;
+  await emit("#lrcBox", "scroll", {});
+  await emit("#lrcBox", "touchend", {});
+
+  assert.equal(run("_lrcUserSeeking"), true);
+  assert.equal(run("_lrcSeekTargetIdx"), 2);
+  assert.equal(element("#lrcSeekTime").textContent, "00:28");
+
+  // 歌曲继续播放触发 highlightLyric(1) 时，绝对不允许把用户拖到的 scrollTop=115 拉回去
+  ctx.highlightLyric(1);
+  assert.equal(box.scrollTop, 115);
+
+  // 点击准星跳转按钮，立刻跳至第 3 句时间 28s 并退出拖动状态
+  await emit("#lrcSeekGo", "click", { stopPropagation: noop });
+  assert.equal(run("audioEl.currentTime"), 28);
+  assert.equal(run("activeLrcIdx"), 2);
+  assert.equal(run("_lrcUserSeeking"), false);
 });
 
 test("底部悬浮播放器 Dock (#miniBar) 左滑切下一首、右滑切上一首，短滑自动回弹不误触", async () => {
