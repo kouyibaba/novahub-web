@@ -10,8 +10,8 @@ android {
         applicationId "com.novahub.app"
         minSdk 24
         targetSdk 34
-        versionCode 24
-        versionName "3.2.5"
+        versionCode 25
+        versionName "3.2.6"
     }
 
     signingConfigs {
