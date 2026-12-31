@@ -2498,13 +2498,20 @@ test("车载模式支持全主题歌词进度覆盖、逐字YRC解析、双行�
   assert.ok(props.has("--car-kara-pct"), "默认 amber 主题也必须更新歌词覆盖进度");
   assert.notEqual(props.get("--car-kara-pct"), "0%");
 
-  // 5. APK 内置本机后台存在时，setAudioSource 自动切换本机 CORS 代理并开启频谱分析资格
+  // 5. APK 内置同源 HTTPS 拦截代理存在时，setAudioSource 自动切换同源地址且不触发 Mixed Content
   const audio = element("audio");
-  ctx.NovaNative = { getLocalMediaUrl: (u) => "http://127.0.0.1:45678/local/tok/m/m101/track.mp3?src=" + encodeURIComponent(u) };
+  ctx.NovaNative = { getLocalMediaUrl: () => "https://kouyibaba.github.io/novahub-web/__nh_local__/tok/m/m101/track.mp3" };
   const proxiedUrl = ctx.setAudioSource("https://cdn.example.com/song.mp3");
-  assert.ok(proxiedUrl.startsWith("http://127.0.0.1:45678/local/"));
-  assert.equal(audio.crossOrigin, "anonymous");
+  assert.ok(proxiedUrl.startsWith("https://kouyibaba.github.io/novahub-web/__nh_local__/"));
+  assert.equal(audio.crossOrigin, null);
   assert.equal(ctx.isAudioAnalyserEligible(proxiedUrl), true);
+
+  // 兼容旧版 v3.2.8 返回的 http://127.0.0.1 在 HTTPS 页面下自动回退直连，避免 Mixed Content 拦截播放
+  ctx.NovaNative = { getLocalMediaUrl: () => "http://127.0.0.1:45678/local/tok/m/m101/track.mp3" };
+  const legacyUrl = ctx.setAudioSource("https://cdn.example.com/song.mp3");
+  assert.equal(legacyUrl, "https://cdn.example.com/song.mp3");
+  assert.equal(audio.crossOrigin, null);
+  assert.equal(ctx.isAudioAnalyserEligible(legacyUrl), false);
 
   // 纯网页无本机后台时保持直连外链，不强行设置 crossOrigin
   ctx.NovaNative = null;

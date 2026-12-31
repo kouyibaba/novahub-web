@@ -1,7 +1,7 @@
 {
   "version": "v3.2.9",
-  "build": 2026123104,
-  "notes": "车载模式保持局部声波条与节拍点灵敏律动，背景光晕平滑过渡不闪屏；APK 内置本机后台服务支持实时频谱。",
+  "build": 2026123105,
+  "notes": "修复 APK 音频代理触发 HTTPS Mixed Content 导致歌曲提示受限的问题，改用同源 HTTPS 拦截代理兼顾流畅播放与实时频谱。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "c84315ca6cd98ba1faaf33a7dbcaa7877d9ebb1e58de15ec62efd44a106f6711",
+    "index.html": "eb9dc843b3ed528530f41be59f698591e5a881d43562a27e72a737315a5980fa",
     "style.css": "1119bc574eb0caedb718af75694a3875015dc3e4965f7941bccf35618b5c006e",
-    "app.js": "f74b50d6300afd2abba2558072fac6bc7a99b66561a78cf0c54c38e275e10d11",
+    "app.js": "55a7fc4b2b10386782fd9495e25674c438fe0f877adbd0b0b8cbdca3c639cee5",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",

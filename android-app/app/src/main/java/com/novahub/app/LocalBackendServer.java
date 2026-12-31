@@ -32,6 +32,27 @@ public final class LocalBackendServer {
     private static final String DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36";
 
+    public static final String SAME_ORIGIN_PREFIX = "https://" + NativeHttpPolicy.ORIGIN_HOST
+            + NativeHttpPolicy.BASE_PATH + "__nh_local__/";
+
+    /** 供 WebViewClient.shouldInterceptRequest 消费的同源媒体响应描述（无 Android SDK 依赖） */
+    public static final class InterceptedMedia {
+        public final String mimeType;
+        public final int statusCode;
+        public final String reasonPhrase;
+        public final Map<String, String> headers;
+        public final InputStream stream;
+
+        InterceptedMedia(String mimeType, int statusCode, String reasonPhrase,
+                         Map<String, String> headers, InputStream stream) {
+            this.mimeType = mimeType;
+            this.statusCode = statusCode;
+            this.reasonPhrase = reasonPhrase;
+            this.headers = headers;
+            this.stream = stream;
+        }
+    }
+
     /** 允许在单元测试中注入自定义校验器的策略接口（生产默认使用 NativeHttpPolicy.isAllowedTargetUrl） */
     interface UrlValidator {
         boolean isAllowed(String url);
@@ -91,18 +112,136 @@ public final class LocalBackendServer {
         return ensureStarted();
     }
 
-    /** 为外链音频/媒体生成带本机 CORS 头的回环代理地址 */
+    /** 为外链音频/媒体生成同源 HTTPS 拦截地址（https://kouyibaba.github.io/novahub-web/__nh_local__/...），避免 Mixed Content 拦截 */
     public String registerMediaUrl(String rawTargetUrl) {
         if (!urlValidator.isAllowed(rawTargetUrl)) return "";
         String base = ensureStarted();
         if (base.isEmpty()) return "";
         String cleanUrl = rawTargetUrl.trim();
         String routeId;
+        String token;
         synchronized (lock) {
             if (sessionToken.isEmpty()) return "";
+            token = sessionToken;
             routeId = mapUrlLocked(cleanUrl);
         }
-        return base + "/m/" + routeId + "/" + inferAudioFileName(cleanUrl);
+        return SAME_ORIGIN_PREFIX + token + "/m/" + routeId + "/" + inferAudioFileName(cleanUrl);
+    }
+
+    /** 判断并处理来自 WebViewClient.shouldInterceptRequest 的同源媒体流请求 */
+    public InterceptedMedia openInterceptedMedia(String requestUrl, String rawMethod, Map<String, String> requestHeaders) {
+        if (requestUrl == null || !requestUrl.startsWith(SAME_ORIGIN_PREFIX)) return null;
+        String rest = requestUrl.substring(SAME_ORIGIN_PREFIX.length());
+        int q = rest.indexOf('?');
+        if (q >= 0) rest = rest.substring(0, q);
+        String[] segs = rest.split("/");
+        // 期望路径：<token>/m/<routeId>/<fileName>
+        if (segs.length < 3 || !"m".equals(segs[1])) {
+            return emptyErrorResponse(404, "Not Found");
+        }
+        String reqToken = segs[0];
+        String activeToken;
+        String targetUrl;
+        synchronized (lock) {
+            activeToken = sessionToken;
+            targetUrl = idToUrl.get(segs[2]);
+        }
+        if (activeToken.isEmpty() || !activeToken.equals(reqToken)) {
+            return emptyErrorResponse(403, "Forbidden");
+        }
+        if (targetUrl == null || !urlValidator.isAllowed(targetUrl)) {
+            return emptyErrorResponse(404, "Not Found");
+        }
+
+        String method = (rawMethod == null || rawMethod.trim().isEmpty())
+                ? "GET" : rawMethod.trim().toUpperCase(Locale.US);
+        String rangeHeader = findHeaderIgnoreCase(requestHeaders, "Range");
+        try {
+            String currentUrl = targetUrl;
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                if (!urlValidator.isAllowed(currentUrl)) {
+                    return emptyErrorResponse(403, "Forbidden");
+                }
+                HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(25000);
+                conn.setRequestMethod(method);
+                conn.setRequestProperty("User-Agent", DEFAULT_UA);
+                conn.setRequestProperty("Accept", "*/*");
+                if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                    conn.setRequestProperty("Range", rangeHeader);
+                }
+
+                int code = conn.getResponseCode();
+                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && hop < MAX_REDIRECTS) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc != null && !loc.trim().isEmpty()) {
+                        currentUrl = new URL(new URL(currentUrl), loc.trim()).toString();
+                        continue;
+                    }
+                    return emptyErrorResponse(502, "Bad Gateway");
+                }
+
+                if (code >= 400 || code < 200) {
+                    conn.disconnect();
+                    return emptyErrorResponse(code >= 400 ? code : 502, "Upstream Error");
+                }
+
+                String safeMime = resolveAudioMime(conn.getContentType(), currentUrl);
+                long contentLength = conn.getContentLengthLong();
+                String contentRange = conn.getHeaderField("Content-Range");
+                String acceptRanges = conn.getHeaderField("Accept-Ranges");
+
+                Map<String, String> headers = new LinkedHashMap<>();
+                headers.put("Content-Type", safeMime);
+                headers.put("Accept-Ranges", (acceptRanges != null && !acceptRanges.isEmpty()) ? acceptRanges : "bytes");
+                if (contentLength >= 0) headers.put("Content-Length", String.valueOf(contentLength));
+                if (contentRange != null && !contentRange.isEmpty()) headers.put("Content-Range", contentRange);
+                headers.put("Access-Control-Allow-Origin", "*");
+                headers.put("Cache-Control", "no-store");
+
+                String reason = code == 206 ? "Partial Content" : "OK";
+                if ("HEAD".equals(method)) {
+                    conn.disconnect();
+                    return new InterceptedMedia(safeMime, code, reason, headers,
+                            new java.io.ByteArrayInputStream(new byte[0]));
+                }
+                final HttpURLConnection activeConn = conn;
+                InputStream wrapped = new java.io.FilterInputStream(conn.getInputStream()) {
+                    @Override
+                    public void close() throws IOException {
+                        try {
+                            super.close();
+                        } finally {
+                            activeConn.disconnect();
+                        }
+                    }
+                };
+                return new InterceptedMedia(safeMime, code, reason, headers, wrapped);
+            }
+            return emptyErrorResponse(502, "Too Many Redirects");
+        } catch (Throwable e) {
+            return emptyErrorResponse(502, "Bad Gateway");
+        }
+    }
+
+    private static InterceptedMedia emptyErrorResponse(int code, String reason) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Cache-Control", "no-store");
+        return new InterceptedMedia("audio/mpeg", code, reason, headers,
+                new java.io.ByteArrayInputStream(new byte[0]));
+    }
+
+    private static String findHeaderIgnoreCase(Map<String, String> headers, String name) {
+        if (headers == null || name == null) return null;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() != null && name.equalsIgnoreCase(e.getKey())) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     /** 关闭本机后台服务与所有工作线程 */

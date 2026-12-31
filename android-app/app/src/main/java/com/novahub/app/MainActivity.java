@@ -144,6 +144,14 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 WebResourceResponse localResp = WebAssetManager.intercept(MainActivity.this, request);
                 if (localResp != null) return localResp;
+                if (trustedMainPage && localBackendServer != null && request != null && request.getUrl() != null) {
+                    LocalBackendServer.InterceptedMedia media = localBackendServer.openInterceptedMedia(
+                            request.getUrl().toString(), request.getMethod(), request.getRequestHeaders());
+                    if (media != null) {
+                        return new WebResourceResponse(media.mimeType, null,
+                                media.statusCode, media.reasonPhrase, media.headers, media.stream);
+                    }
+                }
                 if (trustedMainPage && !request.isForMainFrame() && "GET".equals(request.getMethod())) {
                     String url = request.getUrl().toString();
                     if (DoubanPoster.accepts(url)) {

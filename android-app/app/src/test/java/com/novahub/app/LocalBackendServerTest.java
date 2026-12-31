@@ -81,14 +81,18 @@ public class LocalBackendServerTest {
             try {
                 String upstreamUrl = "http://127.0.0.1:" + upstream.getLocalPort() + "/song.flac?token=1";
                 String proxied = srv.registerMediaUrl(upstreamUrl);
+                assertTrue(proxied.startsWith(LocalBackendServer.SAME_ORIGIN_PREFIX));
                 assertTrue(proxied.endsWith("/track.flac"));
 
-                HttpURLConnection conn = (HttpURLConnection) new URL(proxied).openConnection();
-                conn.setRequestProperty("Range", "bytes=0-9");
-                assertEquals(206, conn.getResponseCode());
-                assertEquals("*", conn.getHeaderField("Access-Control-Allow-Origin"));
-                assertEquals("bytes 0-9/19", conn.getHeaderField("Content-Range"));
-                assertEquals("ID3-MOCK-A", readUtf8(conn.getInputStream()));
+                java.util.Map<String, String> reqHeaders = new java.util.HashMap<>();
+                reqHeaders.put("Range", "bytes=0-9");
+                LocalBackendServer.InterceptedMedia media = srv.openInterceptedMedia(proxied, "GET", reqHeaders);
+                assertNotNull(media);
+                assertEquals(206, media.statusCode);
+                assertEquals("*", media.headers.get("Access-Control-Allow-Origin"));
+                assertEquals("bytes 0-9/19", media.headers.get("Content-Range"));
+                assertEquals("ID3-MOCK-A", readUtf8(media.stream));
+                media.stream.close();
             } finally {
                 srv.shutdown();
             }

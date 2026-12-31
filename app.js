@@ -1478,7 +1478,7 @@ function ensureHttpsAudio(u) {
   return s;
 }
 
-/** 为音频元素设置播放地址：在 APK 内优先走本机 CORS 回环代理，使 WebAudio 能读取真实音频频谱 */
+/** 为音频元素设置播放地址：在 APK 内优先使用同源 HTTPS 拦截代理，避免 Mixed Content 拦截 */
 function setAudioSource(rawUrl) {
   const cleanUrl = String(rawUrl || "").trim();
   if (!cleanUrl) {
@@ -1491,24 +1491,27 @@ function setAudioSource(rawUrl) {
   }
   audioEl._rawUrl = cleanUrl;
   let targetUrl = cleanUrl;
-  let useCors = false;
-  if (cleanUrl.startsWith("blob:") || cleanUrl.startsWith(location.origin)) {
-    // 离线缓存或同源流原生支持频谱分析，无需跨域代理
+  let proxiedFlag = false;
+  const pageOrigin = (location.origin && location.origin !== "null") ? location.origin : "";
+  if (cleanUrl.startsWith("blob:") || (pageOrigin && cleanUrl.startsWith(pageOrigin))) {
+    // 离线缓存或同源流原生支持频谱分析，无需代理
   } else if (window.NovaNative && typeof window.NovaNative.getLocalMediaUrl === "function") {
     try {
       const proxied = String(window.NovaNative.getLocalMediaUrl(cleanUrl) || "").trim();
-      if (proxied && proxied.startsWith("http://127.0.0.1:")) {
+      const sameOriginProxy = (pageOrigin && proxied.startsWith(pageOrigin))
+        || proxied.startsWith("https://kouyibaba.github.io/novahub-web/__nh_local__/");
+      // 仅使用同源 HTTPS 拦截地址（v3.2.9+），或同协议地址；跳过旧版 v3.2.8 在 HTTPS 下会触发 Mixed Content 的 http://127.0.0.1
+      if (proxied && (sameOriginProxy || location.protocol !== "https:")) {
         targetUrl = proxied;
-        useCors = true;
+        proxiedFlag = true;
       }
     } catch {}
   }
-  audioEl._localProxied = useCors;
-  if (useCors) {
+  audioEl._localProxied = proxiedFlag;
+  audioEl.removeAttribute?.("crossorigin");
+  try { audioEl.crossOrigin = null; } catch {}
+  if (proxiedFlag && targetUrl.startsWith("http://")) {
     audioEl.crossOrigin = "anonymous";
-  } else {
-    audioEl.removeAttribute?.("crossorigin");
-    try { audioEl.crossOrigin = null; } catch {}
   }
   audioEl.src = targetUrl;
   return targetUrl;
@@ -1516,7 +1519,9 @@ function setAudioSource(rawUrl) {
 
 function isAudioAnalyserEligible(src) {
   if (!src) return false;
-  if (src.startsWith("blob:") || src.startsWith(location.origin)) return true;
+  const pageOrigin = (location.origin && location.origin !== "null") ? location.origin : "";
+  if (src.startsWith("blob:") || (pageOrigin && src.startsWith(pageOrigin))
+      || src.startsWith("https://kouyibaba.github.io/novahub-web/__nh_local__/")) return true;
   if (src.startsWith("http://127.0.0.1:") && audioEl._localProxied) return true;
   return false;
 }
@@ -1834,7 +1839,6 @@ async function playSongFromList(list, idx, openPlayerView = false) {
   const lrcTrack = song._resolvedTrack || song;
   loadSongLyrics(lrcTrack, token, song);
   setAudioSource(playUrl);
-  if (carLyricActive) ensureCarAudioAnalyser();
   audioEl.currentTime = 0;
   audioEl.load();
   audioEl.play().then(() => {
