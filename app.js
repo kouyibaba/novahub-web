@@ -1041,6 +1041,31 @@ function parseLrc(raw) {
   }
   const map = new Map();
   String(raw).split(/\r?\n/).forEach((line) => {
+    // 支持网易云 YRC 逐字歌词格式：[lineStartMs,lineDurMs](wordStartMs,wordDurMs,0)词...
+    const yrcHead = line.match(/^\[(\d+),(\d+)\](.+)$/);
+    if (yrcHead && /\(\d+,\d+,\d+\)/.test(yrcHead[3])) {
+      const lineT = Math.max(0, Number(((Number(yrcHead[1]) / 1000) + offsetSec).toFixed(3)));
+      const lineEnd = Math.max(lineT + 0.3, Number((((Number(yrcHead[1]) + Number(yrcHead[2])) / 1000) + offsetSec).toFixed(3)));
+      const words = [];
+      let plain = "";
+      const wordRe = /\((\d+),(\d+),\d+\)([^(]*)/g;
+      let wm;
+      while ((wm = wordRe.exec(yrcHead[3])) !== null) {
+        const wText = wm[3];
+        if (!wText) continue;
+        plain += wText;
+        words.push({
+          t: Math.max(0, Number(((Number(wm[1]) / 1000) + offsetSec).toFixed(3))),
+          d: Math.max(0.05, Number(wm[2]) / 1000),
+          text: wText,
+        });
+      }
+      const cleanText = plain.trim();
+      if (!cleanText || !words.length) return;
+      map.set(lineT, { t: lineT, end: lineEnd, text: cleanText, words });
+      return;
+    }
+
     const tags = [...line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
     if (!tags.length) return;
     const text = line.replace(/\[[^\]]+\]/g, "").trim();
@@ -1048,10 +1073,11 @@ function parseLrc(raw) {
     tags.forEach((m) => {
       const ms = m[3] ? (m[3].length === 1 ? Number(m[3]) * 100 : m[3].length === 2 ? Number(m[3]) * 10 : Number(m[3])) / 1000 : 0;
       const t = Math.max(0, Number((Number(m[1]) * 60 + Number(m[2]) + ms + offsetSec).toFixed(2)));
-      map.set(t, map.has(t) ? map.get(t) + "\n" + text : text);
+      const prev = map.get(t);
+      map.set(t, prev ? { t, text: prev.text + "\n" + text } : { t, text });
     });
   });
-  return [...map.entries()].map(([t, text]) => ({ t, text })).sort((a, b) => a.t - b.t);
+  return [...map.values()].sort((a, b) => a.t - b.t);
 }
 
 
@@ -2741,12 +2767,162 @@ function ensureCarAudioAnalyser() {
   }
 }
 
+function isCarInstrumental() {
+  return !curLyrics.length || (curLyrics.length <= 2 && /纯音乐|没有填词|请欣赏/.test(curLyrics.map((l) => l.text).join("")));
+}
+
+function splitCarLineSegPcts(text, linePct) {
+  const segs = String(text || "").split("\n");
+  if (segs.length <= 1) return [linePct];
+  const weights = segs.map((s) => Math.max(1, s.replace(/\s+/g, "").length));
+  const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+  let passed = 0;
+  return weights.map((w) => {
+    const segStart = (passed / totalW) * 100;
+    passed += w;
+    const segEnd = (passed / totalW) * 100;
+    if (linePct <= segStart) return 0;
+    if (linePct >= segEnd) return 100;
+    return Math.round(((linePct - segStart) / Math.max(0.01, segEnd - segStart)) * 100);
+  });
+}
+
+/** 根据当前音频时间精确计算歌词索引、逐字/逐句覆盖进度以及歌词节拍脉冲 */
+function computeCarLyricState(curT) {
+  if (isCarInstrumental()) {
+    return {
+      instrumental: true,
+      liveIdx: -1,
+      showIdx: -1,
+      linePct: 100,
+      segPcts: [100],
+      inSinging: !audioEl.paused,
+      linePulse: 0,
+      wordPulse: 0,
+      syllableDensity: 0.35,
+      lineProgress: 0.5,
+    };
+  }
+  let liveIdx = -1;
+  for (let i = 0; i < curLyrics.length; i++) {
+    if (curT >= curLyrics[i].t) liveIdx = i; else break;
+  }
+  const previewing = _carDragPreviewIdx >= 0 && _carDragPreviewIdx < curLyrics.length;
+  const showIdx = previewing ? _carDragPreviewIdx : liveIdx;
+
+  // 前奏尚未进入第一句歌词：覆盖进度必须停在 0%，避免整句提前全亮
+  if (showIdx < 0) {
+    const waitLeft = curLyrics[0].t - curT;
+    const preBeat = waitLeft <= 1.2 ? Math.max(0, 1 - waitLeft / 1.2) * 0.45 : 0;
+    return {
+      instrumental: false,
+      liveIdx,
+      showIdx: -1,
+      linePct: 0,
+      segPcts: splitCarLineSegPcts(curLyrics[0]?.text, 0),
+      inSinging: false,
+      linePulse: preBeat,
+      wordPulse: 0,
+      syllableDensity: 0.22,
+      lineProgress: 0,
+    };
+  }
+
+  const line = curLyrics[showIdx];
+  if (previewing) {
+    return {
+      instrumental: false,
+      liveIdx,
+      showIdx,
+      linePct: 100,
+      segPcts: splitCarLineSegPcts(line.text, 100),
+      inSinging: false,
+      linePulse: 0.4,
+      wordPulse: 0,
+      syllableDensity: 0.45,
+      lineProgress: 1,
+    };
+  }
+
+  const startT = line.t;
+  const nextT = curLyrics[showIdx + 1]?.t ?? (isFinite(audioEl.duration) && audioEl.duration > startT ? audioEl.duration : startT + 4.2);
+  const totalSpan = Math.max(0.45, nextT - startT);
+  const elapsed = Math.max(0, curT - startT);
+
+  // 若存在逐字时间戳 (YRC)，直接按字时间精确踩点
+  if (Array.isArray(line.words) && line.words.length) {
+    const totalChars = line.words.reduce((s, w) => s + Math.max(1, w.text.trim().length), 0) || 1;
+    let doneChars = 0;
+    let activeWord = null;
+    for (const w of line.words) {
+      const wLen = Math.max(1, w.text.trim().length);
+      if (curT >= w.t + w.d) {
+        doneChars += wLen;
+      } else if (curT >= w.t) {
+        doneChars += wLen * Math.max(0, Math.min(1, (curT - w.t) / Math.max(0.05, w.d)));
+        activeWord = w;
+        break;
+      } else {
+        break;
+      }
+    }
+    const lastW = line.words[line.words.length - 1];
+    const singEnd = Math.max(line.end || 0, lastW.t + lastW.d);
+    const linePct = Math.max(0, Math.min(100, Math.round((doneChars / totalChars) * 100)));
+    const inSinging = curT <= singEnd + 0.25;
+    const linePulse = Math.exp(-elapsed * 4.5);
+    const wordPulse = activeWord
+      ? Math.pow(Math.max(0, 1 - Math.min(1, (curT - activeWord.t) / Math.max(0.14, activeWord.d)) * 1.45), 1.7)
+      : (inSinging ? 0.12 : 0);
+    const sylDensity = Math.max(0.15, Math.min(1, totalChars / Math.max(1.2, (singEnd - startT) * 6.2)));
+    return {
+      instrumental: false,
+      liveIdx,
+      showIdx,
+      linePct,
+      segPcts: splitCarLineSegPcts(line.text, linePct),
+      inSinging,
+      linePulse,
+      wordPulse,
+      syllableDensity: sylDensity,
+      lineProgress: linePct / 100,
+    };
+  }
+
+  // 标准逐句 LRC：按字数估算实际演唱时长，并把音节节拍严格锚定在本句起点 startT
+  const chars = (line.text || "").replace(/[\s，。！？,.!?、；;：:~～—\-]/g, "");
+  const charCount = Math.max(1, chars.length);
+  const sungSpan = totalSpan > 7
+    ? Math.min(totalSpan * 0.92, Math.max(1.8, charCount * 0.34 + 0.8))
+    : Math.max(0.45, totalSpan * 0.92);
+  const rawPct = Math.max(0, Math.min(1, elapsed / sungSpan));
+  const linePct = Math.max(0, Math.min(100, Math.round(rawPct * 100)));
+  const inSinging = elapsed <= sungSpan + 0.18;
+  const linePulse = Math.exp(-elapsed * 4.5);
+  const sylDur = Math.max(0.18, Math.min(0.62, sungSpan / charCount));
+  const sylPhase = (elapsed % sylDur) / sylDur;
+  const wordPulse = inSinging ? Math.pow(Math.max(0, 1 - sylPhase * 2.1), 1.8) : 0;
+  const sylDensity = Math.max(0.12, Math.min(1, charCount / Math.max(1.2, sungSpan * 6.2)));
+  return {
+    instrumental: false,
+    liveIdx,
+    showIdx,
+    linePct,
+    segPcts: splitCarLineSegPcts(line.text, linePct),
+    inSinging,
+    linePulse,
+    wordPulse,
+    syllableDensity: sylDensity,
+    lineProgress: rawPct,
+  };
+}
+
 /**
  * 采样实时音调高度 pitch ∈ [0, 1]（低音→中音人声→高音爆发）与响度能量 energy ∈ [0, 1]：
  * - 同源/离线音频通过频谱质心（Spectral Centroid）直接测量真实音调；
- * - 跨域直链结合歌词句密、词意起伏与双谐波音高包络合成平滑音调曲线。
+ * - 跨域直链严格锚定当前歌词句时间戳、逐字/音节脉冲与演唱停顿包络，让律动随歌词节奏起伏。
  */
-function sampleCarPitchAndEnergy(nowMs) {
+function sampleCarPitchAndEnergy(nowMs, timing = null) {
   if (audioEl.paused) return { pitch: 0.22, energy: 0.08 };
   const an = ensureCarAudioAnalyser();
   if (an && _carFreqBuf) {
@@ -2769,24 +2945,20 @@ function sampleCarPitchAndEnergy(nowMs) {
       }
     } catch {}
   }
-  const t = (audioEl.currentTime || (nowMs / 1000));
-  let span = 3.6;
-  let density = 0.45;
-  if (activeLrcIdx >= 0 && curLyrics[activeLrcIdx]) {
-    const lineTxt = curLyrics[activeLrcIdx].text || "";
-    if (curLyrics[activeLrcIdx + 1]) {
-      span = Math.max(1.2, Math.min(8, curLyrics[activeLrcIdx + 1].t - curLyrics[activeLrcIdx].t));
-    }
-    density = Math.max(0.1, Math.min(1, lineTxt.length / (span * 6.5)));
+  const curT = (audioEl.currentTime || (nowMs / 1000)) + getLyricOffset(curSong);
+  const st = timing || computeCarLyricState(curT);
+  if (!st.inSinging) {
+    // 前奏或长间奏：平稳舒缓呼吸，不随无关正弦波乱跳
+    const calmWave = 0.5 + 0.5 * Math.sin(curT * 1.1);
+    return {
+      pitch: Math.max(0.15, Math.min(0.48, 0.26 + calmWave * 0.16 + st.linePulse * 0.22)),
+      energy: Math.max(0.1, Math.min(0.32, 0.12 + calmWave * 0.08 + st.linePulse * 0.25)),
+    };
   }
-  const bpm = Math.round(Math.max(64, Math.min(118, 260 / span)));
-  const period = 60 / bpm;
-  const phase = ((t % period) + period) % period / period;
-  const kick = Math.pow(Math.max(0, 1 - phase * 2.5), 2.1);
-  const energy = Math.min(1, kick * 0.72 + 0.18 + 0.16 * Math.sin(t * 2.4));
-  // 模拟主歌低沉→桥段过渡→副歌高亢的平滑音调变化
-  const melodicContour = 0.5 + 0.32 * Math.sin(t * 0.42) + 0.18 * Math.sin(t * 1.15 + 1.1);
-  const pitch = Math.max(0, Math.min(1, melodicContour * 0.65 + density * 0.25 + kick * 0.14));
+  // 演唱中：句首重拍 + 音节脉冲 + 句中弧线起伏共同驱动能量与色相
+  const phraseArch = Math.sin(Math.max(0, Math.min(1, st.lineProgress)) * Math.PI);
+  const energy = Math.max(0.16, Math.min(1, 0.2 + st.linePulse * 0.42 + st.wordPulse * 0.46 + st.syllableDensity * 0.16));
+  const pitch = Math.max(0, Math.min(1, 0.24 + st.syllableDensity * 0.34 + phraseArch * 0.24 + st.wordPulse * 0.2));
   return { pitch, energy };
 }
 
@@ -2876,14 +3048,26 @@ function renderCarLyricsBox() {
   highlightCarLyric(_carDragPreviewIdx >= 0 ? _carDragPreviewIdx : activeLrcIdx, true);
 }
 
+function applyCarKaraokeProgress(currEl, timing) {
+  if (!currEl || !timing) return;
+  currEl.style.setProperty("--car-kara-pct", timing.linePct + "%");
+  const spans = currEl.querySelectorAll?.(".car-kara-span");
+  if (spans && spans.length) {
+    spans.forEach((sp, i) => {
+      const segPct = timing.segPcts?.[i] ?? timing.linePct;
+      sp.style?.setProperty("--car-kara-pct", segPct + "%");
+    });
+  }
+}
+
 function highlightCarLyric(idx, force = false) {
   const currEl = $("#carDualCurr");
   const nextEl = $("#carDualNext");
   if (!currEl || !nextEl) return;
-  const isInstrumental = !curLyrics.length || (curLyrics.length <= 2 && /纯音乐|没有填词|请欣赏/.test(curLyrics.map((l) => l.text).join("")));
-  if (isInstrumental) {
+  if (isCarInstrumental()) {
     currEl.innerHTML = `<span class="car-kara-span">${esc(curSong?.name || "纯音乐 · 沉浸伴奏聆听")}</span>`;
     nextEl.textContent = curSong?.artist ? cleanArtistText(curSong.artist) : "纯音乐 · 沉浸伴奏聆听";
+    applyCarKaraokeProgress(currEl, { linePct: 100, segPcts: [100] });
     return;
   }
   const safeIdx = idx >= 0 && idx < curLyrics.length ? idx : 0;
@@ -2891,8 +3075,14 @@ function highlightCarLyric(idx, force = false) {
   _carLastRenderedIdx = safeIdx;
   const currLine = curLyrics[safeIdx];
   const nextLine = curLyrics[safeIdx + 1] || null;
-  currEl.innerHTML = `<span class="car-kara-span">${esc(currLine.text).replace(/\n/g, "<br>")}</span>`;
+  const segHtml = String(currLine.text || "")
+    .split("\n")
+    .map((seg, si) => `<span class="car-kara-span" data-kara-seg="${si}">${esc(seg)}</span>`)
+    .join("<br>");
+  currEl.innerHTML = segHtml;
   nextEl.innerHTML = nextLine ? esc(nextLine.text).replace(/\n/g, "<br>") : "";
+  const curT = (audioEl.currentTime || 0) + getLyricOffset(curSong);
+  applyCarKaraokeProgress(currEl, computeCarLyricState(curT));
   currEl.classList.remove("car-dual-swap");
   nextEl.classList.remove("car-dual-swap");
   void currEl.offsetWidth;
@@ -2905,12 +3095,24 @@ function startCarVisualLoop() {
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   const tick = (now) => {
     if (!carLyricActive || document.hidden) { _carRafId = 0; return; }
-    const sample = reducedMotion ? { pitch: 0.45, energy: 0.14 } : sampleCarPitchAndEnergy(now);
+    const curT = (audioEl.currentTime || 0) + getLyricOffset(curSong);
+    const timing = computeCarLyricState(curT);
+    // 60fps 帧内直驱切行，消除浏览器 ontimeupdate (~250ms) 延迟导致歌词慢半拍的问题
+    if (!audioEl.paused && _carDragPreviewIdx < 0 && !timing.instrumental && timing.liveIdx !== activeLrcIdx) {
+      activeLrcIdx = timing.liveIdx;
+      updateMiniBar();
+      syncMediaSessionTitle();
+      drawPipLyrics();
+      highlightCarLyric(timing.liveIdx);
+      if (currentRoute === "m_player") highlightLyric(timing.liveIdx);
+    }
+
+    const sample = reducedMotion ? { pitch: 0.45, energy: 0.14 } : sampleCarPitchAndEnergy(now, timing);
     const targetHue = pitchToBreathHue(sample.pitch, carLyricTheme);
     // 环形色相最短路径低通滤波，确保音调变化时呼吸灯色彩丝滑过渡
     let hueDiff = ((targetHue - _carSmoothHue + 540) % 360) - 180;
-    _carSmoothHue = (_carSmoothHue + hueDiff * 0.09 + 360) % 360;
-    _carSmoothEnergy += (sample.energy - _carSmoothEnergy) * 0.16;
+    _carSmoothHue = (_carSmoothHue + hueDiff * 0.11 + 360) % 360;
+    _carSmoothEnergy += (sample.energy - _carSmoothEnergy) * 0.22;
 
     const hue = Math.round(_carSmoothHue);
     const energy = _carSmoothEnergy;
@@ -2930,43 +3132,46 @@ function startCarVisualLoop() {
     }
     const dot = $("#carBeatDot");
     if (dot && !reducedMotion) {
-      dot.style.transform = `scale(${(0.88 + energy * 0.42).toFixed(3)})`;
+      dot.style.transform = `scale(${(0.88 + energy * 0.46).toFixed(3)})`;
     }
 
     const currEl = $("#carDualCurr");
     if (carLyricTheme === "hud") {
       const bar = $("#carHudMeterBar");
       if (bar) bar.style.height = `${Math.round(18 + energy * 80)}%`;
-      if (currEl) {
-        let pct = 100;
-        const showIdx = _carDragPreviewIdx >= 0 ? _carDragPreviewIdx : activeLrcIdx;
-        if (showIdx >= 0 && curLyrics[showIdx]) {
-          const curT = (audioEl.currentTime || 0) + getLyricOffset(curSong);
-          const startT = curLyrics[showIdx].t;
-          const endT = curLyrics[showIdx + 1]?.t ?? (isFinite(audioEl.duration) && audioEl.duration > startT ? audioEl.duration : startT + 4.2);
-          const span = Math.max(0.6, endT - startT);
-          pct = Math.max(4, Math.min(100, Math.round(((curT - startT) / span) * 100)));
-        }
-        currEl.style.setProperty("--car-kara-pct", pct + "%");
+    }
+    if (currEl) {
+      applyCarKaraokeProgress(currEl, timing);
+      if (!reducedMotion) {
+        const sc = 1 + energy * (carLyricTheme === "fluid" ? 0.044 : carLyricTheme === "hud" ? 0.016 : 0.032);
+        currEl.style.transform = `scale(${sc.toFixed(4)})`;
+      } else {
         currEl.style.transform = "";
       }
-    } else if (currEl && !reducedMotion) {
-      const sc = 1 + energy * (carLyricTheme === "fluid" ? 0.048 : 0.036);
-      currEl.style.transform = `scale(${sc.toFixed(4)})`;
     }
 
-    // 顶部迷你对称律动声波（颜色同步音调呼吸灯）
+    // 顶部迷你对称律动声波（有真实频谱时优先画频谱，否则严格联动歌词音节脉冲与换句节拍）
     const mw = $("#carMiniWave");
     if (mw && mw.getContext && carLyricTheme !== "hud") {
       const mCtx = mw.getContext("2d");
       if (mCtx) {
         mCtx.clearRect(0, 0, 60, 20);
         mCtx.fillStyle = pitchColor;
+        const hasRealBins = !!(_carAnalyser && _carFreqBuf && !audioEl.paused);
         for (let i = 0; i < 11; i++) {
           const dist = 1 - Math.abs(i - 5) / 5.6;
-          const bh = (!audioEl.paused && !reducedMotion)
-            ? Math.max(2, 3 + energy * 14 * dist + Math.sin(tSec * 8 + i) * 2.2)
-            : 2.5;
+          let bh = 2.5;
+          if (!audioEl.paused && !reducedMotion) {
+            if (hasRealBins) {
+              const binIdx = Math.min(_carFreqBuf.length - 1, 2 + Math.abs(i - 5) * 4);
+              const mag = (_carFreqBuf[binIdx] || 0) / 255;
+              bh = Math.max(2.5, 3 + mag * 15 * (0.45 + 0.55 * dist));
+            } else {
+              const pulse = timing.inSinging ? (timing.wordPulse * 0.72 + timing.linePulse * 0.45) : 0.15;
+              const bandEnv = 0.55 + 0.45 * Math.cos((i - 5) * 0.75 + timing.lineProgress * 6.28);
+              bh = Math.max(2.2, 2.8 + (energy * 9 + pulse * 8) * dist * bandEnv);
+            }
+          }
           mCtx.fillRect(i * 5 + 2, (20 - bh) / 2, 2.8, bh);
         }
       }
@@ -4046,7 +4251,7 @@ function openCalendar(state = {day:0}, back = false) {
 
 function tonightPool(items, min) {
   const watched = [...historyState().history, ...get("vod_library", []).filter(x => ["watched","watching"].includes(x.status))];
-  return items.filter(f => Number(f.rate) >= min && !watched.some(x =>
+  return items.filter(f => (min <= 0 ? (Number(f.rate) || 0) >= 0 : Number(f.rate) >= min) && !watched.some(x =>
     +x.doubanId > 0 ? String(x.doubanId) === String(f.id) : x.name === f.name && (!x.year || !f.year || String(x.year) === String(f.year))));
 }
 
@@ -4184,7 +4389,11 @@ function openTonight(state = {genre:"guess", min:7.5, mode:"recent", id:""}, bac
         goBtn.id = "tonightEnableAdult";
         goBtn.style.cssText = "padding:2px 8px;font-size:11px;margin-left:6px";
         goBtn.textContent = "去开启限制级片源";
-        goBtn.onclick = () => openMe();
+        goBtn.onclick = () => go("me", () => {
+          const row = $("#toggleAdultRow");
+          row?.scrollIntoView?.({ block: "center" });
+          row?.focus?.();
+        });
         hint.appendChild(goBtn);
       }
       draw();
@@ -8729,7 +8938,7 @@ function renderMe() {
         </div>
         <span class="nh-toggle ${webRelayEnabled() ? "on" : ""}" aria-hidden="true"></span>
       </div>` : ""}
-      <div class="row" id="toggleAdultRow" role="switch" aria-checked="${isAdultAllowed() ? "true" : "false"}">
+      <div class="row" id="toggleAdultRow" role="switch" tabindex="0" aria-checked="${isAdultAllowed() ? "true" : "false"}">
         <span class="r-ico">${ico("film")}</span>
         <div class="r-main">
           <div class="r-title">显示 18+ 敏感内容</div>

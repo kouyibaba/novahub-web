@@ -2409,3 +2409,79 @@ test("底部悬浮播放器 Dock (#miniBar) 左滑切下一首、右滑切上一
   for (const [, t] of [...timers]) { if (t.ms === 155) t.fn(); }
   assert.deepEqual(played.at(-1), [1, false]);
 });
+
+test("今晚看什么限制级未开启时可正常跳转到设置页，且不限评分不过滤无分片源", async () => {
+  const { ctx, run, element } = fixture();
+  const children = [];
+  const hint = element("#tonightHint");
+  hint.appendChild = (node) => children.push(node);
+  ctx.NovaLocal.fetchTonightMovies = async () => ({
+    items: [{ id: "101", name: "限制级测试片", rate: "", year: "2024", type: "movie" }],
+    at: Date.now(),
+    from: "online",
+    reason: "高分尺度向",
+  });
+  await ctx.openTonight({ genre: "adult", min: 0, mode: "recent", id: "" });
+  const goBtn = children.find((n) => n.id === "tonightEnableAdult");
+  assert.ok(goBtn, "未开启 18+ 时应渲染去开启按钮");
+  goBtn.click();
+  assert.equal(run("currentRoute"), "me");
+  assert.deepEqual(ctx.tonightPool([{ id: "a", name: "无评分", rate: "" }], 0).length, 1);
+});
+
+test("车载模式支持全主题歌词进度覆盖、逐字YRC解析、双行顺序染色与歌词节奏驱动律动", async () => {
+  const { ctx, run, element } = fixture({ mode: "music" });
+  const yrc = "[5000,3000](5000,1000,0)风(6000,1000,0)起(7000,1000,0)了\n[12000,4000](12000,2000,0)第一行\n第二行";
+  const parsed = ctx.parseLrc(yrc);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].text, "风起了");
+  assert.equal(parsed[0].words.length, 3);
+
+  // 同时验证普通双行 LRC 顺序分段覆盖与前奏 0% 逻辑
+  run(`
+    curSong = { id: "10", name: "测试曲", artist: "歌手", source: "netease" };
+    curLyrics = [
+      { t: 4, text: "第一句中文\\nFirst Line" },
+      { t: 20, text: "间奏后第二句" }
+    ];
+    activeLrcIdx = -1;
+    audioEl.paused = false;
+    audioEl.duration = 120;
+    audioEl.currentTime = 1.5;
+  `);
+
+  // 1. 前奏阶段：覆盖百分比必须为 0%，且处于低能量舒缓状态
+  const intro = ctx.computeCarLyricState(1.5);
+  assert.equal(intro.liveIdx, -1);
+  assert.equal(intro.linePct, 0);
+  assert.equal(intro.inSinging, false);
+  const introSample = ctx.sampleCarPitchAndEnergy(1500, intro);
+
+  // 2. 句首起唱时刻：触发句首重拍，能量高于前奏/长间奏休止期
+  const downbeat = ctx.computeCarLyricState(4.02);
+  assert.equal(downbeat.liveIdx, 0);
+  assert.equal(downbeat.inSinging, true);
+  assert.ok(downbeat.linePulse > 0.85, "句首起唱应触发强节奏脉冲");
+  const singSample = ctx.sampleCarPitchAndEnergy(4020, downbeat);
+  assert.ok(singSample.energy > introSample.energy + 0.15, "演唱中律动能量应明显高于前奏期");
+
+  // 3. 双行歌词分段顺序覆盖：第一行尚未唱完时第二行为 0%，唱完第一行后第二行才开始递增
+  const segHalf = ctx.splitCarLineSegPcts("甲乙丙丁\nABCD", 25);
+  assert.ok(segHalf[0] > 0 && segHalf[0] < 100);
+  assert.equal(segHalf[1], 0);
+  const segSecond = ctx.splitCarLineSegPcts("甲乙丙丁\nABCD", 75);
+  assert.equal(segSecond[0], 100);
+  assert.ok(segSecond[1] > 0 && segSecond[1] < 100);
+
+  // 4. 默认鎏金 (amber) 主题打开车载模式并执行一帧 rAF，#carDualCurr 应写入 --car-kara-pct
+  const props = new Map();
+  element("#carDualCurr").style = { setProperty: (k, v) => props.set(k, v) };
+  let rafCb = null;
+  ctx.requestAnimationFrame = (fn) => { rafCb = fn; return 1; };
+  run("audioEl.currentTime = 5.5;");
+  assert.equal(ctx.openCarLyricMode("amber"), true);
+  assert.equal(typeof rafCb, "function");
+  rafCb(5500);
+  assert.ok(props.has("--car-kara-pct"), "默认 amber 主题也必须更新歌词覆盖进度");
+  assert.notEqual(props.get("--car-kara-pct"), "0%");
+});

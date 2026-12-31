@@ -1831,18 +1831,25 @@
     } finally { clearTimeout(timer); ac.abort(); }
   }
 
+  /** 提取网易云歌词文本，若含 yrc 逐字时间轴则优先返回，否则回退标准 LRC */
+  function pickNeteaseLyricText(ld) {
+    const yrc = String((ld && ld.yrc && ld.yrc.lyric) || "").trim();
+    if (/\[\d+,\d+\]\(\d+,\d+,\d+\)/.test(yrc)) return yrc;
+    return String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+  }
+
   /** 多级精准歌词获取（优先按原曲目真实 ID 直取，避免按关键词盲搜导致歌词错歌或不同步） */
   async function fetchMusicLyric(track) {
     if (!track) return "";
     if (track.lrc && track.lrc.includes("[")) return track.lrc;
     const srcTag = String(track.source || "kuwo");
     const rawId = String(track.lyricId || track.id || "").trim();
-    const cacheKey = `music_lrc_v2:${srcTag}:${rawId}:${(track.name || "").toLowerCase()}:${(track.artist || "").toLowerCase()}`;
+    const cacheKey = `music_lrc_v3:${srcTag}:${rawId}:${(track.name || "").toLowerCase()}:${(track.artist || "").toLowerCase()}`;
     const cached = await NovaCache.get(cacheKey);
     if (typeof cached === "string" && cached.length > 10) return cached;
 
     let lrcText = "";
-    const hasTimeline = (txt) => typeof txt === "string" && /\[\d{1,3}:\d{2}/.test(txt);
+    const hasTimeline = (txt) => typeof txt === "string" && (/\[\d{1,3}:\d{2}/.test(txt) || /\[\d+,\d+\]\(\d+,\d+,\d+\)/.test(txt));
 
     // 1. 优先按曲目原属音源 + 真实 ID 直取（与音频流 100% 同版本同时间轴）
     if ((srcTag === "kuwo" || !track.source) && track.id && track.id !== "0") {
@@ -1866,9 +1873,9 @@
       if (server === "netease" && /^\d+$/.test(rawId)) {
         try {
           const hdr = { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" };
-          const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(rawId)}&lv=1&kv=1&tv=-1`;
+          const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(rawId)}&lv=1&kv=1&tv=-1&yv=1`;
           const ld = await fetchJson(lu, { headers: hdr, timeoutMs: 4000 });
-          const cand = String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+          const cand = pickNeteaseLyricText(ld);
           if (hasTimeline(cand)) lrcText = cand;
         } catch {}
       }
@@ -1901,9 +1908,9 @@
           }));
           const best = pickBestTrackMatch(mapped, track.name, track.artist);
           if (best && best.id) {
-            const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(best.id)}&lv=1&kv=1&tv=-1`;
+            const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(best.id)}&lv=1&kv=1&tv=-1&yv=1`;
             const ld = await fetchJson(lu, { headers: hdr, timeoutMs: 4000 });
-            const cand = String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+            const cand = pickNeteaseLyricText(ld);
             if (hasTimeline(cand)) lrcText = cand;
           }
         }
@@ -2551,9 +2558,9 @@
     }
     try {
       const hdr = { "User-Agent": UA_DESKTOP, "Referer": "https://music.163.com/" };
-      const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(cand.id)}&lv=1&kv=1&tv=-1`;
+      const lu = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(cand.id)}&lv=1&kv=1&tv=-1&yv=1`;
       const ld = await fetchJson(lu, { headers: hdr, timeoutMs: 4500 });
-      return String((ld && ld.lrc && ld.lrc.lyric) || (ld && ld.tlyric && ld.tlyric.lyric) || "").trim();
+      return pickNeteaseLyricText(ld);
     } catch {
       return "";
     }
