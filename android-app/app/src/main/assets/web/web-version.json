@@ -1,7 +1,7 @@
 {
   "version": "v3.2.9",
-  "build": 2026123101,
-  "notes": "修复今晚看什么限制入口，并升级车载模式全主题歌词覆盖、YRC 逐字解析与歌词节奏律动。",
+  "build": 2026123102,
+  "notes": "修复今晚看什么限制级分类调用 fetchVodHomeFeed 报错导致不可用的问题，并升级车载模式歌词覆盖与节奏律动。",
   "files": [
     "index.html",
     "style.css",
@@ -15,9 +15,9 @@
     "manifest.json"
   ],
   "sha256": {
-    "index.html": "edf202fead5b80d203d1224c37a8abba1319490c1150f51d4055de0bd714aaad",
+    "index.html": "b43417fd1176ec603d8fe255b07cecffcd8889f3d4e757babd2ea74e83f5a411",
     "style.css": "1119bc574eb0caedb718af75694a3875015dc3e4965f7941bccf35618b5c006e",
-    "app.js": "7a8d19c9e7e7f10f8b443f41a015d6893fb1475c44f86ed8fbe7045d36cc884c",
+    "app.js": "062a370e05c5d345220c5798909fadc07bd1c0a9892ba123177c4d4423d86344",
     "sources.json": "da8bfba742b036bf168f9044adba37ab26aedd6b3019bcfd286a80809bd01e85",
     "seed_data.js": "17b6a2f41c8ff2a297e94deaf242ec63737e5660cc3fc9e698fad7a948a522bb",
     "source_importer.js": "63264d7925729d951f61912f3a513e31c7a3a10d7beca2ee57c1ad07a6fb68a8",

@@ -4350,29 +4350,34 @@ function openTonight(state = {genre:"guess", min:7.5, mode:"recent", id:""}, bac
         const prefs = state.genre === "guess"
           ? (NovaLocal.inferHistoryGenres?.(historyState().history, get("vod_library", [])) || [])
           : [];
+        const adultSources = (state.genre === "adult" && isAdultAllowed())
+          ? NovaLocal.selectActiveVodSources(getVodSources(), true).filter((s) => NovaImporter.isAdultSource(s))
+          : [];
         res = await NovaLocal.fetchTonightMovies(state.genre, {
           mode: state.mode,
           preferredGenres: prefs,
           signal: ac.signal,
+        }).catch((err) => {
+          if (!ac.signal.aborted && adultSources.length) {
+            return { items: [], at: Date.now(), from: "online", reason: "站内限制级片源推荐" };
+          }
+          throw err;
         });
-        if (state.genre === "adult" && isAdultAllowed()) {
-          const adultSources = NovaLocal.selectActiveVodSources(getVodSources(), true).filter((s) => NovaImporter.isAdultSource(s));
-          if (adultSources.length) {
-            const extra = await NovaLocal.fetchVodHome({
-              sources: adultSources.slice(0, 2),
-              allowAdult: true,
-              page: 1,
-              timeoutMs: 4500,
-              signal: ac.signal,
-            }).catch(() => null);
-            if (extra?.items?.length) {
-              const mapped = extra.items.slice(0, 16).map((x) => ({
-                ...x,
-                rate: state.min > 0 ? String(Math.max(state.min, 7.5)) : "7.5",
-                tag: `限制级片源 · ${x.srcName || "精选"}`,
-              }));
-              res = { ...res, items: [...mapped, ...(res.items || [])], reason: "已结合站内限制级片源与高分尺度向推荐" };
-            }
+        if (adultSources.length && typeof NovaLocal.fetchVodHomeFeed === "function") {
+          const extra = await NovaLocal.fetchVodHomeFeed({
+            sources: adultSources.slice(0, 5),
+            allowAdult: true,
+            page: 1,
+            timeoutMs: 4500,
+            signal: ac.signal,
+          }).catch(() => null);
+          if (extra?.items?.length) {
+            const mapped = extra.items.slice(0, 16).map((x) => ({
+              ...x,
+              rate: state.min > 0 ? String(Math.max(state.min, 7.5)) : "7.5",
+              tag: `限制级片源 · ${x.srcName || "精选"}`,
+            }));
+            res = { ...res, items: [...mapped, ...(res.items || [])], reason: "已结合站内限制级片源与高分尺度向推荐" };
           }
         }
       } else {

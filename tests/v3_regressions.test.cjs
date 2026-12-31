@@ -2427,6 +2427,19 @@ test("今晚看什么限制级未开启时可正常跳转到设置页，且不�
   goBtn.click();
   assert.equal(run("currentRoute"), "me");
   assert.deepEqual(ctx.tonightPool([{ id: "a", name: "无评分", rate: "" }], 0).length, 1);
+
+  // 已开启 18+ 且存在成人片源时，必须调用 fetchVodHomeFeed 而非不存在的 fetchVodHome
+  ctx.setAdultAllowed(true);
+  ctx.saveVodSources([{ id: "av1", name: "成人专线", api: "https://adult.example/api.php/provide/vod/", adult: true, enabled: true }]);
+  let feedCalledWithAdult = false;
+  ctx.NovaLocal.fetchVodHomeFeed = async (opts) => {
+    feedCalledWithAdult = !!opts.allowAdult && opts.sources?.[0]?.id === "av1";
+    return { items: [{ id: "9001", srcId: "av1", srcName: "成人专线", name: "成人站内影片", pic: "", year: "2026" }] };
+  };
+  await ctx.openTonight({ genre: "adult", min: 7.5, mode: "recent", id: "" });
+  assert.equal(feedCalledWithAdult, true);
+  assert.doesNotMatch(element("#tonightHint").textContent, /当前分类暂时不可用/);
+  assert.match(element("#tonightCard").innerHTML, /成人站内影片/);
 });
 
 test("车载模式支持全主题歌词进度覆盖、逐字YRC解析、双行顺序染色与歌词节奏驱动律动", async () => {
