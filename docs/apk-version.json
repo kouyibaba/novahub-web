@@ -1,10 +1,10 @@
 {
-  "versionCode": 27,
-  "versionName": "3.2.8",
+  "versionCode": 28,
+  "versionName": "3.2.9",
   "force": false,
-  "notes": "星隅 3.2.8\n- APK 启动即自动拉起内置本机回环后台服务（127.0.0.1），支持带 CORS 头的媒体流代理与断点拖拽。\n- 车载模式通过本机后台代理直接解锁 WebAudio 实时音频 FFT 频谱分析，呼吸灯与律动条真正随音乐鼓点与人声频率实时跳动。\n- 修复「今晚看什么」限制级分类与多行歌词顺序覆盖问题。",
-  "sha256": "dc5f6a4cb5c8992fa1b0dbb8494c88e06fea3b05e40b63d2777deb89e1f054b6",
-  "size": 303301,
+  "notes": "星隅 3.2.9\n- 修复 v3.2.8 本地 HTTP 代理在 HTTPS 页面触发 Mixed Content 拦截导致歌曲报错「受版权限制」的问题：改用同源 HTTPS 请求拦截代理，彻底恢复全网音源播放并支持 WebAudio 实时频谱。\n- 车载模式保持局部声波条与节拍点灵敏跟随鼓点，背景光晕极平滑过渡不闪屏。",
+  "sha256": "c8a91945733ad4d89ed4ef7fb0b2138371bec1e9c3715329bf2d23cf9c24b1db",
+  "size": 304917,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
-  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.8/NovaHub-v3.2.8.apk"
+  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.9/NovaHub-v3.2.9.apk"
 }
