@@ -1,10 +1,10 @@
 {
-  "versionCode": 25,
-  "versionName": "3.2.6",
+  "versionCode": 26,
+  "versionName": "3.2.7",
   "force": false,
-  "notes": "星隅 3.2.6\n- 修复「今晚看什么」限制级片源引导按钮无法跳转设置页的问题，并修复「不限」评分过滤漏掉无评分片源的逻辑。\n- 修复车载模式所有风格下的歌词进度覆盖显示，支持多行分段顺序覆盖、前奏归零与网易云 YRC 逐字歌词解析。\n- 重构车载模式无频谱时的节奏律动引擎，将节拍脉冲严格锚定在每句歌词起唱时间与字词音节上。",
-  "sha256": "cd5c2649e0407be42c2b3f82017d84338a8d24cd293d4947172445d8db9310d6",
-  "size": 298433,
+  "notes": "星隅 3.2.7\n- 修复「今晚看什么」开启 18+ 后选择「限制级」时错误调用 fetchVodHome 导致提示「当前分类暂时不可用」的问题。\n- 修复「今晚看什么」限制级片源引导按钮跳转与「不限」评分过滤逻辑。\n- 升级车载模式全主题歌词覆盖、多行分段顺序染色、YRC 逐字歌词解析与歌词节奏律动引擎。",
+  "sha256": "c7ccc0ca98d051afd806fee990cf3def28fcae8f58cc525f3cf6149d1cea92ba",
+  "size": 298521,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
-  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.6/NovaHub-v3.2.6.apk"
+  "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.7/NovaHub-v3.2.7.apk"
 }
