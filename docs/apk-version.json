@@ -3,8 +3,8 @@
   "versionName": "3.2.8",
   "force": false,
   "notes": "星隅 3.2.8\n- APK 启动即自动拉起内置本机回环后台服务（127.0.0.1），支持带 CORS 头的媒体流代理与断点拖拽。\n- 车载模式通过本机后台代理直接解锁 WebAudio 实时音频 FFT 频谱分析，呼吸灯与律动条真正随音乐鼓点与人声频率实时跳动。\n- 修复「今晚看什么」限制级分类与多行歌词顺序覆盖问题。",
-  "sha256": "db946dcce0b661fdf3867d8dcbe0d45a5f0ca54e4ceb7ba3e149a22c4f0c3be3",
-  "size": 303229,
+  "sha256": "dc5f6a4cb5c8992fa1b0dbb8494c88e06fea3b05e40b63d2777deb89e1f054b6",
+  "size": 303301,
   "url": "https://kouyibaba.github.io/novahub-web/apk/novahub-latest.apk",
   "fallback_url": "https://github.com/kouyibaba/novahub-web/releases/download/v3.2.8/NovaHub-v3.2.8.apk"
 }
