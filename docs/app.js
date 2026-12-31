@@ -2749,6 +2749,7 @@ let _carAnalyserFailed = false;
 let _carToastTimer = null;
 let _carSmoothHue = 38;
 let _carSmoothEnergy = 0.25;
+let _carAmbientEnergy = 0.22;
 let _carBassAvg = 0.12;
 let _carLastRenderedIdx = -999;
 let _carDragPreviewIdx = -1;
@@ -3174,31 +3175,33 @@ function startCarVisualLoop() {
 
     const sample = reducedMotion ? { pitch: 0.45, energy: 0.14 } : sampleCarPitchAndEnergy(now, timing);
     const targetHue = pitchToBreathHue(sample.pitch, carLyricTheme);
-    // 环形色相最短路径低通滤波，确保音调变化时呼吸灯色彩丝滑过渡
+    // 色相与全屏背景采用极平滑低通滤波，杜绝随鼓点闪烁（闪屏）；仅局部声波/能量条保留灵敏瞬态响应
     let hueDiff = ((targetHue - _carSmoothHue + 540) % 360) - 180;
-    _carSmoothHue = (_carSmoothHue + hueDiff * 0.14 + 360) % 360;
+    _carSmoothHue = (_carSmoothHue + hueDiff * 0.08 + 360) % 360;
     const attackRate = sample.energy > _carSmoothEnergy ? 0.46 : 0.18;
     _carSmoothEnergy += (sample.energy - _carSmoothEnergy) * attackRate;
+    _carAmbientEnergy += (sample.energy - _carAmbientEnergy) * 0.045;
 
     const hue = Math.round(_carSmoothHue);
     const energy = _carSmoothEnergy;
+    const ambient = _carAmbientEnergy;
     const tSec = now / 1000;
     const sat = carLyricTheme === "hud" ? 84 : 86;
-    const lum = Math.round(56 + energy * 14);
+    const lum = Math.round(58 + ambient * 5);
     const pitchColor = `hsl(${hue}, ${sat}%, ${lum}%)`;
-    const pitchGlow = `hsla(${hue}, ${sat}%, ${Math.min(72, lum + 4)}%, ${(0.34 + energy * 0.42).toFixed(3)})`;
-    const pitchSoft = `hsla(${hue}, ${sat}%, ${Math.max(38, lum - 8)}%, ${(0.16 + energy * 0.28).toFixed(3)})`;
+    const pitchGlow = `hsla(${hue}, ${sat}%, ${Math.min(70, lum + 3)}%, ${(0.32 + ambient * 0.22).toFixed(3)})`;
+    const pitchSoft = `hsla(${hue}, ${sat}%, ${Math.max(40, lum - 8)}%, ${(0.16 + ambient * 0.12).toFixed(3)})`;
 
     const layer = $("#carLyricLayer");
     if (layer) {
       layer.style.setProperty("--car-pitch-color", pitchColor);
       layer.style.setProperty("--car-pitch-glow", pitchGlow);
       layer.style.setProperty("--car-pitch-soft", pitchSoft);
-      layer.style.setProperty("--car-breath-op", (0.42 + energy * 0.58).toFixed(3));
+      layer.style.setProperty("--car-breath-op", (0.54 + ambient * 0.20).toFixed(3));
     }
     const dot = $("#carBeatDot");
     if (dot && !reducedMotion) {
-      dot.style.transform = `scale(${(0.88 + energy * 0.46).toFixed(3)})`;
+      dot.style.transform = `scale(${(0.90 + energy * 0.42).toFixed(3)})`;
     }
 
     const currEl = $("#carDualCurr");
@@ -3209,7 +3212,7 @@ function startCarVisualLoop() {
     if (currEl) {
       applyCarKaraokeProgress(currEl, timing);
       if (!reducedMotion) {
-        const sc = 1 + energy * (carLyricTheme === "fluid" ? 0.044 : carLyricTheme === "hud" ? 0.016 : 0.032);
+        const sc = 1 + ambient * (carLyricTheme === "fluid" ? 0.018 : carLyricTheme === "hud" ? 0.008 : 0.014);
         currEl.style.transform = `scale(${sc.toFixed(4)})`;
       } else {
         currEl.style.transform = "";
@@ -3257,27 +3260,27 @@ function startCarVisualLoop() {
         cx.save();
         cx.scale(dpr, dpr);
         cx.clearRect(0, 0, w, h);
-        // 中心主呼吸光晕（随音调色相变化）
-        const rad = Math.min(w, h) * (0.38 + energy * 0.28);
+        // 中心主氛围光晕（使用超平滑 ambient 避免大面积闪屏）
+        const rad = Math.min(w, h) * (0.42 + ambient * 0.12);
         const gCenter = cx.createRadialGradient(w * 0.5, h * 0.48, 8, w * 0.5, h * 0.48, rad * 1.45);
-        gCenter.addColorStop(0, `hsla(${hue}, ${sat}%, ${lum}%, ${(0.12 + energy * 0.18).toFixed(3)})`);
-        gCenter.addColorStop(0.55, `hsla(${(hue + 24) % 360}, ${sat}%, 46%, ${(0.04 + energy * 0.08).toFixed(3)})`);
+        gCenter.addColorStop(0, `hsla(${hue}, ${sat}%, ${lum}%, ${(0.10 + ambient * 0.07).toFixed(3)})`);
+        gCenter.addColorStop(0.55, `hsla(${(hue + 24) % 360}, ${sat}%, 46%, ${(0.04 + ambient * 0.03).toFixed(3)})`);
         gCenter.addColorStop(1, "rgba(8, 10, 14, 0)");
         cx.fillStyle = gCenter;
         cx.fillRect(0, 0, w, h);
 
         if (carLyricTheme === "hud") {
           const gTop = cx.createLinearGradient(0, 0, w * 0.85, 0);
-          gTop.addColorStop(0, `hsla(${hue}, 88%, 62%, ${(0.2 + energy * 0.35).toFixed(3)})`);
+          gTop.addColorStop(0, `hsla(${hue}, 88%, 62%, ${(0.22 + ambient * 0.16).toFixed(3)})`);
           gTop.addColorStop(1, "rgba(4, 5, 7, 0)");
           cx.fillStyle = gTop;
           cx.fillRect(0, 0, w, 3);
         } else if (carLyricTheme === "fluid") {
-          // 流体频谱底部双层音调声浪
+          // 流体频谱底部双层柔和声浪
           for (let l = 0; l < 2; l++) {
             cx.beginPath();
             cx.moveTo(0, h);
-            const amp = (16 + energy * 42) * (l === 0 ? 1 : 0.65);
+            const amp = (16 + ambient * 24) * (l === 0 ? 1 : 0.65);
             const step = Math.max(10, Math.round(w / 32));
             for (let x = 0; x <= w; x += step) {
               const env = Math.sin((x / w) * Math.PI);
