@@ -1460,7 +1460,7 @@ async function changeBr(newBr) {
     curSong._tried128 = false;
     const playUrl = ensureHttpsAudio(await resolveSongUrl(curSong));
     if (token !== mPlayToken || !playUrl) return;
-    audioEl.src = playUrl;
+    setAudioSource(playUrl);
     audioEl.load();
     audioEl.addEventListener("loadedmetadata", () => {
       if (token !== mPlayToken) return;
@@ -1476,6 +1476,49 @@ function ensureHttpsAudio(u) {
   if (!s) return "";
   if (location.protocol === "https:" && s.startsWith("http://")) return "https://" + s.slice(7);
   return s;
+}
+
+/** 为音频元素设置播放地址：在 APK 内优先走本机 CORS 回环代理，使 WebAudio 能读取真实音频频谱 */
+function setAudioSource(rawUrl) {
+  const cleanUrl = String(rawUrl || "").trim();
+  if (!cleanUrl) {
+    audioEl._rawUrl = "";
+    audioEl._localProxied = false;
+    audioEl.removeAttribute?.("crossorigin");
+    try { audioEl.crossOrigin = null; } catch {}
+    audioEl.removeAttribute?.("src");
+    return "";
+  }
+  audioEl._rawUrl = cleanUrl;
+  let targetUrl = cleanUrl;
+  let useCors = false;
+  if (cleanUrl.startsWith("blob:") || cleanUrl.startsWith(location.origin)) {
+    // 离线缓存或同源流原生支持频谱分析，无需跨域代理
+  } else if (window.NovaNative && typeof window.NovaNative.getLocalMediaUrl === "function") {
+    try {
+      const proxied = String(window.NovaNative.getLocalMediaUrl(cleanUrl) || "").trim();
+      if (proxied && proxied.startsWith("http://127.0.0.1:")) {
+        targetUrl = proxied;
+        useCors = true;
+      }
+    } catch {}
+  }
+  audioEl._localProxied = useCors;
+  if (useCors) {
+    audioEl.crossOrigin = "anonymous";
+  } else {
+    audioEl.removeAttribute?.("crossorigin");
+    try { audioEl.crossOrigin = null; } catch {}
+  }
+  audioEl.src = targetUrl;
+  return targetUrl;
+}
+
+function isAudioAnalyserEligible(src) {
+  if (!src) return false;
+  if (src.startsWith("blob:") || src.startsWith(location.origin)) return true;
+  if (src.startsWith("http://127.0.0.1:") && audioEl._localProxied) return true;
+  return false;
 }
 
 async function resolveSongUrl(song, brOverride = null) {
@@ -1790,12 +1833,14 @@ async function playSongFromList(list, idx, openPlayerView = false) {
   if (!playUrl) { handleMusicError(); return; }
   const lrcTrack = song._resolvedTrack || song;
   loadSongLyrics(lrcTrack, token, song);
-  audioEl.src = playUrl;
+  setAudioSource(playUrl);
+  if (carLyricActive) ensureCarAudioAnalyser();
   audioEl.currentTime = 0;
   audioEl.load();
   audioEl.play().then(() => {
     if (token !== mPlayToken) return;
     mErrCount = 0;
+    if (carLyricActive) ensureCarAudioAnalyser();
     updateMiniBar();
     if (currentRoute === "m_player") syncPlayerUi();
   }).catch(() => {});
@@ -1817,14 +1862,25 @@ function handleMusicError() {
 audioEl.onerror = async () => {
   if (mSwitching || !audioEl.getAttribute("src")) return;
   if (!curSong) return;
+  // 若本机 CORS 代理拉流异常且尚未绑定 MediaElementSource，尝试直连原地址播放
+  if (audioEl._localProxied && audioEl._rawUrl && !_carAnalyser) {
+    const raw = audioEl._rawUrl;
+    audioEl._localProxied = false;
+    audioEl.removeAttribute?.("crossorigin");
+    try { audioEl.crossOrigin = null; } catch {}
+    audioEl.src = raw;
+    audioEl.load();
+    audioEl.play().catch(() => {});
+    return;
+  }
   // 高码率或 FLAC 流若偶发解码/加载失败，先降级尝试 128k MP3 再决定切歌
   if (!curSong._tried128 && mBr !== "128") {
     curSong._tried128 = true;
     const token = mPlayToken;
     const fbUrl = ensureHttpsAudio(await resolveSongUrl(curSong, "128"));
     if (token !== mPlayToken) return;
-    if (fbUrl && fbUrl !== audioEl.src) {
-      audioEl.src = fbUrl;
+    if (fbUrl && fbUrl !== audioEl._rawUrl) {
+      setAudioSource(fbUrl);
       audioEl.load();
       audioEl.play().catch(() => {});
       return;
@@ -2693,6 +2749,7 @@ let _carAnalyserFailed = false;
 let _carToastTimer = null;
 let _carSmoothHue = 38;
 let _carSmoothEnergy = 0.25;
+let _carBassAvg = 0.12;
 let _carLastRenderedIdx = -999;
 let _carDragPreviewIdx = -1;
 
@@ -2743,23 +2800,25 @@ function deriveSongFluidPalette(song) {
 }
 
 function ensureCarAudioAnalyser() {
-  if (_carAnalyser || _carAnalyserFailed) return _carAnalyser;
+  const src = audioEl.currentSrc || audioEl.src || "";
+  if (!isAudioAnalyserEligible(src)) return null;
+  if (_carAnalyser) {
+    if (_carAudioCtx?.state === "suspended") _carAudioCtx.resume().catch(() => {});
+    return _carAnalyser;
+  }
+  if (_carAnalyserFailed) return null;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) { _carAnalyserFailed = true; return null; }
   try {
-    // 跨域无 CORS 音频流若绑定 createMediaElementSource 会导致静音，仅对离线 Blob 或同源安全流启用真实频谱分析
-    const src = audioEl.currentSrc || audioEl.src || "";
-    if (!src.startsWith("blob:") && !src.startsWith(location.origin)) {
-      return null;
-    }
     _carAudioCtx = _carAudioCtx || new Ctx();
     const node = _carAudioCtx.createMediaElementSource(audioEl);
     _carAnalyser = _carAudioCtx.createAnalyser();
     _carAnalyser.fftSize = 256;
-    _carAnalyser.smoothingTimeConstant = 0.78;
+    _carAnalyser.smoothingTimeConstant = 0.68;
     node.connect(_carAnalyser);
     _carAnalyser.connect(_carAudioCtx.destination);
     _carFreqBuf = new Uint8Array(_carAnalyser.frequencyBinCount);
+    if (_carAudioCtx.state === "suspended") _carAudioCtx.resume().catch(() => {});
     return _carAnalyser;
   } catch {
     _carAnalyserFailed = true;
@@ -2923,25 +2982,30 @@ function computeCarLyricState(curT) {
  * - 跨域直链严格锚定当前歌词句时间戳、逐字/音节脉冲与演唱停顿包络，让律动随歌词节奏起伏。
  */
 function sampleCarPitchAndEnergy(nowMs, timing = null) {
-  if (audioEl.paused) return { pitch: 0.22, energy: 0.08 };
+  if (audioEl.paused) return { pitch: 0.22, energy: 0.08, realFft: false };
   const an = ensureCarAudioAnalyser();
   if (an && _carFreqBuf) {
     try {
       if (_carAudioCtx?.state === "suspended") _carAudioCtx.resume().catch(() => {});
       an.getByteFrequencyData(_carFreqBuf);
-      let weighted = 0, magSum = 0, lowSum = 0;
+      let weighted = 0, magSum = 0, bassSum = 0, vocalSum = 0;
       const bins = Math.min(_carFreqBuf.length, 64);
       for (let i = 1; i < bins; i++) {
         const m = _carFreqBuf[i] || 0;
         weighted += i * m;
         magSum += m;
-        if (i <= 10) lowSum += m;
+        if (i <= 4) bassSum += m;
+        else if (i <= 18) vocalSum += m;
       }
-      if (magSum > 80) {
-        const centroid = weighted / (magSum * bins); // ~0.04 ~ 0.65
-        const pitch = Math.max(0, Math.min(1, (centroid - 0.05) / 0.45));
-        const energy = Math.max(0.08, Math.min(1, (lowSum / (10 * 255)) * 0.75 + (magSum / (bins * 255)) * 0.65));
-        return { pitch, energy };
+      if (magSum > 20) {
+        const centroid = weighted / (magSum * bins);
+        const bass = bassSum / (4 * 255);
+        const vocal = vocalSum / (14 * 255);
+        _carBassAvg += (bass - _carBassAvg) * 0.08;
+        const beatPunch = Math.max(0, bass - _carBassAvg) * 2.8;
+        const pitch = Math.max(0, Math.min(1, (centroid - 0.04) / 0.42));
+        const energy = Math.max(0.08, Math.min(1, bass * 0.58 + vocal * 0.36 + beatPunch));
+        return { pitch, energy, realFft: true };
       }
     } catch {}
   }
@@ -2953,13 +3017,14 @@ function sampleCarPitchAndEnergy(nowMs, timing = null) {
     return {
       pitch: Math.max(0.15, Math.min(0.48, 0.26 + calmWave * 0.16 + st.linePulse * 0.22)),
       energy: Math.max(0.1, Math.min(0.32, 0.12 + calmWave * 0.08 + st.linePulse * 0.25)),
+      realFft: false,
     };
   }
   // 演唱中：句首重拍 + 音节脉冲 + 句中弧线起伏共同驱动能量与色相
   const phraseArch = Math.sin(Math.max(0, Math.min(1, st.lineProgress)) * Math.PI);
   const energy = Math.max(0.16, Math.min(1, 0.2 + st.linePulse * 0.42 + st.wordPulse * 0.46 + st.syllableDensity * 0.16));
   const pitch = Math.max(0, Math.min(1, 0.24 + st.syllableDensity * 0.34 + phraseArch * 0.24 + st.wordPulse * 0.2));
-  return { pitch, energy };
+  return { pitch, energy, realFft: false };
 }
 
 /** 将音调高低 pitch ∈ [0, 1] 映射为护眼顺滑的氛围呼吸灯色相 Hue（低音沉稳深蓝紫 → 中音暖金/翡翠 → 高音冰青极光） */
@@ -3111,8 +3176,9 @@ function startCarVisualLoop() {
     const targetHue = pitchToBreathHue(sample.pitch, carLyricTheme);
     // 环形色相最短路径低通滤波，确保音调变化时呼吸灯色彩丝滑过渡
     let hueDiff = ((targetHue - _carSmoothHue + 540) % 360) - 180;
-    _carSmoothHue = (_carSmoothHue + hueDiff * 0.11 + 360) % 360;
-    _carSmoothEnergy += (sample.energy - _carSmoothEnergy) * 0.22;
+    _carSmoothHue = (_carSmoothHue + hueDiff * 0.14 + 360) % 360;
+    const attackRate = sample.energy > _carSmoothEnergy ? 0.46 : 0.18;
+    _carSmoothEnergy += (sample.energy - _carSmoothEnergy) * attackRate;
 
     const hue = Math.round(_carSmoothHue);
     const energy = _carSmoothEnergy;
@@ -3150,22 +3216,22 @@ function startCarVisualLoop() {
       }
     }
 
-    // 顶部迷你对称律动声波（有真实频谱时优先画频谱，否则严格联动歌词音节脉冲与换句节拍）
+    // 顶部迷你对称律动声波（有真实频谱时直接绘制实时频段，否则联动歌词音节与换句节拍）
     const mw = $("#carMiniWave");
     if (mw && mw.getContext && carLyricTheme !== "hud") {
       const mCtx = mw.getContext("2d");
       if (mCtx) {
         mCtx.clearRect(0, 0, 60, 20);
         mCtx.fillStyle = pitchColor;
-        const hasRealBins = !!(_carAnalyser && _carFreqBuf && !audioEl.paused);
+        const hasRealBins = !!sample.realFft && !!_carFreqBuf;
         for (let i = 0; i < 11; i++) {
           const dist = 1 - Math.abs(i - 5) / 5.6;
           let bh = 2.5;
           if (!audioEl.paused && !reducedMotion) {
             if (hasRealBins) {
-              const binIdx = Math.min(_carFreqBuf.length - 1, 2 + Math.abs(i - 5) * 4);
-              const mag = (_carFreqBuf[binIdx] || 0) / 255;
-              bh = Math.max(2.5, 3 + mag * 15 * (0.45 + 0.55 * dist));
+              const bandIdx = 1 + Math.abs(i - 5) * 3;
+              const mag = Math.max(_carFreqBuf[bandIdx] || 0, _carFreqBuf[bandIdx + 1] || 0) / 255;
+              bh = Math.max(2.5, 3 + mag * 16 * (0.48 + 0.52 * dist));
             } else {
               const pulse = timing.inSinging ? (timing.wordPulse * 0.72 + timing.linePulse * 0.45) : 0.15;
               const bandEnv = 0.55 + 0.45 * Math.cos((i - 5) * 0.75 + timing.lineProgress * 6.28);
@@ -3361,6 +3427,7 @@ function openCarLyricMode(themeId = "") {
   syncCarLyricSong();
   syncCarLyricPlayState();
   acquireCarWakeLock();
+  ensureCarAudioAnalyser();
   startCarVisualLoop();
   showCarGestureToast("上下滑调进度 · 左右滑切歌 · 单击暂停", 1800);
   return true;
@@ -9038,6 +9105,14 @@ function renderMe() {
         </div>
         <span class="r-arrow">${ico("chevronRight")}</span>
       </div>` : ""}
+      ${window.NovaNative && typeof window.NovaNative.getLocalServerUrl === "function" ? `
+      <div class="row" id="localBackendStatusRow">
+        <span class="r-ico">${ico("cloud")}</span>
+        <div class="r-main">
+          <div class="r-title">APK 内置本机后台服务</div>
+          <div class="r-sub" id="localBackendSub">正在检查本机服务状态…</div>
+        </div>
+      </div>` : ""}
       <div class="row" id="refreshWebHotfix">
         <span class="r-ico">${ico("bolt")}</span>
         <div class="r-main">
@@ -9195,6 +9270,15 @@ function renderMe() {
     $("#checkApkUpdate").onclick = () => {
       try { window.NovaNative.checkUpdate(); } catch { toast("触发更新检查失败"); }
     };
+  }
+  if ($("#localBackendSub") && window.NovaNative && typeof window.NovaNative.getLocalServerUrl === "function") {
+    try {
+      const srvUrl = String(window.NovaNative.getLocalServerUrl() || "");
+      const hostMatch = srvUrl.match(/^http:\/\/127\.0\.0\.1:\d+/);
+      $("#localBackendSub").textContent = hostMatch
+        ? `已随客户端启动 (${hostMatch[0]}) · 实时音频频谱代理已启用`
+        : "本机服务未就绪，重启客户端后自动拉起";
+    } catch {}
   }
 
   if (window.NovaNative && typeof window.NovaNative.getWebAssetVersion === "function") {

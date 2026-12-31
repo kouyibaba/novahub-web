@@ -63,6 +63,7 @@ public class MainActivity extends Activity {
     private boolean backNavigationPending;
     private android.window.OnBackInvokedCallback systemBackCallback;
     private DlnaCastManager dlnaCastManager;
+    private LocalBackendServer localBackendServer;
     private String pendingWatchTarget = "";
     private boolean resumed = false;
     private volatile boolean trustedMainPage = false;
@@ -96,6 +97,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         activeRef = new WeakReference<>(this);
         WebAssetManager.ensureVersionSync(this, AppUpdater.getCurrentVersionCode(this));
+        localBackendServer = new LocalBackendServer();
+        localBackendServer.startAsync();
         dlnaCastManager = new DlnaCastManager(this);
         captureWatchIntent(getIntent());
         if (savedInstanceState != null) {
@@ -465,6 +468,18 @@ public class MainActivity extends Activity {
         public String getWebAssetVersion() {
             if (!trustedMainPage) return "{}";
             return WebAssetManager.currentVersionInfo(getApplicationContext()).toString();
+        }
+
+        @JavascriptInterface
+        public String getLocalServerUrl() {
+            if (!trustedMainPage || localBackendServer == null) return "";
+            return localBackendServer.getBaseUrl();
+        }
+
+        @JavascriptInterface
+        public String getLocalMediaUrl(final String rawUrl) {
+            if (!trustedMainPage || localBackendServer == null) return "";
+            return localBackendServer.registerMediaUrl(rawUrl);
         }
 
         @JavascriptInterface
@@ -900,6 +915,7 @@ public class MainActivity extends Activity {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBackCallback);
         }
         if (dlnaCastManager != null) dlnaCastManager.shutdown();
+        if (localBackendServer != null) localBackendServer.shutdown();
         MediaNotifyService.clear(this);
         super.onDestroy();
     }
